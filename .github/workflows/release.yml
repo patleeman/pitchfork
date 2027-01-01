@@ -1,0 +1,423 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+# Least privilege by default: build jobs only read. The publish job
+# re-declares contents: write on itself.
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  rex:
+    name: fk-rex ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-latest
+          - target: aarch64-apple-darwin
+            runner: macos-15
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Validate release tag
+        run: |
+          set -euo pipefail
+          NL="$(printf '\nx')"
+          NL="${NL%x}"
+          case "$RELEASE_TAG" in
+            ""|*"$NL"*|*[[:space:]]*)
+              echo "Invalid release tag (empty or contains whitespace): $RELEASE_TAG" >&2
+              exit 1
+              ;;
+          esac
+          if ! awk -v s="$RELEASE_TAG" 'BEGIN { exit !(s ~ /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(\+([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?$/) }'; then
+            echo "Invalid SemVer 2.0 release tag: $RELEASE_TAG" >&2
+            exit 1
+          fi
+          TAG_COMMIT="$(git rev-parse --verify --quiet "refs/tags/${RELEASE_TAG}^{commit}")" || {
+            echo "Release tag does not exist locally: refs/tags/${RELEASE_TAG}" >&2
+            exit 1
+          }
+          if [ "$(git rev-parse HEAD)" != "$TAG_COMMIT" ]; then
+            echo "Checked-out HEAD does not match refs/tags/${RELEASE_TAG}" >&2
+            exit 1
+          fi
+      - name: Build fk-rex (stripped release)
+        working-directory: apps/rex
+        env:
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+        run: cargo build --release --locked --bin fk-rex --target "${{ matrix.target }}"
+      - name: Archive fk-rex
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          mkdir -p staging
+          cp "apps/rex/target/${TARGET}/release/fk-rex" staging/fk-rex
+          chmod 755 staging/fk-rex
+          ARCHIVE="fk-rex-${TARGET}-${RELEASE_TAG}.tar.gz"
+          tar -czf "$ARCHIVE" -C staging fk-rex
+          if tar -tvzf "$ARCHIVE" | awk '{ t = substr($1, 1, 1); if (t != "-" && t != "d") exit 1 }'; then
+            :
+          else
+            echo "Refusing fk-rex archive containing non-regular entries" >&2
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fk-rex-${{ matrix.target }}
+          path: fk-rex-${{ matrix.target }}-*.tar.gz
+          if-no-files-found: error
+
+  cli:
+    name: CLI bundle ${{ matrix.os }}-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: linux
+            arch: x86_64
+            runner: ubuntu-latest
+          - os: darwin
+            arch: arm64
+            runner: macos-15
+          - os: darwin
+            arch: x86_64
+            runner: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.26.0
+      - name: Validate release tag
+        run: |
+          set -euo pipefail
+          NL="$(printf '\nx')"
+          NL="${NL%x}"
+          case "$RELEASE_TAG" in
+            ""|*"$NL"*|*[[:space:]]*)
+              echo "Invalid release tag (empty or contains whitespace): $RELEASE_TAG" >&2
+              exit 1
+              ;;
+          esac
+          if ! awk -v s="$RELEASE_TAG" 'BEGIN { exit !(s ~ /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(\+([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?$/) }'; then
+            echo "Invalid SemVer 2.0 release tag: $RELEASE_TAG" >&2
+            exit 1
+          fi
+          TAG_COMMIT="$(git rev-parse --verify --quiet "refs/tags/${RELEASE_TAG}^{commit}")" || {
+            echo "Release tag does not exist locally: refs/tags/${RELEASE_TAG}" >&2
+            exit 1
+          }
+          if [ "$(git rev-parse HEAD)" != "$TAG_COMMIT" ]; then
+            echo "Checked-out HEAD does not match refs/tags/${RELEASE_TAG}" >&2
+            exit 1
+          fi
+      - run: pnpm install --frozen-lockfile
+      # apps/desktop is its own pnpm workspace with its own lockfile.
+      - run: pnpm --dir apps/desktop install --frozen-lockfile
+      - name: Build CLI and Desktop web UI
+        run: |
+          pnpm build
+          pnpm --dir apps/desktop build
+      - name: Package CLI tarball
+        env:
+          TARGET_OS: ${{ matrix.os }}
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          STEM="pitchfork-cli-${TARGET_OS}-${TARGET_ARCH}-${RELEASE_TAG}"
+          STAGE="staging/${STEM}"
+          LIB_ROOT="${STAGE}/lib/pitchfork"
+          rm -rf staging
+          mkdir -p "${STAGE}/bin" "${LIB_ROOT}"
+
+          # Portable POSIX sh wrappers that resolve their own install prefix
+          # (including through Homebrew symlinks) instead of baking build paths.
+          write_wrapper() {
+            wrapper_name="$1"
+            entry_rel="$2"
+            cat > "${STAGE}/bin/${wrapper_name}" <<EOF
+          #!/bin/sh
+          set -eu
+          SELF="\$0"
+          while [ -L "\$SELF" ]; do
+            TARGET="\$(readlink "\$SELF")"
+            case "\$TARGET" in
+              /*) SELF="\$TARGET" ;;
+              *) SELF="\$(dirname -- "\$SELF")/\$TARGET" ;;
+            esac
+          done
+          SCRIPT_DIR="\$(CDPATH= cd -- "\$(dirname -- "\$SELF")" && pwd)"
+          PREFIX_DIR="\$(dirname -- "\$SCRIPT_DIR")"
+          exec node "\${PREFIX_DIR}/lib/pitchfork/${entry_rel}" "\$@"
+          EOF
+            chmod 755 "${STAGE}/bin/${wrapper_name}"
+          }
+
+          write_wrapper fk "packages/cli/dist/cli.js"
+          write_wrapper fkd "packages/cli/dist/daemon-bin.js"
+          write_wrapper fk-runner "packages/cli/dist/runner-bin.js"
+
+          for pkg in core store wiki providers runtime cli; do
+            mkdir -p "${LIB_ROOT}/packages/${pkg}"
+            cp -R "packages/${pkg}/dist" "${LIB_ROOT}/packages/${pkg}/dist"
+            cp "packages/${pkg}/package.json" "${LIB_ROOT}/packages/${pkg}/package.json"
+          done
+          cp package.json pnpm-workspace.yaml pnpm-lock.yaml "${LIB_ROOT}/"
+
+          # Install hoisted production dependencies using file copies (not
+          # hardlinks), then replace workspace symlinks with real copies so
+          # the release tarball contains zero symlinks or hardlinks.
+          pnpm --dir "${LIB_ROOT}" install \
+            --prod \
+            --frozen-lockfile \
+            --offline \
+            --ignore-scripts \
+            --config.node-linker=hoisted \
+            --config.package-import-method=copy
+          rm -rf "${LIB_ROOT}/node_modules/.bin" "${LIB_ROOT}/node_modules/@pitchfork"
+          mkdir -p "${LIB_ROOT}/node_modules/@pitchfork"
+          for pkg in core store wiki providers runtime cli; do
+            rm -rf "${LIB_ROOT}/packages/${pkg}/node_modules"
+            cp -R "${LIB_ROOT}/packages/${pkg}" "${LIB_ROOT}/node_modules/@pitchfork/${pkg}"
+          done
+
+          if [ ! -f apps/desktop/dist/index.html ]; then
+            echo "Missing apps/desktop/dist/index.html" >&2
+            exit 1
+          fi
+          mkdir -p "${LIB_ROOT}/apps/desktop"
+          cp -R apps/desktop/dist "${LIB_ROOT}/apps/desktop/dist"
+
+          # Break any remaining hardlinks (nlink > 1) portably on Linux/macOS.
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import path from "node:path";
+            const root = process.argv[1];
+            const walk = (dir) => {
+              for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                const full = path.join(dir, entry.name);
+                if (entry.isDirectory()) {
+                  walk(full);
+                } else if (entry.isFile()) {
+                  const st = fs.lstatSync(full);
+                  if (st.nlink > 1) {
+                    const tmp = `${full}.unhl.${process.pid}`;
+                    fs.copyFileSync(full, tmp);
+                    fs.chmodSync(tmp, st.mode);
+                    fs.renameSync(tmp, full);
+                  }
+                }
+              }
+            };
+            walk(root);
+          ' "${STAGE}"
+
+          # Fail closed if any symlink slipped into the staging tree.
+          if [ -n "$(find "${STAGE}" -type l)" ]; then
+            echo "Refusing to package CLI tarball containing symlinks:" >&2
+            find "${STAGE}" -type l >&2
+            exit 1
+          fi
+
+          # Smoke-check the staged entrypoint before archiving.
+          node "${LIB_ROOT}/packages/cli/dist/cli.js" --help >/dev/null
+          ARCHIVE="${STEM}.tar.gz"
+          tar -czf "$ARCHIVE" -C staging "${STEM}"
+
+          # Verify the resulting archive contains only regular files and dirs
+          # (zero symlink 'l' or hardlink 'h' entries accepted by install.sh).
+          BAD_ENTRY="$(tar -tvzf "$ARCHIVE" | awk '{ t = substr($1, 1, 1); if (t != "-" && t != "d") { print; exit 0 } }')"
+          if [ -n "$BAD_ENTRY" ]; then
+            echo "Refusing CLI archive containing non-regular entry: $BAD_ENTRY" >&2
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pitchfork-cli-${{ matrix.os }}-${{ matrix.arch }}
+          path: pitchfork-cli-${{ matrix.os }}-${{ matrix.arch }}-*.tar.gz
+          if-no-files-found: error
+
+  desktop:
+    name: Pitchfork.app DMG
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.26.0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Validate release tag
+        run: |
+          set -euo pipefail
+          NL="$(printf '\nx')"
+          NL="${NL%x}"
+          case "$RELEASE_TAG" in
+            ""|*"$NL"*|*[[:space:]]*)
+              echo "Invalid release tag (empty or contains whitespace): $RELEASE_TAG" >&2
+              exit 1
+              ;;
+          esac
+          if ! awk -v s="$RELEASE_TAG" 'BEGIN { exit !(s ~ /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(\+([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?$/) }'; then
+            echo "Invalid SemVer 2.0 release tag: $RELEASE_TAG" >&2
+            exit 1
+          fi
+          TAG_COMMIT="$(git rev-parse --verify --quiet "refs/tags/${RELEASE_TAG}^{commit}")" || {
+            echo "Release tag does not exist locally: refs/tags/${RELEASE_TAG}" >&2
+            exit 1
+          }
+          if [ "$(git rev-parse HEAD)" != "$TAG_COMMIT" ]; then
+            echo "Checked-out HEAD does not match refs/tags/${RELEASE_TAG}" >&2
+            exit 1
+          fi
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --dir apps/desktop install --frozen-lockfile
+      # Tauri v2 macOS signing requires both APPLE_CERTIFICATE (base64 .p12)
+      # and APPLE_SIGNING_IDENTITY on ephemeral runners. Without both, unset
+      # all signing/notarization env vars so Tauri v2 builds an unsigned DMG.
+      - name: Build Pitchfork.app DMG (signed when configured, unsigned otherwise)
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          if [ -n "${APPLE_CERTIFICATE:-}" ] && [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            echo "Building signed Pitchfork.app DMG"
+            if [ -z "${APPLE_CERTIFICATE_PASSWORD:-}" ]; then
+              unset APPLE_CERTIFICATE_PASSWORD
+            fi
+            if [ -z "${APPLE_ID:-}" ] || [ -z "${APPLE_PASSWORD:-}" ] || [ -z "${APPLE_TEAM_ID:-}" ]; then
+              unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+            fi
+          else
+            echo "Missing APPLE_CERTIFICATE or APPLE_SIGNING_IDENTITY secret: building unsigned DMG"
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+          fi
+          pnpm --dir apps/desktop exec tauri build --bundles app,dmg
+      - name: Collect DMG
+        run: |
+          set -euo pipefail
+          DMG="$(find apps/desktop/src-tauri/target/release/bundle/dmg -name '*.dmg' -print -quit)"
+          if [ -z "$DMG" ]; then
+            echo "No .dmg produced" >&2
+            exit 1
+          fi
+          cp "$DMG" "Pitchfork-${RELEASE_TAG}.dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pitchfork-dmg
+          path: Pitchfork-*.dmg
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [rex, cli, desktop]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: release-assets
+      - name: Generate SHA256SUMS.txt, install.sh, and Homebrew formula
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          NL="$(printf '\nx')"
+          NL="${NL%x}"
+          case "$RELEASE_TAG" in
+            ""|*"$NL"*|*[[:space:]]*)
+              echo "Invalid release tag (empty or contains whitespace): $RELEASE_TAG" >&2
+              exit 1
+              ;;
+          esac
+          if ! awk -v s="$RELEASE_TAG" 'BEGIN { exit !(s ~ /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(\+([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?$/) }'; then
+            echo "Invalid SemVer 2.0 release tag: $RELEASE_TAG" >&2
+            exit 1
+          fi
+          TAG_COMMIT="$(git rev-parse --verify --quiet "refs/tags/${RELEASE_TAG}^{commit}")" || {
+            echo "Release tag does not exist locally: refs/tags/${RELEASE_TAG}" >&2
+            exit 1
+          }
+          if [ "$(git rev-parse HEAD)" != "$TAG_COMMIT" ]; then
+            echo "Checked-out HEAD does not match refs/tags/${RELEASE_TAG}" >&2
+            exit 1
+          fi
+          cp scripts/install.sh release-assets/install.sh
+          chmod 755 release-assets/install.sh
+          (
+            cd release-assets
+            sha256sum -- *.tar.gz *.dmg install.sh > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          )
+          node scripts/render-homebrew-formula.mjs \
+            --version "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --checksums release-assets/SHA256SUMS.txt \
+            --output release-assets/pitchfork.rb
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          fail_on_unmatched_files: true
+          files: |
+            release-assets/*.tar.gz
+            release-assets/*.dmg
+            release-assets/install.sh
+            release-assets/SHA256SUMS.txt
+            release-assets/pitchfork.rb
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

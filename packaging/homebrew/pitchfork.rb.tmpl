@@ -1,0 +1,58 @@
+class Pitchfork < Formula
+  desc "Pitchfork: continuous trunk agent workspace with fk, fkd, and fk-rex"
+  homepage "{{HOMEPAGE}}"
+  version "{{VERSION}}"
+  license "MIT"
+
+  depends_on "node"
+
+  on_macos do
+    on_arm do
+      url "{{URL_DARWIN_ARM64}}"
+      sha256 "{{SHA256_DARWIN_ARM64}}"
+
+      resource "fk-rex" do
+        url "{{URL_REX_DARWIN_ARM64}}"
+        sha256 "{{SHA256_REX_DARWIN_ARM64}}"
+      end
+    end
+    on_intel do
+      url "{{URL_DARWIN_X86_64}}"
+      sha256 "{{SHA256_DARWIN_X86_64}}"
+
+      resource "fk-rex" do
+        url "{{URL_REX_DARWIN_X86_64}}"
+        sha256 "{{SHA256_REX_DARWIN_X86_64}}"
+      end
+    end
+  end
+
+  on_linux do
+    on_intel do
+      url "{{URL_LINUX_X86_64}}"
+      sha256 "{{SHA256_LINUX_X86_64}}"
+
+      resource "fk-rex" do
+        url "{{URL_REX_LINUX_X86_64}}"
+        sha256 "{{SHA256_REX_LINUX_X86_64}}"
+      end
+    end
+  end
+
+  def install
+    bin.install "bin/fk", "bin/fkd"
+    bin.install "bin/fk-runner" if File.exist?("bin/fk-runner")
+    (lib/"pitchfork").install Dir["lib/pitchfork/*"]
+    resource("fk-rex").stage do
+      bin.install "fk-rex"
+    end
+  end
+
+  test do
+    assert_predicate bin/"fk", :executable?
+    assert_predicate bin/"fkd", :executable?
+    assert_predicate bin/"fk-rex", :executable?
+    assert_predicate lib/"pitchfork/package.json", :file?
+    system "#{bin}/fk-rex", "--version"
+  end
+end
