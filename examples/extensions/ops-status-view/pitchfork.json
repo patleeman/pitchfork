@@ -1,0 +1,20 @@
+{
+  "id": "ops-status-view",
+  "name": "Ops Status View",
+  "version": "1.0.0",
+  "description": "Declarative Tier-A status view with attention notices and a status command.",
+  "entry": "index.mjs",
+  "capabilities": ["ui:slots", "attention:write"],
+  "contributes": {
+    "views": [
+      { "id": "status", "title": "Ops Status", "description": "Local ops status.", "kind": "kv" }
+    ],
+    "commands": [
+      {
+        "name": "ops-status",
+        "description": "Show ops status and raise a notice.",
+        "usage": "ops-status [--notice] [--ack]"
+      }
+    ]
+  }
+}

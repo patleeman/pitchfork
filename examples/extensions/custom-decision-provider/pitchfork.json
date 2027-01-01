@@ -1,0 +1,11 @@
+{
+  "id": "custom-decision-provider",
+  "name": "Custom Decision Provider",
+  "version": "1.0.0",
+  "description": "Deterministic keyword-rule decision provider for demos and tests.",
+  "entry": "index.mjs",
+  "capabilities": ["decision:register"],
+  "contributes": {
+    "decisionProviders": ["custom-keyword"]
+  }
+}

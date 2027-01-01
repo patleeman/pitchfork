@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Metrics</title>
+<style>
+  :root {
+    --bg: var(--orbit-bg, #111);
+    --surface: var(--orbit-surface, #1b1b1b);
+    --text: var(--orbit-text, #f2f2f2);
+    --muted: var(--orbit-muted, #a3a3a3);
+    --border: var(--orbit-border, #2e2e2e);
+    --accent: var(--orbit-accent, #7f9bff);
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: var(--orbit-bg, #fbfbfb);
+      --surface: var(--orbit-surface, #ffffff);
+      --text: var(--orbit-text, #16161a);
+      --muted: var(--orbit-muted, #5c5c66);
+      --border: var(--orbit-border, #dcdcdc);
+      --accent: var(--orbit-accent, #3b5bdb);
+    }
+  }
+  body { margin: 0; padding: 16px; background: var(--bg); color: var(--text); font-family: system-ui, sans-serif; }
+  h1 { font-size: 15px; letter-spacing: 0.01em; margin: 0 0 12px; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border: 1px solid var(--border); padding: 8px; text-align: left; }
+  th { color: var(--muted); font-weight: 600; }
+  td:last-child { color: var(--accent); font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<h1>Metrics</h1>
+<table>
+  <tr><th>Metric</th><th>Value</th></tr>
+  <tr><td>Extensions loaded</td><td>3</td></tr>
+  <tr><td>Mode</td><td>local</td></tr>
+</table>
+</body>
+</html>

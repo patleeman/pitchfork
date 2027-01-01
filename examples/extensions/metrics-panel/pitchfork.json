@@ -1,0 +1,18 @@
+{
+  "id": "metrics-panel",
+  "name": "Metrics Panel",
+  "version": "1.0.0",
+  "description": "Tier-B sandboxed web panel showing static local metrics.",
+  "entry": "index.mjs",
+  "capabilities": ["ui:web-panel"],
+  "contributes": {
+    "panels": [
+      {
+        "id": "metrics",
+        "title": "Metrics",
+        "description": "Static local metrics panel.",
+        "asset": "panel.html"
+      }
+    ]
+  }
+}
