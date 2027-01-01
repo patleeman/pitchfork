@@ -3,26 +3,20 @@
  * Mirrors apps/desktop/src/styles/theme.css (mineral dark / mist light) and
  * apps/desktop/src/theme/builtin/classic.ts. Starlight reads its palette from
  * --sl-color-* variables; the landing page reads the --orbit-* tokens below.
- * Each token is declared as hex first (universal fallback) then as OKLCH
- * (matches theme.css), so muted ink stays AA in both themes either way.
+ * Hex fallbacks come first (universal fallback); the @supports block below
+ * overrides them with OKLCH (matches theme.css), so muted ink stays AA
+ * in both themes either way.
  */
 
 :root {
   --orbit-canvas: #ffffff;
-  --orbit-canvas: oklch(1 0 0);
   --orbit-surface: #f3f4f6;
-  --orbit-surface: oklch(0.96 0.002 250);
   --orbit-raised: #ffffff;
-  --orbit-raised: oklch(1 0 0);
   --orbit-border: rgba(24, 24, 28, 0.12);
   --orbit-ink: #17191c;
-  --orbit-ink: oklch(0.32 0 0);
   --orbit-body: #2e3338;
-  --orbit-body: oklch(0.33 0.01 250);
   --orbit-muted: #59616b;
-  --orbit-muted: oklch(0.44 0.01 250);
   --orbit-accent: #9a4e28;
-  --orbit-accent: oklch(0.46 0.11 40);
   --orbit-accent-strong: #8a4523;
   --orbit-mark-bg: #22343a;
   --orbit-mark-bg-end: #121c20;
@@ -37,25 +31,40 @@
 
 [data-theme="dark"] {
   --orbit-canvas: #161616;
-  --orbit-canvas: oklch(0.195 0 0);
   --orbit-surface: #1b1b1b;
-  --orbit-surface: oklch(0.22 0 0);
   --orbit-raised: #232323;
-  --orbit-raised: oklch(0.27 0 0);
   --orbit-border: rgba(255, 255, 255, 0.12);
   --orbit-ink: #f6f8fb;
-  --orbit-ink: oklch(0.97 0.005 250);
   --orbit-body: #d4d8de;
-  --orbit-body: oklch(0.84 0 0);
   --orbit-muted: #9ca3af;
-  --orbit-muted: oklch(0.78 0 0);
   --orbit-accent: #e2a27c;
-  --orbit-accent: oklch(0.76 0.12 55);
   --orbit-accent-strong: #c7774f;
   --orbit-sem-info: #7aa2d4;
   --orbit-sem-warning: #f2b44b;
   --orbit-sem-success: #4ade80;
   --orbit-sem-danger: #e06c64;
+}
+
+@supports (color: oklch(0.5 0 0)) {
+  :root {
+    --orbit-canvas: oklch(1 0 0);
+    --orbit-surface: oklch(0.96 0.002 250);
+    --orbit-raised: oklch(1 0 0);
+    --orbit-ink: oklch(0.32 0 0);
+    --orbit-body: oklch(0.33 0.01 250);
+    --orbit-muted: oklch(0.44 0.01 250);
+    --orbit-accent: oklch(0.46 0.11 40);
+  }
+
+  [data-theme="dark"] {
+    --orbit-canvas: oklch(0.195 0 0);
+    --orbit-surface: oklch(0.22 0 0);
+    --orbit-raised: oklch(0.27 0 0);
+    --orbit-ink: oklch(0.97 0.005 250);
+    --orbit-body: oklch(0.84 0 0);
+    --orbit-muted: oklch(0.78 0 0);
+    --orbit-accent: oklch(0.76 0.12 55);
+  }
 }
 
 [data-theme="dark"] {
