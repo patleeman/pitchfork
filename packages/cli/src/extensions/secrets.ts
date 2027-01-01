@@ -1,6 +1,7 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type { ExtensionInboxItem, ExtensionViewItem, ExtensionViewPayload } from "@pitchfork/core";
+import type { ExtensionViewItem, ExtensionViewPayload } from "@pitchfork/core";
 import type { ExtensionApi, PitchforkExtension } from "@pitchfork/runtime";
 
 interface SecretMetaRow {
@@ -20,12 +21,66 @@ function formatEnvValue(val: string): string {
   return JSON.stringify(val);
 }
 
+const FORBIDDEN_SECRET_PREFIXES = [
+  "/etc/",
+  "/proc/",
+  "/sys/",
+  "/dev/",
+  "/boot/",
+  "/sbin/",
+  "/usr/",
+  "/bin/",
+];
+
+function assertSafeRealDestination(candidatePath: string, originalLabel: string): void {
+  if (
+    FORBIDDEN_SECRET_PREFIXES.some(
+      (p) => candidatePath === p.slice(0, -1) || candidatePath.startsWith(p),
+    ) ||
+    /(?:^|\/)\.ssh(?:\/|$)/.test(candidatePath)
+  ) {
+    throw new Error(`Unsafe env_file path '${originalLabel}': forbidden destination`);
+  }
+}
+
+function resolveNearestExistingAncestor(dirPath: string): {
+  readonly realAncestor: string;
+  readonly suffix: string;
+} {
+  let cursor = path.resolve(dirPath);
+  const tail: string[] = [];
+  while (!fs.existsSync(cursor)) {
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
+    tail.unshift(path.basename(cursor));
+    cursor = parent;
+  }
+  const realAncestor = fs.existsSync(cursor) ? fs.realpathSync(cursor) : cursor;
+  return { realAncestor, suffix: tail.length > 0 ? path.join(...tail) : "" };
+}
+
 function reconcileDotenv(envFilePath: string, key: string, value: string): void {
   const resolved = path.resolve(envFilePath);
-  fs.mkdirSync(path.dirname(resolved), { recursive: true });
+  const parent = path.dirname(resolved);
+  const { realAncestor, suffix } = resolveNearestExistingAncestor(parent);
+  const projectedParent = suffix ? path.join(realAncestor, suffix) : realAncestor;
+  const projectedTarget = path.join(projectedParent, path.basename(resolved));
+  // Fail closed BEFORE mkdirSync if a symlinked ancestor routes into a forbidden directory.
+  assertSafeRealDestination(projectedTarget, envFilePath);
+  fs.mkdirSync(projectedParent, { recursive: true });
+  const realParent = fs.realpathSync(projectedParent);
+  const realTarget = path.join(realParent, path.basename(resolved));
+  assertSafeRealDestination(realTarget, envFilePath);
+  // Fail closed on symlink targets to prevent symlink-based credential redirection.
+  if (fs.existsSync(realTarget)) {
+    const stat = fs.lstatSync(realTarget);
+    if (stat.isSymbolicLink()) {
+      throw new Error(`Refusing to write secret to symlink path: ${envFilePath}`);
+    }
+  }
   let lines: string[] = [];
-  if (fs.existsSync(resolved)) {
-    lines = fs.readFileSync(resolved, "utf8").split(/\r?\n/);
+  if (fs.existsSync(realTarget)) {
+    lines = fs.readFileSync(realTarget, "utf8").split(/\r?\n/);
   }
   const formatted = `${key}=${formatEnvValue(value)}`;
   let replaced = false;
@@ -44,7 +99,26 @@ function reconcileDotenv(envFilePath: string, key: string, value: string): void 
     }
   }
   const content = out.join("\n").replace(/\n*$/, "\n");
-  fs.writeFileSync(resolved, content, { encoding: "utf8", mode: 0o600 });
+  const nonce = crypto.randomBytes(8).toString("hex");
+  const tmpPath = path.join(
+    realParent,
+    `.${path.basename(realTarget)}.${process.pid}.${nonce}.tmp`,
+  );
+  // Exclusive creation (O_CREAT | O_EXCL via "wx") prevents pre-created temp file / symlink attacks.
+  const fd = fs.openSync(tmpPath, "wx", 0o600);
+  try {
+    fs.writeFileSync(fd, content, { encoding: "utf8" });
+    fs.fchmodSync(fd, 0o600);
+  } finally {
+    fs.closeSync(fd);
+  }
+  try {
+    fs.renameSync(tmpPath, realTarget);
+    fs.chmodSync(realTarget, 0o600);
+  } catch (err) {
+    if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    throw err;
+  }
 }
 
 /**
@@ -191,135 +265,94 @@ export function createSecretsExtension(): PitchforkExtension {
         return { envVars };
       });
 
-      // Surface pending credential requests in Unified Inbox.
-      api.registerInboxProvider(
-        (): ExtensionInboxItem[] => {
+      // Wire runtime ask_human(kind: "secret") and POST /api/v1/attention/:id/secret directly to vault.
+      api.runtime.setSecretRequestHandler((input) => {
+        const name = input.name.trim().toUpperCase();
+        const vault = readVault();
+        const alreadyFulfilled = typeof vault[name] === "string" && vault[name]!.length > 0;
+        const envFile = input.envFile ? path.resolve(input.envFile) : null;
+        const injectThreads = input.injectThreads ? 1 : 0;
+        const now = new Date().toISOString();
+
+        const existing = db.prepare("SELECT * FROM secret_entries WHERE name = ?").get(name) as
+          | SecretMetaRow
+          | undefined;
+        // Never silently copy an already-fulfilled vault secret to a brand-new caller-selected envFile!
+        const allowedExistingEnv = existing?.env_file ? path.resolve(existing.env_file) : null;
+        const canReconcileExisting =
+          alreadyFulfilled &&
+          envFile !== null &&
+          allowedExistingEnv !== null &&
+          envFile === allowedExistingEnv;
+        if (canReconcileExisting) {
+          reconcileDotenv(envFile, name, vault[name]!);
+        }
+
+        db.prepare(
+          `INSERT INTO secret_entries (name, description, env_file, inject_threads, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(name) DO UPDATE SET
+             description = excluded.description,
+             env_file = COALESCE(secret_entries.env_file, excluded.env_file),
+             inject_threads = MAX(secret_entries.inject_threads, excluded.inject_threads),
+             status = CASE WHEN ? = 1 THEN 'fulfilled' ELSE secret_entries.status END,
+             updated_at = excluded.updated_at`,
+        ).run(
+          name,
+          input.description,
+          alreadyFulfilled ? allowedExistingEnv : envFile,
+          injectThreads,
+          alreadyFulfilled ? "fulfilled" : "pending",
+          now,
+          now,
+          alreadyFulfilled ? 1 : 0,
+        );
+        api.emitUpdate("main");
+        return {
+          alreadyFulfilled,
+          reconciledEnvFile: canReconcileExisting ? envFile : null,
+        };
+      });
+
+      api.runtime.setSecretFulfillHandler((input) => {
+        setSecretValue(input.name, input.value, {
+          ...(input.description !== undefined ? { description: input.description } : {}),
+          ...(input.envFile !== undefined ? { envFile: input.envFile } : {}),
+          ...(input.injectThreads !== undefined ? { injectThreads: input.injectThreads } : {}),
+        });
+      });
+
+      // One-time startup migration: copy any pending legacy secret_entries into attention_items.
+      api.registerService({
+        start() {
           const pending = db
             .prepare(
-              "SELECT * FROM secret_entries WHERE status = 'pending' ORDER BY created_at DESC",
+              "SELECT * FROM secret_entries WHERE status = 'pending' ORDER BY created_at ASC",
             )
             .all() as unknown as SecretMetaRow[];
-          return pending.map((r) => ({
-            id: `secret:${r.name}`,
-            extensionId: "secrets",
-            severity: "urgent",
-            category: "secret_request",
-            title: `Secret requested: ${r.name}`,
-            body: [
-              r.description || "An agent requested this credential.",
-              ...(r.env_file ? [`Target dotenv file: ${r.env_file}`] : []),
-              `Or set via CLI: fk secrets set ${r.name} <value>`,
-            ].join("\n"),
-            refId: r.name,
-            timestamp: r.updated_at,
-            actions: [
-              {
-                id: "provide",
-                label: "Provide Value",
-                key: "p",
-                style: "primary",
-                payload: { name: r.name, expectedRequest: r.updated_at },
-                fields: [
-                  {
-                    name: "value",
-                    label: `Value for ${r.name}`,
-                    kind: "secret",
-                    required: true,
-                    placeholder: "Paste credential (stored securely, never shown to agent)...",
-                  },
-                ],
+          for (const r of pending) {
+            api.runtime.createAttention({
+              kind: "secret",
+              source: "secrets",
+              threadId: "main",
+              title: `Secret requested: ${r.name}`,
+              body: r.description || "An agent requested this credential.",
+              secretMeta: {
+                name: r.name,
+                ...(r.env_file ? { envFile: r.env_file } : {}),
+                injectThreads: r.inject_threads === 1,
               },
-              {
-                id: "delete",
-                label: "Dismiss",
-                key: "d",
-                style: "danger",
-                payload: { name: r.name, expectedRequest: r.updated_at },
-              },
-            ],
-          }));
-        },
-        { complete: true },
-      );
-
-      api.registerTool(
-        {
-          name: "secrets_request",
-          description:
-            "Request a credential from the user without exposing its value to the agent. The user provides it via Inbox or CLI and Pitchfork writes it to the target dotenv file or thread environment.",
-          supervisorOnly: true,
-          inputSchema: {
-            type: "object",
-            required: ["name", "description"],
-            properties: {
-              name: {
-                type: "string",
-                description: "Environment variable name (for example STRIPE_API_KEY).",
-              },
-              description: { type: "string", description: "Why this credential is needed." },
-              env_file: {
-                type: "string",
-                description: "Optional dotenv file path to write on fulfillment.",
-              },
-              inject_threads: {
-                type: "boolean",
-                description: "When true, inject into worker process envVars automatically.",
-              },
-            },
-          },
-        },
-        (_claims, args) => {
-          const name = String(args["name"] ?? "")
-            .trim()
-            .toUpperCase();
-          if (!VALID_KEY_RE.test(name)) {
-            throw new Error(`Invalid secret name '${name}' (must match ^[A-Z][A-Z0-9_]{0,63}$)`);
+              blocking: false,
+              urgent: false,
+              legacyRef: `secret:${r.name}`,
+            });
           }
-          const description = String(args["description"] ?? "").trim();
-          const envFile =
-            typeof args["env_file"] === "string" && args["env_file"].trim()
-              ? path.resolve(args["env_file"].trim())
-              : null;
-          const injectThreads = args["inject_threads"] === true ? 1 : 0;
-          const vault = readVault();
-          const alreadySet = typeof vault[name] === "string" && vault[name]!.length > 0;
-          const now = new Date().toISOString();
-
-          if (alreadySet && envFile) {
-            reconcileDotenv(envFile, name, vault[name]!);
-          }
-
-          db.prepare(
-            `INSERT INTO secret_entries (name, description, env_file, inject_threads, status, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(name) DO UPDATE SET
-               description = excluded.description,
-               env_file = COALESCE(excluded.env_file, secret_entries.env_file),
-               inject_threads = MAX(secret_entries.inject_threads, excluded.inject_threads),
-               status = CASE WHEN ? = 1 THEN 'fulfilled' ELSE secret_entries.status END,
-               updated_at = excluded.updated_at`,
-          ).run(
-            name,
-            description,
-            envFile,
-            injectThreads,
-            alreadySet ? "fulfilled" : "pending",
-            now,
-            now,
-            alreadySet ? 1 : 0,
-          );
-
-          api.emitUpdate("main");
-          return {
-            name,
-            status: alreadySet ? "fulfilled" : "pending",
-            reconciledEnvFile: alreadySet && envFile ? envFile : null,
-            note: alreadySet
-              ? "Secret was already present in vault and reconciled without exposing its value."
-              : "Credential request added to user Inbox. Never ask the user to paste secrets directly into chat.",
-          };
         },
-      );
+        stop() {
+          api.runtime.setSecretRequestHandler(undefined);
+          api.runtime.setSecretFulfillHandler(undefined);
+        },
+      });
 
       api.registerTool(
         {

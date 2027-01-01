@@ -1,3 +1,4 @@
+import type { AttentionItem, AttentionQueueCounts } from "./attention.js";
 import type {
   ExtensionActionResult,
   ExtensionCommandResult,
@@ -369,6 +370,21 @@ export type PitchforkClientEvent =
   | { readonly type: "thread_event"; readonly threadId: ThreadId; readonly event: ThreadEvent }
   | { readonly type: "approval_created"; readonly approval: ApprovalRecord }
   | { readonly type: "approval_resolved"; readonly approval: ApprovalRecord }
+  | {
+      readonly type: "attention_created";
+      readonly item: AttentionItem;
+      readonly counts: AttentionQueueCounts;
+    }
+  | {
+      readonly type: "attention_updated";
+      readonly item: AttentionItem;
+      readonly counts: AttentionQueueCounts;
+    }
+  | {
+      readonly type: "attention_resolved";
+      readonly item: AttentionItem;
+      readonly counts: AttentionQueueCounts;
+    }
   | { readonly type: "wiki_proposal_created"; readonly proposal: WikiProposalRecord }
   | { readonly type: "wiki_proposal_resolved"; readonly proposal: WikiProposalRecord }
   | { readonly type: "inbox_updated" }

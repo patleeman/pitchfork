@@ -1,6 +1,6 @@
-import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import type {
   LedgerEntry,
   LedgerStore,
@@ -239,6 +239,11 @@ function summarizeLedgerEntry(entry: LedgerEntry): { title: string; body: string
       return {
         title: `approval ${entry.status}`,
         body: `${entry.summary} ${entry.decision ?? ""}`.trim(),
+      };
+    case "attention":
+      return {
+        title: `attention ${entry.attentionKind} ${entry.status}`,
+        body: `${entry.summary} ${entry.resolution ?? ""}`.trim(),
       };
     case "wiki_commit":
       return {

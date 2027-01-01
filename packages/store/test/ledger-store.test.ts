@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { LedgerEntry, ThreadId } from "@pitchfork/core";
 import { newThreadId } from "@pitchfork/core";
 import { openDataStore, SqliteLedgerStore } from "@pitchfork/store";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 const tempDirs: string[] = [];
 
@@ -760,6 +760,39 @@ describe("canonical inbox", () => {
     expect(afterSeal.status).toBe("sealed");
     expect(afterSeal.sealReason).toBe("manual");
     expect(afterSeal.endedAt).toBeDefined();
+    store.close();
+  });
+
+  it("rolls back a failed duplicate wiki proposal replacement and suppresses onSuperseded callbacks", () => {
+    const store = new SqliteLedgerStore(":memory:");
+    const base = {
+      threadId: "main" as const,
+      action: "upsert" as const,
+      diffText: "+line",
+      contentText: "content",
+      reason: "test",
+      sourceEntries: ["ent_1"],
+    };
+    const old = store.createWikiProposal({ ...base, path: "/a.md" });
+    const other = store.createWikiProposal({ ...base, path: "/b.md" });
+    const onSuperseded = vi.fn();
+
+    expect(() =>
+      store.createWikiProposal({ ...base, path: "/a.md", id: other.id }, onSuperseded),
+    ).toThrow(/UNIQUE/);
+    expect(onSuperseded).not.toHaveBeenCalled();
+    expect(store.getWikiProposal(old.id)).toEqual(old);
+
+    const replacement = store.createWikiProposal(
+      { ...base, path: "/a.md", diffText: "+corrected" },
+      onSuperseded,
+    );
+    expect(onSuperseded).toHaveBeenCalledTimes(1);
+    expect(onSuperseded).toHaveBeenCalledWith(
+      expect.objectContaining({ id: old.id, status: "rejected" }),
+    );
+    expect(store.getWikiProposal(old.id)?.status).toBe("rejected");
+    expect(store.getWikiProposal(replacement.id)?.status).toBe("pending");
     store.close();
   });
 });

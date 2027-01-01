@@ -36,7 +36,6 @@ import {
 } from "../src/extensions/topic-sensors.js";
 import * as topicsMod from "../src/extensions/topics.js";
 import * as triageMod from "../src/extensions/triage.js";
-import { readInbox } from "../src/inbox.js";
 import { handleStatusDismissRoutes } from "../src/routes/status-dismiss.js";
 
 const tempDirs: string[] = [];
@@ -290,6 +289,10 @@ describe("Inbox reply endpoint safety (Defects 1, 2, 5)", () => {
       store: { ledger: store },
       resolveInteraction,
       inboxChanged() {},
+      cancelOpenBlockingAttentionForThread() {},
+      createAttention() {
+        return { item: null, created: false, deduped: false };
+      },
       emitStatusBoardUpdated() {},
       appendMainHumanEntry: () => ({ seq: 1 }),
     } as unknown as PitchforkRuntime;
@@ -391,6 +394,10 @@ describe("Inbox reply endpoint safety (Defects 1, 2, 5)", () => {
       steerThread,
       appendMainHumanEntry: () => ({ seq: 99 }),
       inboxChanged() {},
+      cancelOpenBlockingAttentionForThread() {},
+      createAttention() {
+        return { item: null, created: false, deduped: false };
+      },
       emitStatusBoardUpdated() {},
     } as unknown as PitchforkRuntime;
     const ctx = { runtime: fakeRuntime, extensions: {} } as never;
@@ -448,34 +455,21 @@ describe("Inbox reply endpoint safety (Defects 1, 2, 5)", () => {
     }
   });
 
-  it("promotes meta.threadId to top-level payload in readInbox projection (Defect 5)", async () => {
+  it("preserves threadId on breaker notices stored directly in attention_items", () => {
     const store = new SqliteLedgerStore(makeTempDbPath());
     const thrId = newThreadId();
-    const fakeRuntime = {
-      store: { ledger: store },
-      reconcileThreadInbox: () => false,
-      setVerifiedProviderItems() {},
-    } as unknown as PitchforkRuntime;
-    const fakeExtensions = {
-      inboxSnapshot: async () => ({
-        complete: new Set(["reconciler"]),
-        items: [
-          {
-            id: "brk_proj",
-            extensionId: "reconciler",
-            severity: "urgent",
-            category: "breaker",
-            title: "Breaker halted",
-            body: "Loop detected",
-            meta: { threadId: thrId, replyTier: "needs_reply" },
-          },
-        ],
-      }),
-    };
     try {
-      const snap = await readInbox(fakeRuntime, fakeExtensions as never);
-      const item = snap.canonicalItems.find((i) => i.sourceKind === "breaker");
-      expect(item?.payload["threadId"]).toBe(thrId);
+      const { item } = store.createAttentionItem({
+        kind: "notice",
+        source: "reconciler",
+        threadId: "main",
+        title: "Breaker halted",
+        body: "Loop detected",
+        urgent: true,
+        action: { label: "Retry", kind: "retry_thread", target: thrId },
+      });
+      expect(item.action?.target).toBe(thrId);
+      expect(item.urgent).toBe(true);
     } finally {
       store.close();
     }
@@ -503,6 +497,10 @@ describe("Proactive Reconciler dispatch, breaker suspension & helpers (Defects 3
       forkThread,
       suspendThread,
       inboxChanged() {},
+      cancelOpenBlockingAttentionForThread() {},
+      createAttention() {
+        return { item: null, created: false, deduped: false };
+      },
       emitStatusBoardUpdated() {},
     } as unknown as PitchforkRuntime;
 
@@ -578,6 +576,10 @@ describe("Proactive Reconciler dispatch, breaker suspension & helpers (Defects 3
       suspendThread,
       wakeReconciler,
       inboxChanged() {},
+      cancelOpenBlockingAttentionForThread() {},
+      createAttention() {
+        return { item: null, created: false, deduped: false };
+      },
       emitStatusBoardUpdated() {},
     } as unknown as PitchforkRuntime;
 
@@ -1000,6 +1002,10 @@ describe("ThrashDetector & test-gaming guard (Defect 7)", () => {
     const fakeRuntime = {
       store,
       inboxChanged() {},
+      cancelOpenBlockingAttentionForThread() {},
+      createAttention() {
+        return { item: null, created: false, deduped: false };
+      },
       emitStatusBoardUpdated() {},
     } as unknown as PitchforkRuntime;
     const ext = createReconcilerExtension();
@@ -1199,6 +1205,10 @@ describe("ThrashDetector & test-gaming guard (Defect 7)", () => {
       steerThread,
       appendMainHumanEntry: () => ({ seq: 1 }),
       inboxChanged() {},
+      cancelOpenBlockingAttentionForThread() {},
+      createAttention() {
+        return { item: null, created: false, deduped: false };
+      },
       emitStatusBoardUpdated() {},
     } as unknown as PitchforkRuntime;
     const ctx = { runtime: fakeRuntime, extensions: {} } as never;
@@ -1286,6 +1296,10 @@ describe("ThrashDetector & test-gaming guard (Defect 7)", () => {
       suspendThread,
       wakeReconciler: vi.fn(async () => {}),
       inboxChanged() {},
+      cancelOpenBlockingAttentionForThread() {},
+      createAttention() {
+        return { item: null, created: false, deduped: false };
+      },
       emitStatusBoardUpdated() {},
     } as unknown as PitchforkRuntime;
     const ext = createReconcilerExtension({ now: () => new Date(2026, 11, 30, 12, 0, 0) });
@@ -1663,6 +1677,10 @@ describe("Standing-bar zero-LLM live sensors & defensive idle tracking", () => {
       resolveInteraction,
       recordHumanActivity,
       inboxChanged() {},
+      cancelOpenBlockingAttentionForThread() {},
+      createAttention() {
+        return { item: null, created: false, deduped: false };
+      },
       emitStatusBoardUpdated() {},
     } as unknown as PitchforkRuntime;
     const ctx = { runtime: fakeRuntime, extensions: {} } as never;

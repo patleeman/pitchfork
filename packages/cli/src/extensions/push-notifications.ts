@@ -1,8 +1,8 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type { ExtensionViewItem, ExtensionViewPayload } from "@pitchfork/core";
+import type { AttentionItem, ExtensionViewItem, ExtensionViewPayload } from "@pitchfork/core";
 import type { ExtensionApi, PitchforkExtension, PitchforkRuntime } from "@pitchfork/runtime";
 import {
   type ApnsChannelConfig,
@@ -11,7 +11,6 @@ import {
   sendApnsPush,
   validateApnsPrivateKey,
 } from "./apns.js";
-import { type Deliver, registerInboxPush } from "./inbox-push.js";
 
 type NotifyChannelKind = "webhook" | "ntfy" | "pushover" | "apns" | "freedesktop";
 type NotifySeverity = "urgent" | "warn" | "info";
@@ -31,7 +30,45 @@ export interface ApnsProviderConfig {
 
 export interface PushNotificationsExtensionOptions {
   readonly sendApns?: typeof sendApnsPush;
+  /** Optional clock override for deterministic quiet-hours testing. */
+  readonly now?: () => Date;
 }
+
+export interface PushSettingsConfig {
+  readonly minSeverity: NotifySeverity;
+  readonly webhookUrl: string;
+  readonly command: string;
+  readonly quietStart: string;
+  readonly quietEnd: string;
+  readonly cooldownSec: number;
+  readonly bell: boolean;
+}
+
+function parseClockMinutes(hhmm: string): number | null {
+  const m = /^(\d{2}):(\d{2})$/.exec(hhmm.trim());
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+  return h * 60 + min;
+}
+
+/**
+ * Checks whether local time `now` falls inside `[quietStart, quietEnd)`.
+ * Supports both same-day windows (for example `13:00`..`14:30`) and overnight windows (`22:00`..`08:00`).
+ */
+export function isWithinQuietHours(now: Date, quietStart: string, quietEnd: string): boolean {
+  const start = parseClockMinutes(quietStart);
+  const end = parseClockMinutes(quietEnd);
+  if (start === null || end === null || start === end) return false;
+  const cur = now.getHours() * 60 + now.getMinutes();
+  if (start < end) {
+    return cur >= start && cur < end;
+  }
+  return cur >= start || cur < end;
+}
+
+const COMMAND_TIMEOUT_MS = 10_000;
 
 interface ChannelRow {
   id: string;
@@ -77,9 +114,12 @@ interface DispatchPayload {
   readonly severity: NotifySeverity;
   readonly title: string;
   readonly body: string;
+  readonly category?: string;
   readonly tag?: string;
   readonly url?: string;
   readonly data?: Record<string, unknown>;
+  /** Approvals and `urgent: true` items break through quiet hours. */
+  readonly overrideQuiet?: boolean;
 }
 
 function isProviderConfig(entry: VaultRecord | undefined): entry is ApnsProviderConfig {
@@ -122,10 +162,18 @@ export interface PushNotificationsController {
     readonly severity: NotifySeverity;
     readonly title: string;
     readonly body: string;
+    readonly category?: string;
     readonly tag?: string;
     readonly url?: string;
     readonly data?: Record<string, unknown>;
-  }): Promise<{ readonly sent: number; readonly failed: number; readonly channels: number }>;
+    readonly overrideQuiet?: boolean;
+  }): Promise<{
+    readonly sent: number;
+    readonly failed: number;
+    readonly channels: number;
+    readonly skippedReason?: string;
+  }>;
+  getSettings(): PushSettingsConfig;
 }
 
 const pushControllers = new WeakMap<PitchforkRuntime, PushNotificationsController>();
@@ -146,12 +194,14 @@ export function createPushNotificationsExtension(
   options: PushNotificationsExtensionOptions = {},
 ): PitchforkExtension {
   const sendApns = options.sendApns ?? sendApnsPush;
+  const nowFn = options.now ?? (() => new Date());
 
   return {
     id: "push-notifications",
     name: "Push Notifications",
-    version: "0.2.0",
-    description: "Direct HTTP/2 APNs, ntfy, Pushover, webhooks, and Linux freedesktop alerts.",
+    version: "0.3.0",
+    description:
+      "Single merged push layer: direct HTTP/2 APNs, ntfy, Pushover, webhooks, command, quiet hours, and cooldown.",
 
     setup(api: ExtensionApi) {
       const db = api.openSqlite("push-notifications");
@@ -187,7 +237,144 @@ export function createPushNotificationsExtension(
           error TEXT,
           created_at TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS attention_push_delivery (
+          attention_id TEXT NOT NULL,
+          channel_id TEXT NOT NULL,
+          state TEXT NOT NULL,
+          attempted_at INTEGER NOT NULL,
+          PRIMARY KEY (attention_id, channel_id)
+        );
+
+        DROP TABLE IF EXISTS inbox_push;
+        DROP TABLE IF EXISTS inbox_push_delivery;
       `);
+
+      api.settings.define(
+        [
+          {
+            key: "minSeverity",
+            label: "Minimum severity",
+            description: "Lowest severity dispatched to push channels, webhooks, or commands.",
+            type: "enum",
+            enum: ["info", "warn", "urgent"],
+            default: "info",
+          },
+          {
+            key: "webhookUrl",
+            label: "Webhook URL",
+            description: "Optional HTTP(S) webhook URL for outgoing urgent notifications.",
+            type: "string",
+            default: "",
+          },
+          {
+            key: "command",
+            label: "Alert command",
+            description: "Optional shell command invoked when a notification fires.",
+            type: "string",
+            default: "",
+          },
+          {
+            key: "quietStart",
+            label: "Quiet hours start",
+            description: "Start of quiet window in 24-hour HH:MM format (non-urgent suppressed).",
+            type: "string",
+            default: "",
+          },
+          {
+            key: "quietEnd",
+            label: "Quiet hours end",
+            description: "End of quiet window in 24-hour HH:MM format.",
+            type: "string",
+            default: "",
+          },
+          {
+            key: "cooldownSec",
+            label: "Cooldown (seconds)",
+            description: "Minimum seconds between repeated non-urgent dispatches per category.",
+            type: "integer",
+            min: 0,
+            max: 86_400,
+            default: 30,
+          },
+          {
+            key: "bell",
+            label: "Terminal bell",
+            description: "Ring terminal bell when an urgent notification arrives.",
+            type: "boolean",
+            default: true,
+          },
+        ],
+        "Unified push notification, quiet-hours, cooldown, webhook, and command settings.",
+      );
+      api.settings.onChange(() => api.emitUpdate("main"));
+
+      const lastDispatchedByCategory = new Map<string, number>();
+
+      const getSettings = (): PushSettingsConfig => {
+        const s = api.settings.get<Partial<PushSettingsConfig>>();
+        const rawCooldown = Number(s.cooldownSec ?? 30);
+        return {
+          minSeverity: parseOptionalSeverity(s.minSeverity, "info"),
+          webhookUrl: typeof s.webhookUrl === "string" ? s.webhookUrl.trim() : "",
+          command: typeof s.command === "string" ? s.command.trim() : "",
+          quietStart: typeof s.quietStart === "string" ? s.quietStart.trim() : "",
+          quietEnd: typeof s.quietEnd === "string" ? s.quietEnd.trim() : "",
+          cooldownSec:
+            Number.isFinite(rawCooldown) && rawCooldown >= 0 ? Math.floor(rawCooldown) : 30,
+          bell: s.bell !== false,
+        };
+      };
+
+      const runExternalCommand = (cmd: string, payload: DispatchPayload): Promise<void> =>
+        new Promise((resolve, reject) => {
+          const proc = spawn("/bin/sh", ["-c", cmd], {
+            detached: true,
+            stdio: ["ignore", "ignore", "pipe"],
+            env: {
+              ...process.env,
+              PITCHFORK_ALERT_SEVERITY: payload.severity,
+              PITCHFORK_ALERT_CATEGORY: payload.category ?? "attention",
+              PITCHFORK_ALERT_TITLE: payload.title,
+              PITCHFORK_ALERT_BODY: payload.body,
+            },
+          });
+          let stderr = "";
+          let settled = false;
+          proc.stderr?.on("data", (chunk: Buffer) => {
+            if (stderr.length < 512) stderr += chunk.toString("utf8");
+          });
+          const finish = (err?: Error) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            if (err) reject(err);
+            else resolve();
+          };
+          const timer = setTimeout(() => {
+            try {
+              if (proc.pid) process.kill(-proc.pid, "SIGKILL");
+            } catch {
+              try {
+                proc.kill("SIGKILL");
+              } catch {
+                // ignore
+              }
+            }
+            finish(new Error("command timeout"));
+          }, COMMAND_TIMEOUT_MS);
+          timer.unref?.();
+          proc.on("error", (err) => finish(err));
+          proc.on("close", (code) => {
+            if (code === 0) finish();
+            else
+              finish(
+                new Error(
+                  `command exit ${code ?? -1}${stderr.trim() ? `: ${stderr.trim().slice(0, 80)}` : ""}`,
+                ),
+              );
+          });
+        });
 
       const apnsVaultPath = path.join(api.dataDir, "apns-keys.json");
 
@@ -367,10 +554,57 @@ export function createPushNotificationsExtension(
         if (!res.ok) throw new Error(`webhook HTTP ${res.status}`);
       };
 
+      const claimDelivery = db.prepare(
+        "INSERT OR IGNORE INTO attention_push_delivery (attention_id, channel_id, state, attempted_at) VALUES (?, ?, 'claimed', ?)",
+      );
+      const finishDelivery = db.prepare(
+        "UPDATE attention_push_delivery SET state = ? WHERE attention_id = ? AND channel_id = ?",
+      );
+
       const dispatch = async (
         payload: DispatchPayload,
-        deliver?: Deliver,
-      ): Promise<{ sent: number; failed: number; channels: number }> => {
+        attentionId?: string,
+      ): Promise<{
+        sent: number;
+        failed: number;
+        channels: number;
+        skippedReason?: string;
+      }> => {
+        const cfg = getSettings();
+        const now = nowFn();
+        // Approvals and urgent: true break through quiet hours and cooldown; warn/info respect both.
+        const breakThrough = payload.overrideQuiet === true || payload.severity === "urgent";
+        if (!breakThrough) {
+          if (SEVERITY_RANK[payload.severity] < SEVERITY_RANK[cfg.minSeverity]) {
+            return {
+              sent: 0,
+              failed: 0,
+              channels: 0,
+              skippedReason: `below-min(${cfg.minSeverity})`,
+            };
+          }
+          if (isWithinQuietHours(now, cfg.quietStart, cfg.quietEnd)) {
+            return {
+              sent: 0,
+              failed: 0,
+              channels: 0,
+              skippedReason: `quiet-hours(${cfg.quietStart}-${cfg.quietEnd})`,
+            };
+          }
+          if (cfg.cooldownSec > 0) {
+            const cat = payload.category ?? "attention";
+            const prev = lastDispatchedByCategory.get(cat) ?? 0;
+            if (now.getTime() - prev < cfg.cooldownSec * 1000) {
+              return {
+                sent: 0,
+                failed: 0,
+                channels: 0,
+                skippedReason: `cooldown(${cfg.cooldownSec}s)`,
+              };
+            }
+          }
+        }
+
         const channels = listChannels().filter(
           (ch) =>
             ch.enabled === 1 && SEVERITY_RANK[payload.severity] >= SEVERITY_RANK[ch.min_severity],
@@ -378,43 +612,108 @@ export function createPushNotificationsExtension(
 
         let sent = 0;
         let failed = 0;
+        let attemptedCount = channels.length;
 
-        const attempt = async (id: string, send: () => Promise<void>) => {
-          const logged = async () => {
-            try {
-              await send();
-              sent++;
-              recordLog(id, payload.severity, payload.title, true);
-            } catch (error) {
-              failed++;
-              recordLog(
-                id,
-                payload.severity,
-                payload.title,
-                false,
-                error instanceof Error ? error.message : String(error),
-              );
-              if (deliver) throw error;
-            }
-          };
-          if (deliver) await deliver(id, logged);
-          else await logged();
+        const attemptTarget = async (id: string, send: () => Promise<void>) => {
+          if (attentionId) {
+            const claimed = claimDelivery.run(attentionId, id, now.getTime());
+            if (!claimed.changes) return;
+          }
+          try {
+            await send();
+            sent++;
+            recordLog(id, payload.severity, payload.title, true);
+            if (attentionId) finishDelivery.run("delivered", attentionId, id);
+          } catch (error) {
+            failed++;
+            recordLog(
+              id,
+              payload.severity,
+              payload.title,
+              false,
+              error instanceof Error ? error.message : String(error),
+            );
+            if (attentionId) finishDelivery.run("failed", attentionId, id);
+          }
         };
+
         for (const ch of channels) {
-          await attempt(ch.id, () => deliverChannel(ch, payload));
+          await attemptTarget(ch.id, () => deliverChannel(ch, payload));
+        }
+
+        if (cfg.webhookUrl) {
+          attemptedCount++;
+          await attemptTarget("settings:webhook", async () => {
+            const res = await fetch(cfg.webhookUrl, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                source: "pitchfork",
+                severity: payload.severity,
+                category: payload.category ?? "attention",
+                title: payload.title,
+                body: payload.body,
+                ...(payload.data ? { data: payload.data } : {}),
+                ...(payload.tag ? { tag: payload.tag } : {}),
+                ...(payload.url ? { url: payload.url } : {}),
+                timestamp: now.toISOString(),
+              }),
+              signal: AbortSignal.timeout(8_000),
+            });
+            if (!res.ok) throw new Error(`webhook HTTP ${res.status}`);
+          });
+        }
+
+        if (cfg.command) {
+          attemptedCount++;
+          await attemptTarget("settings:command", () => runExternalCommand(cfg.command, payload));
+        }
+
+        if (sent > 0 && !breakThrough) {
+          lastDispatchedByCategory.set(payload.category ?? "attention", now.getTime());
         }
 
         if (sent || failed) api.emitUpdate("main");
-        return { sent, failed, channels: channels.length };
+        return { sent, failed, channels: attemptedCount };
+      };
+
+      const pushAttentionItem = async (item: AttentionItem): Promise<void> => {
+        if (!item.urgent && item.kind !== "approval") return;
+        const tag = crypto.createHash("sha256").update(item.id).digest("base64url").slice(0, 32);
+        await dispatch(
+          {
+            severity: "urgent",
+            title: item.title.replace(/[\r\n]/g, " ").slice(0, 120),
+            body: (item.body || item.title).slice(0, 500),
+            category: item.source || item.kind,
+            tag,
+            overrideQuiet: true,
+            data: {
+              attentionId: item.id,
+              kind: item.kind,
+              source: item.source,
+              ...(item.topicId ? { topicId: item.topicId } : {}),
+            },
+          },
+          item.id,
+        );
       };
 
       const pushController: PushNotificationsController = {
         dispatch: (payload) => dispatch(payload),
+        getSettings,
       };
       pushControllers.set(api.runtime, pushController);
       api.registerService({
         start() {
           pushControllers.set(api.runtime, pushController);
+          // Re-drive any open urgent items created before restart that were not yet delivered.
+          const openUrgent = api.runtime.store.ledger
+            .listAttentionItems({ status: "open" })
+            .filter((item) => item.urgent || item.kind === "approval");
+          for (const item of openUrgent) {
+            void pushAttentionItem(item);
+          }
         },
         stop() {
           if (pushControllers.get(api.runtime) === pushController) {
@@ -423,9 +722,12 @@ export function createPushNotificationsExtension(
         },
       });
 
-      registerInboxPush(api, db, async (item, payload, deliver) => {
-        const tag = crypto.createHash("sha256").update(item.id).digest("base64url").slice(0, 32);
-        await dispatch({ ...payload, tag }, deliver);
+      api.onEvent((event) => {
+        if (event.type === "attention_created" || event.type === "attention_updated") {
+          if (event.item.status === "open") {
+            void pushAttentionItem(event.item);
+          }
+        }
       });
 
       const addChannel = (input: {

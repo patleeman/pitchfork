@@ -9,6 +9,7 @@ export type EntryId = Branded<string, "EntryId">;
 export type ThreadId = Branded<string, "ThreadId">;
 export type SegmentId = Branded<string, "SegmentId">;
 export type ApprovalId = Branded<string, "ApprovalId">;
+export type AttentionId = Branded<string, "AttentionId">;
 export type ProposalId = Branded<string, "ProposalId">;
 export type BlobHash = Branded<string, "BlobHash">;
 export type OwnerId = "main" | ThreadId;
@@ -89,6 +90,10 @@ export function newApprovalId(nowMs?: number): ApprovalId {
   return `apr_${generateUlid(nowMs)}` as ApprovalId;
 }
 
+export function newAttentionId(nowMs?: number): AttentionId {
+  return `att_${generateUlid(nowMs)}` as AttentionId;
+}
+
 export function newProposalId(nowMs?: number): ProposalId {
   return `prp_${generateUlid(nowMs)}` as ProposalId;
 }
@@ -118,6 +123,10 @@ export function isSegmentId(value: string): value is SegmentId {
 
 export function isApprovalId(value: string): value is ApprovalId {
   return hasPrefixedUlid(value, "apr_");
+}
+
+export function isAttentionId(value: string): value is AttentionId {
+  return hasPrefixedUlid(value, "att_");
 }
 
 export function isProposalId(value: string): value is ProposalId {

@@ -1,4 +1,25 @@
+import crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+
+const MIGRATION_CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/**
+ * Generates a deterministic valid `att_<26-char-Crockford-Base32-ULID>` ID from a legacy ref
+ * so backfilled rows strictly satisfy `isAttentionId()` and remain idempotent across re-runs.
+ */
+function deterministicAttentionUlid(legacyRef: string): string {
+  const digest = crypto.createHash("sha256").update(`attention_v16:${legacyRef}`).digest();
+  let bits = 0n;
+  for (let i = 0; i < 16; i++) {
+    bits = (bits << 8n) | BigInt(digest[i]!);
+  }
+  const chars = new Array<string>(26);
+  for (let i = 25; i >= 0; i--) {
+    chars[i] = MIGRATION_CROCKFORD[Number(bits & 31n)]!;
+    bits >>= 5n;
+  }
+  return `att_${chars.join("")}`;
+}
 
 interface Migration {
   readonly version: number;
@@ -110,7 +131,7 @@ const MIGRATIONS: readonly Migration[] = [
         resolved_at   TEXT NULL,
         CHECK (
           (thread_key = 'main' AND thread_id IS NULL)
-          OR (thread_key = thread_id)
+          OR (thread_key <> 'main' AND thread_id IS NOT NULL AND thread_key = thread_id)
         )
       );
 
@@ -134,7 +155,7 @@ const MIGRATIONS: readonly Migration[] = [
         resolved_at         TEXT NULL,
         CHECK (
           (thread_key = 'main' AND thread_id IS NULL)
-          OR (thread_key = thread_id)
+          OR (thread_key <> 'main' AND thread_id IS NOT NULL AND thread_key = thread_id)
         )
       );
 
@@ -386,7 +407,242 @@ const MIGRATIONS: readonly Migration[] = [
     name: "monologue_jobs_loop_cap",
     sql: `SELECT 1;`,
   },
+  {
+    version: 16,
+    name: "unified_attention_queue",
+    sql: `
+      CREATE TABLE IF NOT EXISTS attention_items (
+        id                TEXT PRIMARY KEY,
+        kind              TEXT NOT NULL CHECK (kind IN ('decision', 'notice', 'approval', 'secret')),
+        source            TEXT NOT NULL,
+        thread_key        TEXT NOT NULL,
+        thread_id         TEXT NULL REFERENCES threads(id),
+        segment_id        TEXT NULL REFERENCES thread_segments(id),
+        topic_id          TEXT NULL,
+        anchor_entry_id   TEXT NULL,
+        anchor_entry_seq  INTEGER NULL,
+        title             TEXT NOT NULL,
+        body              TEXT NOT NULL DEFAULT '',
+        options_json      TEXT NULL,
+        action_json       TEXT NULL,
+        secret_meta_json  TEXT NULL,
+        blocking          INTEGER NOT NULL DEFAULT 0 CHECK (blocking IN (0, 1)),
+        urgent            INTEGER NOT NULL DEFAULT 0 CHECK (urgent IN (0, 1)),
+        dedupe_key        TEXT NULL,
+        cooldown_until    TEXT NULL,
+        occurrence_count  INTEGER NOT NULL DEFAULT 1,
+        status            TEXT NOT NULL CHECK (status IN ('open', 'answered', 'acknowledged', 'approved', 'denied', 'fulfilled', 'cancelled', 'expired')),
+        resolution_json   TEXT NULL,
+        legacy_ref        TEXT NULL,
+        created_at        TEXT NOT NULL,
+        updated_at        TEXT NOT NULL,
+        resolved_at       TEXT NULL,
+        CHECK (
+          (thread_key = 'main' AND thread_id IS NULL)
+          OR (thread_key <> 'main' AND thread_id IS NOT NULL AND thread_key = thread_id)
+        )
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_attention_open
+        ON attention_items(status, urgent DESC, created_at ASC)
+        WHERE status = 'open';
+      CREATE INDEX IF NOT EXISTS idx_attention_topic_open
+        ON attention_items(topic_id, status, created_at ASC)
+        WHERE status = 'open';
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_attention_dedupe_open
+        ON attention_items(dedupe_key)
+        WHERE dedupe_key IS NOT NULL AND status = 'open';
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_attention_legacy_ref
+        ON attention_items(legacy_ref)
+        WHERE legacy_ref IS NOT NULL;
+    `,
+  },
 ];
+
+function backfillAttentionQueueV16(db: DatabaseSync): void {
+  const pendingApprovals = db
+    .prepare("SELECT * FROM approvals WHERE status = 'pending' ORDER BY created_at ASC")
+    .all() as Array<{
+    id: string;
+    thread_key: string;
+    thread_id: string | null;
+    segment_id: string | null;
+    source: string;
+    request_json: string;
+    created_at: string;
+  }>;
+
+  const insertStmt = db.prepare(`
+    INSERT OR IGNORE INTO attention_items (
+      id, kind, source, thread_key, thread_id, segment_id, topic_id,
+      anchor_entry_id, anchor_entry_seq, title, body, options_json,
+      action_json, secret_meta_json, blocking, urgent, dedupe_key,
+      cooldown_until, occurrence_count, status, resolution_json,
+      legacy_ref, created_at, updated_at, resolved_at
+    ) VALUES (
+      ?, ?, ?, ?, ?, ?, ?,
+      NULL, NULL, ?, ?, ?,
+      NULL, NULL, ?, ?, NULL,
+      NULL, 1, 'open', NULL,
+      ?, ?, ?, NULL
+    )
+  `);
+
+  const hasThreadStmt = db.prepare("SELECT 1 FROM threads WHERE id = ?");
+
+  for (let i = 0; i < pendingApprovals.length; i++) {
+    const apr = pendingApprovals[i]!;
+    let req: Record<string, unknown> = {};
+    try {
+      const parsed = JSON.parse(apr.request_json);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        req = parsed as Record<string, unknown>;
+      }
+    } catch {
+      req = {};
+    }
+    const isAskHuman = apr.source === "ask_human";
+    const isUserQuestion = req["kind"] === "user_question";
+    const kind =
+      isUserQuestion || (isAskHuman && req["kind"] !== "approval") ? "decision" : "approval";
+    const blocking = kind === "approval" ? 1 : req["blocking"] === false ? 0 : 1;
+    const urgent = kind === "approval" || blocking === 1 ? 1 : 0;
+    const rawTitle = String(
+      req["title"] ??
+        req["question"] ??
+        req["message"] ??
+        (kind === "decision" ? "Decision needed" : "Approval required"),
+    )
+      .replace(/\s+/g, " ")
+      .trim();
+    const title =
+      rawTitle.slice(0, 120) || (kind === "decision" ? "Decision needed" : "Approval required");
+    const rawBody = String(req["detail"] ?? req["body"] ?? req["message"] ?? "").trim();
+    const body = rawBody === title ? "" : rawBody.slice(0, 1200);
+    const topicId =
+      typeof req["topicId"] === "string" && req["topicId"].trim() ? req["topicId"].trim() : null;
+    let optionsJson: string | null = null;
+    if (Array.isArray(req["options"]) && req["options"].length > 0) {
+      const normalized = req["options"]
+        .slice(0, 4)
+        .map((opt, idx) => {
+          if (typeof opt === "string") {
+            const label = opt.trim().slice(0, 64);
+            if (!label) return null;
+            const id =
+              label
+                .toLowerCase()
+                .replace(/[^a-z0-9]+/g, "_")
+                .replace(/^_+|_+$/g, "")
+                .slice(0, 48) || `opt_${idx + 1}`;
+            return { id, label };
+          }
+          if (opt && typeof opt === "object") {
+            const o = opt as Record<string, unknown>;
+            const label = String(o["label"] ?? "")
+              .trim()
+              .slice(0, 64);
+            if (!label) return null;
+            const id =
+              String(o["id"] ?? "")
+                .trim()
+                .slice(0, 48) || `opt_${idx + 1}`;
+            return { id, label };
+          }
+          return null;
+        })
+        .filter((x): x is { id: string; label: string } => x !== null);
+      if (normalized.length > 0) optionsJson = JSON.stringify(normalized);
+    }
+    const threadId = apr.thread_id && hasThreadStmt.get(apr.thread_id) ? apr.thread_id : null;
+    const threadKey = threadId ? threadId : "main";
+    const attId = deterministicAttentionUlid(apr.id);
+    insertStmt.run(
+      attId,
+      kind,
+      isAskHuman ? "ask_human" : "provider",
+      threadKey,
+      threadId,
+      apr.segment_id ?? null,
+      topicId,
+      title,
+      body,
+      optionsJson,
+      blocking,
+      urgent,
+      apr.id,
+      apr.created_at,
+      apr.created_at,
+    );
+  }
+
+  // Copy open inbox_items excluding approvals/ask_human (already copied above)
+  // and excluding stale wiki proposals auto-handled under supervisor-auto.
+  const openInbox = db
+    .prepare(
+      `SELECT * FROM inbox_items
+       WHERE status IN ('queued', 'presented', 'snoozed')
+         AND source_kind NOT IN ('approval', 'ask_human', 'wiki', 'wiki_proposal')
+       ORDER BY created_at ASC`,
+    )
+    .all() as Array<{
+    id: string;
+    source_kind: string;
+    source_id: string;
+    owner_id: string;
+    priority: number;
+    wake_tier: string;
+    title: string;
+    body: string;
+    payload_json: string;
+    created_at: string;
+    updated_at: string;
+  }>;
+
+  for (const row of openInbox) {
+    let payload: Record<string, unknown> = {};
+    try {
+      const parsed = JSON.parse(row.payload_json);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        payload = parsed as Record<string, unknown>;
+      }
+    } catch {
+      payload = {};
+    }
+    const rawTopicId =
+      typeof payload["topicId"] === "string" && payload["topicId"].trim()
+        ? payload["topicId"].trim()
+        : payload["meta"] &&
+            typeof payload["meta"] === "object" &&
+            typeof (payload["meta"] as Record<string, unknown>)["topicId"] === "string"
+          ? String((payload["meta"] as Record<string, unknown>)["topicId"]).trim() || null
+          : null;
+    const threadId =
+      row.owner_id !== "main" && hasThreadStmt.get(row.owner_id) ? row.owner_id : null;
+    const threadKey = threadId ? threadId : "main";
+    const urgent = row.priority === 10 || row.wake_tier === "urgent" ? 1 : 0;
+    const title = row.title.replace(/\s+/g, " ").trim().slice(0, 120) || "Notice";
+    const body = row.body.trim().slice(0, 1200);
+    const attId = deterministicAttentionUlid(`inbox:${row.id}`);
+    insertStmt.run(
+      attId,
+      "notice",
+      row.source_kind || "legacy_inbox",
+      threadKey,
+      threadId,
+      null,
+      rawTopicId,
+      title,
+      body,
+      null,
+      0,
+      urgent,
+      row.id,
+      row.created_at,
+      row.updated_at || row.created_at,
+    );
+  }
+}
 
 export function applyLedgerMigrations(db: DatabaseSync): void {
   db.exec(`
@@ -495,6 +751,9 @@ export function applyLedgerMigrations(db: DatabaseSync): void {
               ON monologue_jobs(halted_at)
               WHERE halted_at IS NOT NULL;
           `);
+        }
+        if (migration.version === 16) {
+          backfillAttentionQueueV16(db);
         }
         if (disableFk) {
           const violations = db.prepare("PRAGMA foreign_key_check").all();

@@ -668,15 +668,37 @@ describe("Presence heartbeat, day/night cadence, Hybrid ::next & API contract", 
       expect(mono.listActiveProactivePills(fakeNowMs)).toEqual([]);
       expect(mono.consumeProactivePillForReply(fakeNowMs)).toBeNull();
 
-      // Advance past quiet hours end (15:05 UTC) -> pill now surfaces cleanly!
+      // Advance past quiet hours end (15:05 UTC): an hour-old heartbeat must stay stale
+      // against the server clock instead of spoofing freshness via report.at.
       fakeNowMs = Date.parse("2026-12-31T15:05:00.000Z");
+      daemon.runtime.reportClientPresence({
+        appFocused: true,
+        clientIdleMs: 90_000,
+        at: new Date(fakeNowMs - 60 * 60_000).toISOString(),
+      });
+      expect(mono.getStatus(fakeNowMs).ambientEligible).toBe(false);
+      expect(mono.evaluatePresenceAndSurface(fakeNowMs)).toBeNull();
+
+      // A future heartbeat must neither look fresh nor prematurely expire queued pills.
+      daemon.runtime.reportClientPresence({
+        appFocused: true,
+        clientIdleMs: 90_000,
+        at: new Date(fakeNowMs + 24 * 60 * 60_000).toISOString(),
+      });
+      expect(mono.getStatus(fakeNowMs).ambientEligible).toBe(false);
+      expect(mono.evaluatePresenceAndSurface(fakeNowMs)).toBeNull();
+
+      // Fresh heartbeat at server clock surfaces the queued pill cleanly.
       daemon.runtime.reportClientPresence({
         appFocused: true,
         clientIdleMs: 90_000,
         at: new Date(fakeNowMs).toISOString(),
       });
-      expect(mono.getStatus(fakeNowMs).ambientEligible).toBe(true);
-      expect(mono.evaluatePresenceAndSurface(fakeNowMs)?.id).toBe(queued.pill?.id);
+      const surfaced = mono.evaluatePresenceAndSurface(fakeNowMs);
+      expect(surfaced?.id).toBe(queued.pill?.id);
+      expect(surfaced?.status).toBe("surfaced");
+      // Surfacing immediately starts the 45-minute ambient cooldown.
+      expect(mono.getStatus(fakeNowMs).ambientEligible).toBe(false);
     } finally {
       await daemon.close();
     }
@@ -866,7 +888,11 @@ describe("Presence heartbeat, day/night cadence, Hybrid ::next & API contract", 
       const presRes = await fetch(`${daemon.baseUrl}/api/v1/attention/presence`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: "Bearer test-tok" },
-        body: JSON.stringify({ appFocused: false, clientIdleMs: 90_000 }),
+        body: JSON.stringify({
+          appFocused: false,
+          clientIdleMs: 90_000,
+          at: new Date(fakeNowMs).toISOString(),
+        }),
       });
       const presJson = (await presRes.json()) as ClientPresenceResponse;
       expect(presJson.ok).toBe(true);
@@ -874,7 +900,7 @@ describe("Presence heartbeat, day/night cadence, Hybrid ::next & API contract", 
       expect(emittedPills.filter(Boolean)).toEqual([]);
 
       // Simulate typing -> MUST NOT surface even when focused & idle!
-      const typingCheckNowMs = Date.now();
+      const typingCheckNowMs = fakeNowMs;
       daemon.runtime.reportClientActivity({
         clientId: "ui-1",
         state: "typing",
@@ -3611,8 +3637,11 @@ summary: Service Alpha rules and live sensors.
       expect(mainNotices).toHaveLength(1);
       expect(mainNotices[0]?.kind === "message" && mainNotices[0].visibility).toBe("normal");
       expect(mainNotices[0]?.kind === "message" && mainNotices[0].quiet).not.toBe(true);
-      expect(pushDispatches).toHaveLength(1);
-      expect(pushDispatches[0]?.title).toContain("Loop halted: wiki-to-core");
+      const haltAtt = daemon.runtime.store.ledger
+        .listAttentionItems({ status: "open" })
+        .filter((i) => i.source === "monologue" && i.urgent);
+      expect(haltAtt).toHaveLength(1);
+      expect(haltAtt[0]?.title).toContain("Loop halted: wiki-to-core");
 
       // Round 3 blocked fail-closed across canonical & variant keys.
       for (const blockedKey of [
@@ -3654,7 +3683,11 @@ summary: Service Alpha rules and live sensors.
         "wiki-to-core",
       ]);
       mono2.reconcileJobs(fakeNowMs);
-      expect(pushDispatches).toHaveLength(1);
+      expect(
+        reopened.runtime.store.ledger
+          .listAttentionItems({ status: "open" })
+          .filter((i) => i.source === "monologue" && i.urgent),
+      ).toHaveLength(1);
       expect(
         reopened.runtime.store.ledger
           .readTail(200)
@@ -3725,80 +3758,45 @@ summary: Service Alpha rules and live sensors.
       const isErr = (res: { result?: unknown; error?: unknown }) =>
         Boolean(res.error) || Boolean((res.result as { isError?: boolean } | undefined)?.isError);
 
-      // Invalid severity/kind rejected fail-closed.
-      expect(
-        isErr(
-          await callMcp(monoTok, "monologue_escalate", {
-            kind: "scout",
-            severity: "urgent",
-            title: "Bad kind",
-            body: "Nope",
-          }),
-        ),
-      ).toBe(true);
+      // monologue_escalate is retired; verify it returns error and ask_human(kind: "notice") replaces it!
       expect(
         isErr(
           await callMcp(monoTok, "monologue_escalate", {
             kind: "deadline",
-            severity: "info",
-            title: "Bad sev",
-            body: "Nope",
+            severity: "urgent",
+            title: "Should fail",
+            body: "Retired tool",
           }),
         ),
       ).toBe(true);
 
-      // Valid deadline escalation fires during night window directly to Main + push!
-      const esc1 = await callMcp(monoTok, "monologue_escalate", {
-        kind: "deadline",
-        severity: "urgent",
+      // Valid urgent deadline notice via ask_human fires into attention_items with dedupe/cooldown!
+      const esc1 = await callMcp(monoTok, "ask_human", {
+        kind: "notice",
+        urgent: true,
         title: "Episode 6 cutoff tomorrow",
         body: "0 of 2 invites filled ahead of 8:00 PM ET cutoff.",
         dedupe_key: "ep6-cutoff-2027-01-01",
         cooldown_hours: 24,
-        next_action: "Draft an Episode 6 helper nudge",
       });
       expect(isErr(esc1)).toBe(false);
       const esc1Body = JSON.parse(
         (esc1.result as { content: [{ text: string }] }).content[0].text,
-      ) as { delivered: boolean; deduped: boolean };
-      expect(esc1Body.delivered).toBe(true);
-      expect(esc1Body.deduped).toBe(false);
-      expect(pushDispatches).toHaveLength(1);
+      ) as { attention?: { id: string; urgent: boolean }; deduped?: boolean };
+      expect(esc1Body.attention?.urgent).toBe(true);
+      expect(esc1Body.deduped).toBeUndefined();
 
-      const notices = daemon.runtime.store.ledger
-        .readTail(200)
-        .filter((e) => e.kind === "message" && e.actor === "monologue");
-      expect(notices).toHaveLength(1);
-      expect(notices[0]?.kind === "message" && notices[0].visibility).toBe("normal");
-      expect(notices[0]?.kind === "message" && notices[0].monologueNotice?.tier).toBe(3);
-      expect(notices[0]?.kind === "message" && notices[0].monologueNotice?.noticeId).toMatch(
-        /^mnt_/,
-      );
-      expect(notices[0]?.kind === "message" && notices[0].text).not.toContain("::next{");
-
-      // Dismissing the notice persists across status reads.
-      const esc1NoticeId =
-        notices[0]?.kind === "message" ? notices[0].monologueNotice?.noticeId : undefined;
-      expect(esc1NoticeId).toBeTruthy();
-      expect(mono.dismissNotice(esc1NoticeId!)?.ok).toBe(true);
-      expect(mono.getStatus(fakeNowMs).dismissedNoticeIds).toContain(esc1NoticeId);
-
-      // Tier 2 (severity='warn'): posts inline card WITHOUT dispatching push notifications!
-      const escWarn = await callMcp(monoTok, "monologue_escalate", {
-        kind: "warning",
-        severity: "warn",
+      // Non-urgent notice (Tier 2).
+      const escWarn = await callMcp(monoTok, "ask_human", {
+        kind: "notice",
+        urgent: false,
         title: "Codex weekly pace high",
         body: "Burn rate reached 2.2x weekly average.",
         dedupe_key: "codex-pace-t2",
         cooldown_hours: 24,
       });
       expect(isErr(escWarn)).toBe(false);
-      expect(pushDispatches).toHaveLength(1); // unchanged — Tier 2 never pushes!
-      const allNotices = daemon.runtime.store.ledger
-        .readTail(200)
-        .filter((e) => e.kind === "message" && e.actor === "monologue");
-      expect(allNotices).toHaveLength(2);
-      expect(allNotices[1]?.kind === "message" && allNotices[1].monologueNotice?.tier).toBe(2);
+      expect(daemon.runtime.store.ledger.listAttentionItems({ status: "open" })).toHaveLength(2);
 
       // Retired whisper ::next pill tools are no longer registered.
       expect(
@@ -3812,10 +3810,10 @@ summary: Service Alpha rules and live sensors.
       ).toBe(true);
       expect(isErr(await callMcp(monoTok, "monologue_dismiss", { id: "pill_01" }))).toBe(true);
 
-      // Duplicate escalation within cooldown is suppressed (no second Main message or push).
-      const esc2 = await callMcp(monoTok, "monologue_escalate", {
-        kind: "deadline",
-        severity: "urgent",
+      // Duplicate notice within cooldown is suppressed cleanly (occurrenceCount bumped).
+      const esc2 = await callMcp(monoTok, "ask_human", {
+        kind: "notice",
+        urgent: true,
         title: "Episode 6 cutoff tomorrow",
         body: "Still 0 of 2 invites.",
         dedupe_key: "ep6-cutoff-2027-01-01",
@@ -3824,16 +3822,42 @@ summary: Service Alpha rules and live sensors.
       expect(isErr(esc2)).toBe(false);
       const esc2Body = JSON.parse(
         (esc2.result as { content: [{ text: string }] }).content[0].text,
-      ) as { delivered: boolean; deduped: boolean };
-      expect(esc2Body.delivered).toBe(false);
+      ) as { deduped?: boolean; attention?: { occurrenceCount: number } };
       expect(esc2Body.deduped).toBe(true);
-      expect(pushDispatches).toHaveLength(1);
+      expect(esc2Body.attention?.occurrenceCount).toBe(2);
 
-      // Leaf monologue_job worker CANNOT call monologue_escalate!
+      // Restored regression test: monologue notice dismissal persists via HTTP endpoint and status reads.
+      const legacyNotice = await mono.escalate(
+        {
+          kind: "warning",
+          severity: "warn",
+          title: "Persist dismiss check",
+          body: "Verify POST /api/v1/monologue/notices/:id/dismiss persists across reads.",
+          dedupeKey: "persist-dismiss-check",
+          cooldownHours: 24,
+        },
+        { ownerId: "main", role: "supervisor", ownedWikiScopes: ["/"] },
+      );
+      expect(legacyNotice.delivered).toBe(true);
+      expect(legacyNotice.noticeId).toMatch(/^mnt_/);
+      const dismissResp = await fetch(
+        `${daemon.baseUrl}/api/v1/monologue/notices/${encodeURIComponent(legacyNotice.noticeId!)}/dismiss`,
+        {
+          method: "POST",
+          headers: { Authorization: "Bearer test-tok" },
+        },
+      );
+      expect(dismissResp.status).toBe(200);
+      const dismissJson = (await dismissResp.json()) as { ok: boolean; noticeId: string };
+      expect(dismissJson.ok).toBe(true);
+      expect(dismissJson.noticeId).toBe(legacyNotice.noticeId);
+      expect(mono.getStatus(fakeNowMs).dismissedNoticeIds).toContain(legacyNotice.noticeId);
+
+      // Leaf monologue_job worker CANNOT call ask_human!
       const dWorker = await callMcp(monoTok, "monologue_dispatch", {
         job_key: "leaf-scout",
         title: "Leaf worker",
-        goal: "Try escalate",
+        goal: "Try ask_human",
         prompt: "Noop",
         role: "worker",
       });
@@ -3841,9 +3865,8 @@ summary: Service Alpha rules and live sensors.
         (dWorker.result as { content: [{ text: string }] }).content[0].text,
       ) as { threadId: string };
       await vi.waitFor(() => expect(capturedTokens.get(leafId)).toBeTruthy(), { timeout: 2_000 });
-      const leafEsc = await callMcp(capturedTokens.get(leafId)!, "monologue_escalate", {
-        kind: "warning",
-        severity: "warn",
+      const leafEsc = await callMcp(capturedTokens.get(leafId)!, "ask_human", {
+        kind: "notice",
         title: "Spam attempt",
         body: "Should be blocked",
       });

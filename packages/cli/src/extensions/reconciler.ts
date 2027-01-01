@@ -1,13 +1,13 @@
 import crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import type { ExtensionInboxItem, ThreadRecord } from "@pitchfork/core";
+import type { ThreadRecord } from "@pitchfork/core";
 import {
   type ExtensionApi,
   type PitchforkExtension,
   scanTestGamingDiff,
   ThrashDetector,
 } from "@pitchfork/runtime";
-import { isWithinQuietHours } from "./alerts.js";
+import { isWithinQuietHours } from "./push-notifications.js";
 import { topicsStoreFor } from "./topics.js";
 import { triageControllerFor } from "./triage.js";
 import { usageGuardFor } from "./usage.js";
@@ -580,15 +580,30 @@ export function createReconcilerExtension(options?: {
               .catch(() => undefined);
           }
         } else {
-          state.recordBreakerNotice({
+          const noticeId = state.recordBreakerNotice({
             threadId: thread.id,
             ...(topicId ? { topicId } : {}),
             severity: "urgent",
             title: suspended
               ? `Circuit breaker halted: ${thread.title}`
               : `Circuit breaker could not suspend: ${thread.title}`,
-            body: `${detail}\n${statusLine} Reply in Inbox to redirect, retry, or discard.`,
+            body: `${detail}\n${statusLine}`,
             nowIso,
+          });
+          api.runtime.createAttention({
+            kind: "notice",
+            source: "reconciler",
+            threadId: thread.id,
+            ...(topicId ? { topicId } : {}),
+            title: suspended
+              ? `Circuit breaker halted: ${thread.title}`
+              : `Circuit breaker could not suspend: ${thread.title}`,
+            body: `${detail}\n${statusLine}`,
+            action: { label: "Retry", kind: "retry_thread", target: thread.id },
+            blocking: false,
+            urgent: true,
+            dedupeKey: `breaker:${thread.id}`,
+            legacyRef: `brk:${noticeId}`,
           });
         }
         api.runtime.inboxChanged();
@@ -634,19 +649,32 @@ export function createReconcilerExtension(options?: {
             return;
           }
           if (t.status === "failed") {
+            api.runtime.cancelOpenBlockingAttentionForThread(t.id, `Thread ${t.id} failed`);
             // Never self-trigger reconciler dispatch loops from a failed reconciler worker!
             if (t.origin === "reconciler") {
               const key = `reconciler_failed:${t.id}`;
               if (!thrash.hasEscalated(key)) {
                 thrash.markEscalated(key);
                 const topicId = topicsStoreFor(api.runtime)?.findTopicForThread(t.id)?.id;
-                state.recordBreakerNotice({
+                const noticeId = state.recordBreakerNotice({
                   threadId: t.id,
                   ...(topicId ? { topicId } : {}),
                   severity: "urgent",
                   title: `Reconciler worker failed: ${t.title}`,
-                  body: "Auto-retry suppressed to prevent failure loops. Reply in Inbox to redirect or dismiss.",
+                  body: "Auto-retry suppressed to prevent failure loops.",
                   nowIso: now.toISOString(),
+                });
+                api.runtime.createAttention({
+                  kind: "notice",
+                  source: "reconciler",
+                  threadId: t.id,
+                  ...(topicId ? { topicId } : {}),
+                  title: `Reconciler worker failed: ${t.title}`,
+                  body: "Auto-retry suppressed to prevent failure loops.",
+                  blocking: false,
+                  urgent: true,
+                  dedupeKey: `reconciler_failed:${t.id}`,
+                  legacyRef: `brk:${noticeId}`,
                 });
                 api.runtime.inboxChanged();
               }
@@ -804,33 +832,30 @@ export function createReconcilerExtension(options?: {
       };
       reconcilerControllers.set(api.runtime, controller);
 
-      // Surface breaker notices into the Unified Inbox (`needs_reply` tier).
-      api.registerInboxProvider(
-        (): ExtensionInboxItem[] => {
-          return state.listOpenBreakerNotices().map((n) => ({
-            id: n.id,
-            extensionId: "reconciler",
-            severity: n.severity,
-            category: "breaker",
-            title: n.title,
-            body: n.body,
-            timestamp: n.createdAt,
-            ...(n.threadId ? { refId: n.threadId } : {}),
-            meta: {
-              replyTier: "needs_reply",
-              ...(n.threadId ? { threadId: n.threadId } : {}),
-              ...(n.topicId ? { topicId: n.topicId } : {}),
-            },
-            actions: [{ id: "dismiss", label: "Dismiss", key: "d", payload: { id: n.id } }],
-          }));
-        },
-        { complete: true },
-      );
-
       let timer: ReturnType<typeof setInterval> | null = null;
       api.registerService({
         start() {
           reconcilerControllers.set(api.runtime, controller);
+          // One-time startup migration: copy open legacy breaker_notices into attention_items.
+          for (const n of state.listOpenBreakerNotices()) {
+            const hasThread =
+              n.threadId && api.runtime.store.ledger.getThread(n.threadId as never) !== null;
+            api.runtime.createAttention({
+              kind: "notice",
+              source: "reconciler",
+              threadId: hasThread ? (n.threadId as never) : "main",
+              ...(n.topicId ? { topicId: n.topicId } : {}),
+              title: n.title,
+              body: n.body,
+              ...(n.threadId
+                ? { action: { label: "Retry", kind: "retry_thread" as const, target: n.threadId } }
+                : {}),
+              blocking: false,
+              urgent: n.severity === "urgent",
+              dedupeKey: `breaker:${n.threadId ?? n.id}`,
+              legacyRef: `brk:${n.id}`,
+            });
+          }
           timer = setInterval(() => {
             void runSweep().catch(() => {});
           }, 60_000);

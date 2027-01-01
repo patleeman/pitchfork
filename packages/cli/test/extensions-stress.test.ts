@@ -281,7 +281,6 @@ describe("Extensions & Automations adversarial stress suite", () => {
       const ids = exts.map((e) => e.id).sort();
       expect(ids).toEqual([
         "account-pool",
-        "alerts",
         "automations",
         "backup",
         "comms",

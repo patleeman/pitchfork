@@ -197,11 +197,11 @@ describe("blocking inbox eligibility and silent XML output policy", () => {
     expect(isPotentialSilentOutputPrefix(exactWsCap)).toBe(true);
     expect(isPotentialSilentOutputPrefix(` ${exactWsCap}`)).toBe(false);
 
-    // Early-return branches must reserve minimum chars needed to close `<silent/>`.
+    // Early-return branches must reserve minimum chars needed to close (`::silent` is 8 chars; `<silent/>` is 9 chars).
     expect(isPotentialSilentOutputPrefix(`<silent${" ".repeat(504)}/`)).toBe(false);
-    expect(isPotentialSilentOutputPrefix(" ".repeat(504))).toBe(false);
+    expect(isPotentialSilentOutputPrefix(" ".repeat(505))).toBe(false);
     expect(isPotentialSilentOutputPrefix(`<silent${" ".repeat(503)}/`)).toBe(true);
-    expect(isPotentialSilentOutputPrefix(" ".repeat(503))).toBe(true);
+    expect(isPotentialSilentOutputPrefix(" ".repeat(504))).toBe(true);
     expect(isPotentialSilentOutputPrefix(`${" ".repeat(504)}<sil`)).toBe(false);
     expect(isPotentialSilentOutputPrefix(`${" ".repeat(503)}<sil`)).toBe(true);
     expect(isPotentialSilentOutputPrefix(`${" ".repeat(504)}<silent`)).toBe(false);

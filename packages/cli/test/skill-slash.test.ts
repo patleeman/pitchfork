@@ -100,12 +100,14 @@ describe("Skill slash commands (/<skill-slug> [prompt])", () => {
       req.on("end", () => {
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
         if (req.url === "/v1/systemone") {
-          const state = String(body["state"] ?? "");
-          seenTriageStates.push(state);
           const qs = (body["questions"] ?? {}) as Record<
             string,
             { criteria?: Record<string, string> }
           >;
+          const state = String(body["state"] ?? "");
+          if (!qs["needs_attention"]) {
+            seenTriageStates.push(state);
+          }
           const answers: Record<string, unknown> = {};
           if (qs["project"]) {
             answers["project"] = {

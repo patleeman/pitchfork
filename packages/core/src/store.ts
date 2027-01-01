@@ -1,3 +1,13 @@
+import type {
+  AttentionAction,
+  AttentionItem,
+  AttentionListFilter,
+  AttentionOption,
+  AttentionQueueCounts,
+  AttentionResolution,
+  AttentionStatus,
+  CreateAttentionInput,
+} from "./attention.js";
 import type { MonologueJobState } from "./client.js";
 import type {
   ApprovalId,
@@ -150,6 +160,41 @@ export interface LedgerStore {
     decision?: Record<string, unknown>,
     resolvedAt?: string,
   ): ApprovalRecord;
+
+  createAttentionItem(input: CreateAttentionInput): {
+    readonly item: AttentionItem;
+    readonly created: boolean;
+    readonly deduped: boolean;
+  };
+  getAttentionItem(id: string): AttentionItem | null;
+  getAttentionByLegacyRef(legacyRef: string): AttentionItem | null;
+  getOpenAttentionByDedupeKey(dedupeKey: string): AttentionItem | null;
+  getAttentionByDedupeKeyOrCooldown(dedupeKey: string, nowIso?: string): AttentionItem | null;
+  listAttentionItems(filter?: AttentionListFilter): AttentionItem[];
+  countOpenAttentionByTopic(): AttentionQueueCounts;
+  updateAttentionItem(
+    id: string,
+    patch: {
+      readonly title?: string;
+      readonly body?: string;
+      readonly urgent?: boolean;
+      readonly topicId?: string | null;
+      readonly anchorEntryId?: EntryId | null;
+      readonly anchorEntrySeq?: number | null;
+      readonly options?: readonly AttentionOption[] | null;
+      readonly action?: AttentionAction | null;
+      readonly cooldownUntil?: string | null;
+      readonly occurrenceCount?: number;
+    },
+  ): AttentionItem | null;
+  resolveAttentionItem(
+    id: string,
+    status: Exclude<AttentionStatus, "open">,
+    resolution?: AttentionResolution,
+    resolvedAt?: string,
+  ): AttentionItem | null;
+  cancelOpenBlockingAttentionForThread(threadId: ThreadId, reason?: string): AttentionItem[];
+  countAttentionNudgesToday(topicId: string, dayIso: string): number;
 
   createWikiProposal(
     input: NewWikiProposalInput,

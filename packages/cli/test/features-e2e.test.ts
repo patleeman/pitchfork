@@ -9,7 +9,6 @@ import { fileURLToPath } from "node:url";
 import {
   buildApnsProviderToken,
   classifyLearningSignal,
-  createAlertsExtension,
   createHttpPitchforkClient,
   createMcpBridgeExtension,
   createMonologueExtension,
@@ -194,7 +193,6 @@ describe("Hot reload, live multi-host fk-runner, human wiki/blobs, and WAL-safe 
       const manifests = await client.listExtensions!();
       expect(manifests.map((m) => m.id).sort()).toEqual([
         "account-pool",
-        "alerts",
         "automations",
         "backup",
         "comms",
@@ -729,243 +727,6 @@ describe("Hot reload, live multi-host fk-runner, human wiki/blobs, and WAL-safe 
     }
   });
 
-  it("captures runtime alerts, respects quiet hours, and dispatches webhooks and alert commands", async () => {
-    // 1. Pure quiet-hours boundary checks (overnight + same-day windows)
-    expect(isWithinQuietHours(new Date(2026, 11, 25, 23, 30), "22:00", "08:00")).toBe(true);
-    expect(isWithinQuietHours(new Date(2026, 11, 25, 7, 59), "22:00", "08:00")).toBe(true);
-    expect(isWithinQuietHours(new Date(2026, 11, 25, 8, 0), "22:00", "08:00")).toBe(false);
-    expect(isWithinQuietHours(new Date(2026, 11, 25, 14, 15), "13:00", "15:00")).toBe(true);
-    expect(isWithinQuietHours(new Date(2026, 11, 25, 15, 0), "13:00", "15:00")).toBe(false);
-
-    // 2. Spin up a real local HTTP webhook receiver + command output file
-    const webhookPayloads: Array<Record<string, unknown>> = [];
-    const webhookServer = http.createServer(async (req, res) => {
-      const chunks: Buffer[] = [];
-      for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
-      webhookPayloads.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end('{"ok":true}');
-    });
-    await new Promise<void>((resolve) => webhookServer.listen(0, "127.0.0.1", () => resolve()));
-    const hookAddr = webhookServer.address();
-    if (!hookAddr || typeof hookAddr === "string") throw new Error("Expected TCP webhook port");
-    const webhookUrl = `http://127.0.0.1:${hookAddr.port}/hook`;
-
-    const dir = makeTempDir();
-    const cmdOutFile = path.join(dir, "alert-cmd.log");
-    let fakeNow = new Date(2026, 11, 25, 14, 0); // 14:00 local (outside 22:00-08:00)
-
-    const providers = new ProviderRegistry();
-    providers.register(makeMockProvider("codex"));
-
-    const daemon = await startPitchforkDaemon({
-      config: loadDaemonConfig({
-        dataDir: dir,
-        host: "127.0.0.1",
-        port: 0,
-        apiToken: "alerts-tok",
-        defaultProvider: "codex",
-      }),
-      providers,
-      loadBuiltinExtensions: false,
-      loadUserExtensions: false,
-      extensions: [createAlertsExtension({ now: () => fakeNow })],
-      enableUnixSocket: true,
-    });
-    const client = createHttpPitchforkClient(
-      daemon.socketPath
-        ? { socketPath: daemon.socketPath, apiToken: "alerts-tok" }
-        : { baseUrl: daemon.baseUrl, apiToken: "alerts-tok" },
-    );
-
-    try {
-      await client.updateSettings({
-        attention: { pushGraceMs: 0, idleDebounceMs: 0 },
-      });
-      // Configure webhook + shell command + quiet hours 22:00-08:00 via CLI command
-      const cfgCmd = await client.runExtensionCommand!("alerts", "alerts", [
-        "config",
-        "--min-severity",
-        "info",
-        "--webhook",
-        webhookUrl,
-        "--command",
-        `printf '%s|%s|%s\\n' "$PITCHFORK_ALERT_SEVERITY" "$PITCHFORK_ALERT_TITLE" "$PITCHFORK_ALERT_BODY" >> ${JSON.stringify(cmdOutFile)}`,
-        "--quiet",
-        "22:00-08:00",
-        "--cooldown",
-        "0",
-      ]);
-      expect(cfgCmd.ok).toBe(true);
-      expect(cfgCmd.output).toContain("22:00-08:00");
-
-      // Trigger real runtime events: ask_human (urgent) + wiki_propose (info) + thread_land (info)
-      const supClaims = {
-        ownerId: "main" as const,
-        role: "supervisor" as const,
-        ownedWikiScopes: ["/"],
-      };
-      const { approval } = await daemon.runtime.askHuman(supClaims, {
-        question: "Ship release v1?",
-        blocking: false,
-      });
-
-      daemon.runtime.wiki.applyCommit(
-        "upsert",
-        "/root.md",
-        daemon.runtime.wiki
-          .readRaw("/root.md")!
-          .replace("approval_policy: supervisor-auto", "approval_policy: human-approve"),
-        { reason: "Require human review", sourceEntries: ["system:bootstrap"] },
-      );
-      const wikiRes = daemon.runtime.proposeWikiChange(supClaims, {
-        path: "/projects/alerts-demo.md",
-        action: "upsert",
-        content: [
-          "---",
-          "title: Alerts Demo",
-          "summary: Project page created during alerts test.",
-          "---",
-          "",
-          "## Rules",
-          "- Keep alerts clean.",
-        ].join("\n"),
-        reason: "Document alerts demo project",
-        sourceEntries: ["system:bootstrap"],
-      });
-
-      const worker = await daemon.runtime.forkThread(supClaims, {
-        title: "Build release tarball",
-        goal: "Package artifacts",
-        role: "worker",
-        prompt: "Build it",
-        wikiPaths: ["/root.md"],
-      });
-      await daemon.runtime.waitForThreads([worker.id], 5000);
-      await daemon.runtime.landThread(supClaims, {
-        threadId: worker.id,
-        summary: "Built release tarball cleanly.",
-      });
-
-      await vi.waitFor(() =>
-        expect(fs.readFileSync(cmdOutFile, "utf8")).toContain("Ship release v1?"),
-      );
-
-      // All three events stay in local history. Only eligible canonical Inbox items trigger delivery.
-      const view = await client.getExtensionView!("alerts", "alerts");
-      expect(view.kind).toBe("list_detail");
-      expect(view.summary).toContain("1 unread");
-      if (view.kind === "list_detail") {
-        const titles = view.items.map((i) => i.label);
-        expect(titles).toContain("Needs your answer");
-        expect(titles).toContain("Worker landed: Build release tarball");
-      }
-
-      const inbox = await client.getInbox!();
-      expect(inbox.items.some((item) => item.title.startsWith("Worker landed:"))).toBe(false);
-      expect(inbox.canonicalItems.map((item) => item.sourceKind)).toEqual(["ask_human"]);
-      expect(inbox.summary).toEqual({ blocking: 1, decision: 0, review: 0, fyi: 0, total: 1 });
-
-      // Resolving the approval auto-marks its linked alert read!
-      await daemon.runtime.resolveInteraction(approval.id, {
-        kind: "user_question",
-        answers: ["Yes"],
-      });
-      if (wikiRes.proposal) daemon.runtime.approveWikiProposal(wikiRes.proposal.id);
-      expect((await client.getInbox!()).summary.total).toBe(0);
-      const afterAutoRead = await client.getExtensionView!("alerts", "alerts");
-      expect(afterAutoRead.summary).toContain("0 unread");
-
-      // Bulk wiki proposals sharing the same source coalesce into ONE change-set alert (not 3 separate alerts/webhooks)!
-      const webhooksBeforeBatch = webhookPayloads.length;
-      const batchProps = [
-        "/projects/batch-a.md",
-        "/projects/batch-b.md",
-        "/projects/batch-c.md",
-      ].map((p, idx) =>
-        daemon.runtime.proposeWikiChange(supClaims, {
-          path: p,
-          action: "upsert",
-          content: [
-            "---",
-            `title: Batch ${idx + 1}`,
-            `summary: Batch proposal ${idx + 1}.`,
-            "---",
-            "",
-            "## Rules",
-            `- Batch rule ${idx + 1}.`,
-          ].join("\n"),
-          reason: `Seed batch ${idx + 1}`,
-          sourceEntries: [`thread:${worker.id}`],
-        }),
-      );
-      // Autonomous wiki commits never pile up as pending human-approve alerts.
-      await client.getInbox!();
-      expect(webhookPayloads.length).toBe(webhooksBeforeBatch);
-      expect(batchProps.every((b) => b.status === "committed")).toBe(true);
-
-      expect(webhookPayloads.length).toBe(1);
-      expect(
-        webhookPayloads.some(
-          (p) => p["title"] === "Question for you" && p["severity"] === "urgent",
-        ),
-      ).toBe(true);
-      expect(
-        webhookPayloads.some((p) => p["title"] === "Worker landed: Build release tarball"),
-      ).toBe(false);
-
-      const cmdLog = fs.readFileSync(cmdOutFile, "utf8");
-      expect(cmdLog).toContain("urgent|Question for you|Ship release v1?");
-      expect(cmdLog).not.toContain(
-        "info|Worker landed: Build release tarball|Built release tarball cleanly.",
-      );
-
-      // Switch clock into quiet hours (23:15 local): MCP alerts_send records unread alert but suppresses external dispatch!
-      const prevWebhookCount = webhookPayloads.length;
-      fakeNow = new Date(2026, 11, 25, 23, 15);
-      const supTok = daemon.runtime.tokens.issue(supClaims);
-      const quietSend = await daemon.mcp.handleRequest(supTok, {
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/call",
-        params: {
-          name: "alerts_send",
-          arguments: {
-            title: "Nightly check complete",
-            body: "All checks green",
-            severity: "info",
-          },
-        },
-      });
-      expect(quietSend.error).toBeUndefined();
-      const sentAlert = (
-        quietSend.result as {
-          structuredContent: { alert: { dispatched: boolean; dispatchNote: string } };
-        }
-      ).structuredContent.alert;
-      expect(sentAlert.dispatched).toBe(false);
-      expect(sentAlert.dispatchNote).toContain("quiet-hours");
-      expect(webhookPayloads.length).toBe(prevWebhookCount);
-
-      // Explicit test alert still bypasses quiet hours!
-      const testRes = await client.invokeExtensionAction!("alerts", "test", {});
-      expect(testRes.ok).toBe(true);
-      expect(webhookPayloads.length).toBe(prevWebhookCount + 1);
-
-      // Ack all unread alerts via action -> 0 unread
-      const ackAll = await client.invokeExtensionAction!("alerts", "ack_all", {});
-      expect(ackAll.ok).toBe(true);
-      const afterAck = await client.getExtensionView!("alerts", "alerts");
-      expect(afterAck.summary).toContain("0 unread");
-
-      daemon.runtime.tokens.revokeToken(supTok);
-    } finally {
-      await client.close();
-      await daemon.close();
-      await new Promise<void>((resolve) => webhookServer.close(() => resolve()));
-    }
-  });
-
   it("mines past harness transcripts safely and seeds domains/roles in onboard_learn", async () => {
     // 1. Pure signal classifier checks (retained in onboarding.ts)
     expect(classifyLearningSignal("hello there")).toBeNull();
@@ -1278,7 +1039,6 @@ rl.on("line", (line) => {
       loadBuiltinExtensions: false,
       loadUserExtensions: false,
       extensions: [
-        createAlertsExtension(),
         createMonologueExtension({ checkIntervalMs: 60_000 }),
         createMcpBridgeExtension(),
         createRoutingExtension(),
@@ -1433,11 +1193,9 @@ rl.on("line", (line) => {
       });
       expect(inboxResp.status).toBe(200);
       const inboxJson = (await inboxResp.json()) as {
-        items: { extensionId: string; category: string; title: string }[];
+        canonicalItems: { sourceKind: string; title: string }[];
       };
-      expect(
-        inboxJson.items.some((i) => i.extensionId === "usage" && i.category === "budget"),
-      ).toBe(true);
+      expect(inboxJson.canonicalItems.some((i) => i.sourceKind === "usage")).toBe(true);
       expect(
         daemon.runtime.wiki.lintNode(
           "/domains/temp-freeze.md",
@@ -1599,34 +1357,35 @@ rl.on("line", (line) => {
         "durable report contents",
       );
 
-      // 2. Secrets: request surfaces in Inbox, provide writes 0600 dotenv & injects into threads, value NEVER leaks!
+      // 2. Secrets: request via ask_human(kind: "secret") surfaces in attention_items, fulfill writes 0600 dotenv & injects into threads, value NEVER leaks!
       const envFile = path.join(dir, "app.env");
-      await client.mcpCallTool!("secrets_request", {
-        name: "DEMO_API_KEY",
-        description: "Test key",
-        env_file: envFile,
-        inject_threads: true,
+      const secReq = (await client.mcpCallTool!("ask_human", {
+        kind: "secret",
+        title: "Need DEMO_API_KEY",
+        body: "Test key",
+        secret: { name: "DEMO_API_KEY", env_file: envFile, inject_threads: true },
+      })) as { attention: { id: string } };
+      const attRes = await fetch(`${daemon.baseUrl}/api/v1/attention`, {
+        headers: { Authorization: "Bearer bb-ext-tok" },
       });
-      const inboxBefore = await client.getInbox!();
+      const attJson = (await attRes.json()) as {
+        items: { id: string; kind: string; secretMeta: { name: string } | null }[];
+      };
       expect(
-        inboxBefore.items.some((i) => i.extensionId === "secrets" && i.refId === "DEMO_API_KEY"),
+        attJson.items.some((i) => i.kind === "secret" && i.secretMeta?.name === "DEMO_API_KEY"),
       ).toBe(true);
-
-      const request = inboxBefore.canonicalItems.find((i) => i.payload.refId === "DEMO_API_KEY")!;
-      const actions = request.payload.actions as { id: string; payload: Record<string, unknown> }[];
-      const provide = actions.find((a) => a.id === "provide")!;
-      const provRes = await client.invokeExtensionAction!("secrets", provide.id, {
-        ...provide.payload,
-        value: "super-secret-value-999",
-      });
-      expect(provRes.ok).toBe(true);
-      const dismiss = actions.find((a) => a.id === "delete")!;
-      expect((await client.invokeExtensionAction!("secrets", dismiss.id, dismiss.payload)).ok).toBe(
-        false,
+      const fulfillRes = await fetch(
+        `${daemon.baseUrl}/api/v1/attention/${encodeURIComponent(secReq.attention.id)}/secret`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: "Bearer bb-ext-tok",
+          },
+          body: JSON.stringify({ value: "super-secret-value-999" }),
+        },
       );
-      expect((await client.getInbox!()).canonicalItems.some((i) => i.id === request.id)).toBe(
-        false,
-      );
+      expect(fulfillRes.status).toBe(200);
       expect(fs.readFileSync(envFile, "utf8")).toContain("DEMO_API_KEY=super-secret-value-999");
 
       const listSecrets = (await client.mcpCallTool!("secrets_list", {})) as {
@@ -2036,28 +1795,24 @@ rl.on("line", (line) => {
           ?.id,
       ).toBe(t2.id);
 
-      // 5. Marking T2 `needs_you` surfaces directly in Unified Inbox!
+      // 5. Marking T2 `needs_you` surfaces directly in attention_items!
       await client.mcpCallTool!("tasks_update", {
         task_id: t2.id,
         state: "needs_you",
         notes: "Need prod sign-off",
       });
-      const inbox = await client.getInbox!();
-      expect(inbox.items.some((i) => i.extensionId === "tasks" && i.refId === t2.id)).toBe(true);
-      const decision = inbox.canonicalItems.find(
-        (i) => i.sourceKind === "task" && i.sourceId === t2.id,
-      )!;
-      const taskActions = decision.payload.actions as {
-        id: string;
-        payload: Record<string, unknown>;
-      }[];
-      const done = taskActions.find((a) => a.id === "mark_done")!;
-      expect((await client.invokeExtensionAction!("tasks", done.id, done.payload)).ok).toBe(true);
-      const run = taskActions.find((a) => a.id === "run_now")!;
-      expect((await client.invokeExtensionAction!("tasks", run.id, run.payload)).ok).toBe(false);
-      expect((await client.getInbox!()).canonicalItems.some((i) => i.id === decision.id)).toBe(
-        false,
+      const attAfterNeeds = daemon.runtime.store.ledger
+        .listAttentionItems({ status: "open" })
+        .find((i) => i.source === "tasks" && i.dedupeKey === `task:${t2.id}`);
+      expect(attAfterNeeds).toBeDefined();
+      expect((await client.invokeExtensionAction!("tasks", "mark_done", { id: t2.id })).ok).toBe(
+        true,
       );
+      expect(
+        daemon.runtime.store.ledger
+          .listAttentionItems({ status: "open" })
+          .some((i) => i.id === attAfterNeeds!.id),
+      ).toBe(false);
       await client.discardThread(w2.id, "done");
 
       // 6. Durable Input Queue while `main` is busy:
@@ -2333,193 +2088,6 @@ describe("Canonical Inbox and attention", () => {
       });
       expect((await client.resolveInboxItem!(next.id)).status).toBe("resolved");
       expect((await client.getInbox!()).summary.total).toBe(0);
-    } finally {
-      await client.close();
-      await daemon.close();
-    }
-  });
-
-  it("keeps omitted items and filters provenance-only changes with mirrored alerts", async () => {
-    const providers = new ProviderRegistry();
-    providers.register(makeMockProvider("codex"));
-    let mode = "available";
-    let mirror = "";
-    const daemon = await startPitchforkDaemon({
-      config: loadDaemonConfig({
-        dataDir: makeTempDir(),
-        host: "127.0.0.1",
-        port: 0,
-        defaultProvider: "codex",
-      }),
-      providers,
-      loadBuiltinExtensions: false,
-      loadUserExtensions: false,
-      extensions: [
-        {
-          id: "sample",
-          name: "sample",
-          description: "provider",
-          version: "1",
-          setup(api) {
-            api.registerInboxProvider(() => {
-              if (mode === "failed") throw new Error("temporary failure");
-              if (mode === "capped") return [];
-              return [
-                {
-                  id: "one",
-                  extensionId: "sample",
-                  severity: "warn",
-                  category: "decision",
-                  title: "Review",
-                  body: "Still pending",
-                },
-              ];
-            });
-            api.registerInboxProvider(() =>
-              mirror
-                ? [
-                    {
-                      id: "mirror",
-                      extensionId: "alerts",
-                      severity: "warn",
-                      category: "review",
-                      title: "Wiki review",
-                      body: "Mirror",
-                      refIds: ["other", mirror],
-                    },
-                  ]
-                : [],
-            );
-          },
-        },
-      ],
-    });
-    const client = createHttpPitchforkClient({ baseUrl: daemon.baseUrl });
-    const socket = new WebSocket(daemon.baseUrl.replace("http:", "ws:") + "/api/ws");
-    try {
-      await new Promise<void>((resolve, reject) => {
-        socket.once("open", resolve);
-        socket.once("error", reject);
-      });
-      const activity = vi.spyOn(daemon.runtime, "reportClientActivity");
-      const metadata = { clientId: "mobile", state: "typing", surface: "composer" };
-      socket.send(JSON.stringify({ type: "client_activity", ...metadata, draft: "never forward" }));
-      await expect.poll(() => activity.mock.calls).toEqual([[metadata]]);
-      const ledger = daemon.runtime.store.ledger;
-      mirror = ledger.createWikiProposal({
-        threadId: "main",
-        path: "/root.md",
-        action: "upsert",
-        reason: "Track source",
-        diffText: " ---\n sources:\n+  - ledger:ent_123\n ---\n Body",
-        sourceEntries: [],
-      }).id;
-      const first = await client.getInbox!();
-      expect(first.canonicalItems.map((i) => i.title)).toEqual(["Review"]);
-      for (mode of ["capped", "failed"]) {
-        expect((await client.getInbox!()).canonicalItems).toEqual(first.canonicalItems);
-        expect(daemon.runtime.claimInbox("main")).toEqual([]);
-        expect(ledger.getInboxItem(first.canonicalItems[0]!.id)?.status).toBe("queued");
-      }
-      const fallback = ledger.upsertInboxItem({
-        sourceKind: "manual",
-        sourceId: "later",
-        priority: 40,
-        title: "Later",
-        createdAt: new Date(Date.now() + 1000).toISOString(),
-      });
-      expect(daemon.runtime.claimInbox("main").map((i) => i.id)).toEqual([fallback.id]);
-      await client.resolveInboxItem!(fallback.id);
-      mode = "available";
-      await client.getInbox!();
-      expect(daemon.runtime.claimInbox("main").map((i) => i.id)).toEqual([
-        first.canonicalItems[0]!.id,
-      ]);
-      const updates: string[] = [];
-      socket.on("message", (data) => updates.push(JSON.parse(data.toString()).type));
-      await client.dismissInboxItem!(first.canonicalItems[0]!.id);
-      await expect.poll(() => updates).toContain("inbox_updated");
-    } finally {
-      socket.close();
-      await client.close();
-      await daemon.close();
-    }
-  });
-
-  it("keeps unread failure mirrors suppressed across decisions and new thread versions", async () => {
-    const providers = new ProviderRegistry();
-    providers.register(makeMockProvider("codex"));
-    let refId = "";
-    const daemon = await startPitchforkDaemon({
-      config: loadDaemonConfig({
-        dataDir: makeTempDir(),
-        host: "127.0.0.1",
-        port: 0,
-        defaultProvider: "codex",
-      }),
-      providers,
-      loadBuiltinExtensions: false,
-      loadUserExtensions: false,
-      extensions: [
-        {
-          id: "alerts",
-          name: "alerts",
-          description: "provider",
-          version: "1",
-          setup(api) {
-            api.registerInboxProvider(
-              () =>
-                refId
-                  ? [
-                      {
-                        id: "failure",
-                        extensionId: "alerts",
-                        severity: "warn",
-                        category: "thread_failed",
-                        title: "Failed",
-                        body: "Mirror",
-                        refId,
-                      },
-                    ]
-                  : [],
-              { complete: true },
-            );
-          },
-        },
-      ],
-    });
-    const client = createHttpPitchforkClient({ baseUrl: daemon.baseUrl });
-    try {
-      const ledger = daemon.runtime.store.ledger;
-      const thread = ledger.createThread({
-        parentId: "main",
-        forkRef: "ledger#1",
-        title: "Work",
-        goal: "Work",
-        role: "worker",
-        wikiCommit: "head",
-        wikiPaths: [],
-        involvement: "check-in",
-        logPath: "worker.jsonl",
-        wakeTier: "batched",
-      });
-      refId = thread.id;
-      ledger.updateThread(thread.id, { status: "failed" });
-      const first = (await client.getInbox!()).canonicalItems;
-      expect(first.map((i) => i.sourceKind)).toEqual(["thread"]);
-      await client.resolveInboxItem!(first[0]!.id);
-      expect((await client.getInbox!()).canonicalItems).toEqual([]);
-      ledger.updateThread(thread.id, {
-        status: "failed",
-        updatedAt: new Date(Date.now() + 1000).toISOString(),
-      });
-      const retry = (await client.getInbox!()).canonicalItems;
-      expect(retry.map((i) => i.sourceKind)).toEqual(["thread"]);
-      expect(retry[0]!.id).not.toBe(first[0]!.id);
-      // Dismissing a failed thread's Inbox item also settles (discards) the underlying thread.
-      await client.dismissInboxItem!(retry[0]!.id);
-      expect((await client.getInbox!()).canonicalItems).toEqual([]);
-      expect(ledger.getThread(thread.id)?.status).toBe("discarded");
     } finally {
       await client.close();
       await daemon.close();

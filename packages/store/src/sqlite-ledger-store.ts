@@ -6,7 +6,18 @@ import type {
   ApprovalListOptions,
   ApprovalRecord,
   ApprovalStatus,
+  AttentionAction,
+  AttentionId,
+  AttentionItem,
+  AttentionKind,
+  AttentionListFilter,
+  AttentionOption,
+  AttentionQueueCounts,
+  AttentionResolution,
+  AttentionSecretMeta,
+  AttentionStatus,
   CanonicalInboxItem,
+  CreateAttentionInput,
   EntryId,
   EntryRef,
   ExternalRefRecord,
@@ -55,6 +66,7 @@ import {
   deriveInboxReplyTier,
   generateUlid,
   newApprovalId,
+  newAttentionId,
   newEntryId,
   newProposalId,
   newSegmentId,
@@ -419,6 +431,76 @@ function isSameCanonicalPayload(storedPayloadJson: string, inputPayload: unknown
 function extractPayload(input: NewLedgerEntry): LedgerEntryPayload {
   const { actor: _actor, createdAt: _createdAt, refs: _refs, ...payload } = input;
   return payload as LedgerEntryPayload;
+}
+
+interface RawAttentionRow {
+  id: string;
+  kind: string;
+  source: string;
+  thread_key: string;
+  thread_id: string | null;
+  segment_id: string | null;
+  topic_id: string | null;
+  anchor_entry_id: string | null;
+  anchor_entry_seq: number | null;
+  title: string;
+  body: string;
+  options_json: string | null;
+  action_json: string | null;
+  secret_meta_json: string | null;
+  blocking: number;
+  urgent: number;
+  dedupe_key: string | null;
+  cooldown_until: string | null;
+  occurrence_count: number;
+  status: string;
+  resolution_json: string | null;
+  legacy_ref: string | null;
+  created_at: string;
+  updated_at: string;
+  resolved_at: string | null;
+}
+
+function parseJsonOrNull<T>(raw: string | null | undefined): T | null {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+function hydrateAttentionItem(row: RawAttentionRow): AttentionItem {
+  return {
+    id: row.id as AttentionId,
+    kind: row.kind as AttentionKind,
+    source: row.source,
+    threadKey: row.thread_key === "main" ? "main" : (row.thread_key as ThreadId),
+    threadId: row.thread_id ? (row.thread_id as ThreadId) : null,
+    segmentId: row.segment_id ? (row.segment_id as SegmentId) : null,
+    topicId: row.topic_id ?? null,
+    anchorEntryId: row.anchor_entry_id ? (row.anchor_entry_id as EntryId) : null,
+    anchorEntrySeq:
+      typeof row.anchor_entry_seq === "number" && Number.isFinite(row.anchor_entry_seq)
+        ? row.anchor_entry_seq
+        : null,
+    title: row.title,
+    body: row.body,
+    options: parseJsonOrNull<AttentionOption[]>(row.options_json),
+    action: parseJsonOrNull<AttentionAction>(row.action_json),
+    secretMeta: parseJsonOrNull<AttentionSecretMeta>(row.secret_meta_json),
+    blocking: row.blocking === 1,
+    urgent: row.urgent === 1,
+    dedupeKey: row.dedupe_key ?? null,
+    cooldownUntil: row.cooldown_until ?? null,
+    occurrenceCount: Number(row.occurrence_count ?? 1),
+    status: row.status as AttentionStatus,
+    resolution: parseJsonOrNull<AttentionResolution>(row.resolution_json),
+    legacyRef: row.legacy_ref ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    resolvedAt: row.resolved_at ?? null,
+  };
 }
 
 function hydrateMonologueJob(row: Record<string, unknown>): MonologueJobState {
@@ -1074,6 +1156,376 @@ export class SqliteLedgerStore implements LedgerStore {
       throw new Error(`Approval does not exist: ${id}`);
     }
     throw new Error(`Approval ${id} is already resolved (${existing.status})`);
+  }
+
+  createAttentionItem(input: CreateAttentionInput): {
+    readonly item: AttentionItem;
+    readonly created: boolean;
+    readonly deduped: boolean;
+  } {
+    return this.#writeTransaction(() => {
+      const nowIso = input.createdAt ?? new Date().toISOString();
+      const nowMs = Date.parse(nowIso);
+      const validNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+      const legacyRef = input.legacyRef?.trim() || null;
+      if (legacyRef) {
+        const existingLegacy = this.#db
+          .prepare("SELECT * FROM attention_items WHERE legacy_ref = ?")
+          .get(legacyRef) as RawAttentionRow | undefined;
+        if (existingLegacy) {
+          return { item: hydrateAttentionItem(existingLegacy), created: false, deduped: true };
+        }
+      }
+
+      const dedupeKey = input.dedupeKey?.trim() || null;
+      const computedCooldownUntil =
+        input.cooldownUntil !== undefined
+          ? input.cooldownUntil
+          : typeof input.cooldownHours === "number" &&
+              Number.isFinite(input.cooldownHours) &&
+              input.cooldownHours > 0
+            ? new Date(validNowMs + input.cooldownHours * 3_600_000).toISOString()
+            : null;
+
+      if (dedupeKey && (input.status ?? "open") === "open") {
+        const existingOpen = this.#db
+          .prepare("SELECT * FROM attention_items WHERE dedupe_key = ? AND status = 'open'")
+          .get(dedupeKey) as RawAttentionRow | undefined;
+        if (existingOpen) {
+          const nextUrgent = existingOpen.urgent === 1 || input.urgent === true ? 1 : 0;
+          const nextCooldown = computedCooldownUntil ?? existingOpen.cooldown_until;
+          const nextTitle = input.title.trim().slice(0, 120) || existingOpen.title;
+          const nextBody = (input.body ?? existingOpen.body).slice(0, 1200);
+          const updated = this.#db
+            .prepare(
+              `UPDATE attention_items
+               SET occurrence_count = occurrence_count + 1,
+                   urgent = ?,
+                   title = ?,
+                   body = ?,
+                   cooldown_until = ?,
+                   updated_at = ?
+               WHERE id = ?
+               RETURNING *`,
+            )
+            .get(nextUrgent, nextTitle, nextBody, nextCooldown, nowIso, existingOpen.id) as
+            | RawAttentionRow
+            | undefined;
+          return {
+            item: hydrateAttentionItem(updated ?? existingOpen),
+            created: false,
+            deduped: true,
+          };
+        }
+
+        // Durable cooldown suppression across restarts for recently resolved/dismissed notices.
+        const recentCooldown = this.#db
+          .prepare(
+            `SELECT * FROM attention_items
+             WHERE dedupe_key = ? AND cooldown_until IS NOT NULL AND cooldown_until > ?
+             ORDER BY cooldown_until DESC LIMIT 1`,
+          )
+          .get(dedupeKey, nowIso) as RawAttentionRow | undefined;
+        if (recentCooldown) {
+          const bumped = this.#db
+            .prepare(
+              `UPDATE attention_items
+               SET occurrence_count = occurrence_count + 1,
+                   updated_at = ?
+               WHERE id = ?
+               RETURNING *`,
+            )
+            .get(nowIso, recentCooldown.id) as RawAttentionRow | undefined;
+          return {
+            item: hydrateAttentionItem(bumped ?? recentCooldown),
+            created: false,
+            deduped: true,
+          };
+        }
+      }
+
+      const id = input.id ?? newAttentionId();
+      const { ownerKey, ownerThreadId } = splitOwnerKey(input.threadId);
+      const blocking = input.kind === "approval" ? 1 : input.blocking ? 1 : 0;
+      const urgent = input.urgent ? 1 : 0;
+      const status = input.status ?? "open";
+      const resolvedAt = status === "open" ? null : nowIso;
+      const title = input.title.replace(/\s+/g, " ").trim().slice(0, 120) || "Needs attention";
+      const body = (input.body ?? "").slice(0, 1200);
+      const optionsJson =
+        input.options && input.options.length > 0 ? JSON.stringify(input.options) : null;
+      const actionJson = input.action ? JSON.stringify(input.action) : null;
+      const secretMetaJson = input.secretMeta
+        ? JSON.stringify({
+            name: input.secretMeta.name,
+            ...(input.secretMeta.envFile ? { envFile: input.secretMeta.envFile } : {}),
+            injectThreads: Boolean(input.secretMeta.injectThreads),
+          })
+        : null;
+      const resolutionJson = input.resolution ? JSON.stringify(input.resolution) : null;
+
+      this.#db
+        .prepare(
+          `INSERT INTO attention_items (
+             id, kind, source, thread_key, thread_id, segment_id, topic_id,
+             anchor_entry_id, anchor_entry_seq, title, body, options_json,
+             action_json, secret_meta_json, blocking, urgent, dedupe_key,
+             cooldown_until, occurrence_count, status, resolution_json,
+             legacy_ref, created_at, updated_at, resolved_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          input.kind,
+          input.source,
+          ownerKey,
+          ownerThreadId,
+          input.segmentId ?? null,
+          input.topicId?.trim() || null,
+          input.anchorEntryId ?? null,
+          input.anchorEntrySeq ?? null,
+          title,
+          body,
+          optionsJson,
+          actionJson,
+          secretMetaJson,
+          blocking,
+          urgent,
+          dedupeKey,
+          computedCooldownUntil,
+          status,
+          resolutionJson,
+          legacyRef,
+          nowIso,
+          nowIso,
+          resolvedAt,
+        );
+
+      const inserted = this.#db
+        .prepare("SELECT * FROM attention_items WHERE id = ?")
+        .get(id) as unknown as RawAttentionRow;
+      return { item: hydrateAttentionItem(inserted), created: true, deduped: false };
+    });
+  }
+
+  getAttentionItem(id: string): AttentionItem | null {
+    const row = this.#db.prepare("SELECT * FROM attention_items WHERE id = ?").get(id) as
+      | RawAttentionRow
+      | undefined;
+    return row ? hydrateAttentionItem(row) : null;
+  }
+
+  getAttentionByLegacyRef(legacyRef: string): AttentionItem | null {
+    const row = this.#db
+      .prepare("SELECT * FROM attention_items WHERE legacy_ref = ?")
+      .get(legacyRef) as RawAttentionRow | undefined;
+    return row ? hydrateAttentionItem(row) : null;
+  }
+
+  getOpenAttentionByDedupeKey(dedupeKey: string): AttentionItem | null {
+    const row = this.#db
+      .prepare("SELECT * FROM attention_items WHERE dedupe_key = ? AND status = 'open'")
+      .get(dedupeKey) as RawAttentionRow | undefined;
+    return row ? hydrateAttentionItem(row) : null;
+  }
+
+  getAttentionByDedupeKeyOrCooldown(dedupeKey: string, nowIso?: string): AttentionItem | null {
+    const open = this.getOpenAttentionByDedupeKey(dedupeKey);
+    if (open) return open;
+    const ts = nowIso ?? new Date().toISOString();
+    const cooldown = this.#db
+      .prepare(
+        `SELECT * FROM attention_items
+         WHERE dedupe_key = ? AND cooldown_until IS NOT NULL AND cooldown_until > ?
+         ORDER BY cooldown_until DESC LIMIT 1`,
+      )
+      .get(dedupeKey, ts) as RawAttentionRow | undefined;
+    return cooldown ? hydrateAttentionItem(cooldown) : null;
+  }
+
+  listAttentionItems(filter: AttentionListFilter = {}): AttentionItem[] {
+    const clauses: string[] = [];
+    const params: (string | number)[] = [];
+    const status = filter.status ?? "open";
+    if (status !== "all") {
+      clauses.push("status = ?");
+      params.push(status);
+    }
+    if (filter.topicId !== undefined && filter.topicId.trim().length > 0) {
+      clauses.push("topic_id = ?");
+      params.push(filter.topicId.trim());
+    }
+    if (filter.threadId !== undefined) {
+      const { ownerKey } = splitOwnerKey(filter.threadId);
+      clauses.push("thread_key = ?");
+      params.push(ownerKey);
+    }
+    if (filter.kinds && filter.kinds.length > 0) {
+      clauses.push(`kind IN (${filter.kinds.map(() => "?").join(", ")})`);
+      params.push(...filter.kinds);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const limitSql = filter.limit !== undefined ? "LIMIT ?" : "";
+    if (filter.limit !== undefined) {
+      params.push(Math.max(0, Math.floor(filter.limit)));
+    }
+    const rows = this.#db
+      .prepare(
+        `SELECT * FROM attention_items ${where} ORDER BY urgent DESC, created_at ASC, id ASC ${limitSql}`,
+      )
+      .all(...params) as unknown as RawAttentionRow[];
+    return rows.map(hydrateAttentionItem);
+  }
+
+  countOpenAttentionByTopic(): AttentionQueueCounts {
+    const rows = this.#db
+      .prepare(
+        `SELECT COALESCE(topic_id, '__unscoped__') AS topic_key, COUNT(*) AS cnt
+         FROM attention_items
+         WHERE status = 'open'
+         GROUP BY topic_key`,
+      )
+      .all() as Array<{ topic_key: string; cnt: number }>;
+    let total = 0;
+    const perTopic: Record<string, number> = {};
+    for (const row of rows) {
+      const count = Number(row.cnt ?? 0);
+      total += count;
+      if (row.topic_key !== "__unscoped__") {
+        perTopic[row.topic_key] = count;
+      }
+    }
+    return { total, perTopic };
+  }
+
+  updateAttentionItem(
+    id: string,
+    patch: {
+      readonly title?: string;
+      readonly body?: string;
+      readonly urgent?: boolean;
+      readonly topicId?: string | null;
+      readonly anchorEntryId?: EntryId | null;
+      readonly anchorEntrySeq?: number | null;
+      readonly options?: readonly AttentionOption[] | null;
+      readonly action?: AttentionAction | null;
+      readonly cooldownUntil?: string | null;
+      readonly occurrenceCount?: number;
+    },
+  ): AttentionItem | null {
+    return this.#writeTransaction(() => {
+      const existing = this.getAttentionItem(id);
+      if (!existing) return null;
+      const updatedAt = new Date().toISOString();
+      const row = this.#db
+        .prepare(
+          `UPDATE attention_items
+           SET title = ?,
+               body = ?,
+               urgent = ?,
+               topic_id = ?,
+               anchor_entry_id = ?,
+               anchor_entry_seq = ?,
+               options_json = ?,
+               action_json = ?,
+               cooldown_until = ?,
+               occurrence_count = ?,
+               updated_at = ?
+           WHERE id = ?
+           RETURNING *`,
+        )
+        .get(
+          patch.title !== undefined ? patch.title.slice(0, 120) : existing.title,
+          patch.body !== undefined ? patch.body.slice(0, 1200) : existing.body,
+          patch.urgent !== undefined ? (patch.urgent ? 1 : 0) : existing.urgent ? 1 : 0,
+          patch.topicId !== undefined ? patch.topicId : existing.topicId,
+          patch.anchorEntryId !== undefined ? patch.anchorEntryId : existing.anchorEntryId,
+          patch.anchorEntrySeq !== undefined ? patch.anchorEntrySeq : existing.anchorEntrySeq,
+          patch.options !== undefined
+            ? patch.options && patch.options.length > 0
+              ? JSON.stringify(patch.options)
+              : null
+            : existing.options
+              ? JSON.stringify(existing.options)
+              : null,
+          patch.action !== undefined
+            ? patch.action
+              ? JSON.stringify(patch.action)
+              : null
+            : existing.action
+              ? JSON.stringify(existing.action)
+              : null,
+          patch.cooldownUntil !== undefined ? patch.cooldownUntil : existing.cooldownUntil,
+          patch.occurrenceCount !== undefined ? patch.occurrenceCount : existing.occurrenceCount,
+          updatedAt,
+          id,
+        ) as RawAttentionRow | undefined;
+      return row ? hydrateAttentionItem(row) : null;
+    });
+  }
+
+  resolveAttentionItem(
+    id: string,
+    status: Exclude<AttentionStatus, "open">,
+    resolution?: AttentionResolution,
+    resolvedAt?: string,
+  ): AttentionItem | null {
+    const ts = resolvedAt ?? new Date().toISOString();
+    const row = this.#db
+      .prepare(
+        `UPDATE attention_items
+         SET status = ?,
+             resolution_json = ?,
+             updated_at = ?,
+             resolved_at = ?
+         WHERE id = ? AND status = 'open'
+         RETURNING *`,
+      )
+      .get(status, resolution ? JSON.stringify(resolution) : null, ts, ts, id) as
+      | RawAttentionRow
+      | undefined;
+    return row ? hydrateAttentionItem(row) : null;
+  }
+
+  cancelOpenBlockingAttentionForThread(threadId: ThreadId, reason?: string): AttentionItem[] {
+    const ts = new Date().toISOString();
+    const resolutionJson = JSON.stringify({
+      actor: "reconciler",
+      method: "thread_settled",
+      ...(reason ? { reason } : {}),
+    });
+    const rows = this.#db
+      .prepare(
+        `UPDATE attention_items
+         SET status = 'cancelled',
+             resolution_json = ?,
+             updated_at = ?,
+             resolved_at = ?
+         WHERE thread_id = ? AND status = 'open' AND blocking = 1
+         RETURNING *`,
+      )
+      .all(resolutionJson, ts, ts, threadId) as unknown as RawAttentionRow[];
+    return rows.map(hydrateAttentionItem);
+  }
+
+  countAttentionNudgesToday(topicId: string, dayIso: string): number {
+    const start = `${dayIso}T00:00:00.000Z`;
+    const nextDate = new Date(`${start}`);
+    nextDate.setUTCDate(nextDate.getUTCDate() + 1);
+    const end = nextDate.toISOString();
+    const row = this.#db
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM attention_items
+         WHERE topic_id = ?
+           AND kind = 'decision'
+           AND urgent = 0
+           AND blocking = 0
+           AND created_at >= ?
+           AND created_at < ?`,
+      )
+      .get(topicId, start, end) as { cnt: number } | undefined;
+    return Number(row?.cnt ?? 0);
   }
 
   createWikiProposal(

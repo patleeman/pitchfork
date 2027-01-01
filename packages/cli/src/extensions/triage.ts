@@ -615,6 +615,94 @@ function scoreWikiEntriesFallback(
     .map((s) => s.entry);
 }
 
+export const ATTENTION_BACKSTOP_MIN_CONFIDENCE = 0.72;
+export const ATTENTION_BACKSTOP_URGENT_MIN_CONFIDENCE = 0.86;
+
+export interface AttentionBackstopResult {
+  readonly needsAttention: boolean;
+  readonly attentionConfidence: number;
+  readonly isUrgent: boolean;
+  readonly urgentConfidence: number;
+  readonly kind: "decision" | "notice";
+  readonly title: string;
+}
+
+function extractBackstopTitle(text: string): string {
+  const flat = text
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const sentences = flat.match(/[^.!?]+[.!?]+/g) ?? [];
+  for (let i = sentences.length - 1; i >= 0; i--) {
+    const s = sentences[i]!.trim();
+    if (s.endsWith("?") && s.length >= 8) {
+      return s.length <= 120 ? s : `${s.slice(0, 117).trimEnd()}…`;
+    }
+  }
+  const candidate = sentences[sentences.length - 1]?.trim() || flat;
+  return candidate.length <= 120 ? candidate : `${candidate.slice(0, 117).trimEnd()}…`;
+}
+
+/**
+ * Single async SystemOne post-turn fallback check scoring BOTH:
+ * (a) `needs_attention`: does the reply leave an open question or call to action for the human?
+ * (b) `is_urgent`: does it flag a broken system, security risk, or imminent deadline?
+ */
+export async function runAttentionBackstopCheck(params: {
+  readonly text: string;
+  readonly endpoint: string;
+  readonly model: string;
+  readonly headers?: Record<string, string>;
+  readonly timeoutMs?: number;
+  readonly fetchSystemOne?: typeof callSystemOne;
+}): Promise<AttentionBackstopResult | null> {
+  const trimmed = params.text.trim();
+  if (!trimmed || !params.endpoint || !params.model) return null;
+  const caller = params.fetchSystemOne ?? callSystemOne;
+  const res = await caller({
+    endpoint: params.endpoint,
+    model: params.model,
+    state: trimmed.slice(-2_000),
+    questions: {
+      needs_attention: {
+        type: "noul",
+        instructions:
+          "Does this assistant reply leave an open question, decision, or required action for the human user?",
+        criteria: {
+          true: "The reply explicitly asks the user a question, offers choices to pick from, or asks the user to confirm/act.",
+          false: "The reply is purely informational, finished, or requires no reply or action.",
+        },
+      },
+      is_urgent: {
+        type: "noul",
+        instructions:
+          "Does this assistant reply flag a broken production system, security vulnerability, data-loss risk, or imminent deadline requiring urgent push notification?",
+        criteria: {
+          true: "Critical outage, security risk, data loss, or imminent hard deadline needing immediate interrupt.",
+          false: "Routine question, normal engineering decision, FYI update, or non-urgent task.",
+        },
+      },
+    },
+    ...(params.headers ? { headers: params.headers } : {}),
+    timeoutMs: params.timeoutMs ?? ASYNC_TIMEOUT_MS,
+  });
+  if (!res) return null;
+  const attAnswer = res.response.answers["needs_attention"];
+  const urgAnswer = res.response.answers["is_urgent"];
+  const attentionConfidence = attAnswer?.type === "noul" ? attAnswer.noul : 0;
+  const urgentConfidence = urgAnswer?.type === "noul" ? urgAnswer.noul : 0;
+  const needsAttention = attentionConfidence >= ATTENTION_BACKSTOP_MIN_CONFIDENCE;
+  const isUrgent = urgentConfidence >= ATTENTION_BACKSTOP_URGENT_MIN_CONFIDENCE;
+  return {
+    needsAttention,
+    attentionConfidence,
+    isUrgent,
+    urgentConfidence,
+    kind: isUrgent ? "notice" : "decision",
+    title: extractBackstopTitle(trimmed),
+  };
+}
+
 export function createTriageExtension(): PitchforkExtension {
   return {
     id: "triage",
@@ -1787,6 +1875,52 @@ export function createTriageExtension(): PitchforkExtension {
         start() {
           stopped = false;
           controllers.set(api.runtime, controller);
+          if (typeof api.runtime.setAttentionBackstopHandler === "function") {
+            api.runtime.setAttentionBackstopHandler(async ({ entry, text, topicId }) => {
+              if (stopped) return;
+              const cfg = getResolvedSettings();
+              if (!isTriageActive(cfg)) return;
+              if (resolveTriageProtocol(cfg) !== "systemone") return;
+              const endpoint = resolveTriageEndpoint(cfg);
+              if (!endpoint || !cfg.model.trim()) return;
+              const result = await runAttentionBackstopCheck({
+                text,
+                endpoint,
+                model: cfg.model.trim(),
+                headers: resolveTriageAuthHeaders(cfg),
+              });
+              if (stopped || !result || (!result.needsAttention && !result.isUrgent)) return;
+              api.runtime.createAttention({
+                kind: result.isUrgent && !result.needsAttention ? "notice" : result.kind,
+                source: "auto_detect",
+                threadId: "main",
+                anchorEntryId: entry.id,
+                anchorEntrySeq: entry.seq,
+                ...(topicId ? { topicId } : {}),
+                title: result.title,
+                body: "",
+                options: null,
+                blocking: false,
+                urgent: result.isUrgent,
+              });
+            });
+          }
+          if (typeof api.runtime.setAttentionUrgencyHandler === "function") {
+            api.runtime.setAttentionUrgencyHandler(async ({ text }) => {
+              if (stopped) return false;
+              const cfg = getResolvedSettings();
+              if (!isTriageActive(cfg) || resolveTriageProtocol(cfg) !== "systemone") return false;
+              const endpoint = resolveTriageEndpoint(cfg);
+              if (!endpoint || !cfg.model.trim()) return false;
+              const result = await runAttentionBackstopCheck({
+                text,
+                endpoint,
+                model: cfg.model.trim(),
+                headers: resolveTriageAuthHeaders(cfg),
+              });
+              return Boolean(result?.isUrgent);
+            });
+          }
           // Lightweight periodic post-hoc tag audit sweep (every 10 minutes).
           auditTimer = setInterval(() => {
             if (!stopped) {
@@ -1808,6 +1942,12 @@ export function createTriageExtension(): PitchforkExtension {
           }
           if (typeof api.runtime.setWikiHintProvider === "function") {
             api.runtime.setWikiHintProvider(undefined);
+          }
+          if (typeof api.runtime.setAttentionBackstopHandler === "function") {
+            api.runtime.setAttentionBackstopHandler(undefined);
+          }
+          if (typeof api.runtime.setAttentionUrgencyHandler === "function") {
+            api.runtime.setAttentionUrgencyHandler(undefined);
           }
           for (const ac of activeControllers) {
             try {

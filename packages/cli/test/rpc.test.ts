@@ -186,7 +186,14 @@ describe("pitchfork --mode rpc (stdio NDJSON RPC)", () => {
       priority: 20,
       title: "Review",
     });
+    const att = store.ledger.createAttentionItem({
+      kind: "decision",
+      source: "ask_human",
+      threadId: "main",
+      title: "Review",
+    });
     expect((await rpcClient.getInbox!()).summary.decision).toBe(1);
+    store.ledger.resolveAttentionItem(att.item.id, "acknowledged");
     const later = new Date(Date.now() + 60_000).toISOString();
     expect((await rpcClient.snoozeInboxItem!(item.id, later)).deferredUntil).toBe(later);
     expect((await rpcClient.dismissInboxItem!(item.id)).status).toBe("dismissed");

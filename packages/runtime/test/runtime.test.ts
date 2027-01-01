@@ -1010,7 +1010,7 @@ involvement: deep-pair
     await runtime.sendMainMessage("Start storage effort.");
     const mainToken = tokensSeen.get("main")!;
 
-    // Main token sees all 20 MCP tools, including supervisor-only Inbox actions.
+    // Main token sees all 15 MCP tools (5 retired inbox_* tools removed; ask_human is eager).
     const mainToolsRes = await mcp.handleRequest(mainToken, {
       jsonrpc: "2.0",
       id: 1,
@@ -1019,7 +1019,7 @@ involvement: deep-pair
     const mainTools = (mainToolsRes.result as { tools: { name: string }[] }).tools.map(
       (t) => t.name,
     );
-    expect(mainTools).toHaveLength(20);
+    expect(mainTools).toHaveLength(15);
 
     // Depth 1: main forks a Project Lead supervisor scoped to /projects/pitchfork/index.md.
     const forkLeadRes = await mcp.handleRequest(mainToken, {
@@ -2664,28 +2664,24 @@ it("scopes Inbox MCP actions, honors ask_human and permits single or grouped man
       method: "tools/call",
       params: { name, arguments: args },
     });
-  expect((await call("inbox_list", {}, worker)).error?.code).toBe(-32003);
-  await runtime.askHuman(main, { question: "Proceed?", blocking: false });
-  for (const title of ["1", "1", "2", "3"]) {
-    expect(
-      (await call("inbox_enqueue", { title, source_id: title, group_key: "a" })).error,
-    ).toBeUndefined();
+  // Retired inbox_* MCP tools are completely removed; ask_human replaces them and stays supervisor-only.
+  for (const retired of [
+    "inbox_list",
+    "inbox_enqueue",
+    "inbox_claim",
+    "inbox_snooze",
+    "inbox_resolve",
+  ]) {
+    expect((await call(retired, {}, worker)).error?.code).toBe(-32601);
+    expect((await call(retired, {}, token)).error?.code).toBe(-32601);
   }
-  expect(store.ledger.getMainAttention().awaitingItemIds).toEqual([]);
-  const items = store.ledger.listInboxItems();
-  expect(items).toHaveLength(3);
-  const id = items[1]!.id;
-  await call("inbox_claim", { item_id: id });
-  expect(store.ledger.getMainAttention().awaitingItemIds).toEqual([id]);
-  await call("inbox_snooze", {
-    item_id: id,
-    deferred_until: new Date(Date.now() + 60_000).toISOString(),
-  });
-  await call("inbox_claim", { bundle: true });
-  expect(store.ledger.getMainAttention().awaitingItemIds).toEqual([items[0]!.id, items[2]!.id]);
-  for (const item of items) await call("inbox_resolve", { item_id: item.id });
-  expect(store.ledger.getMainAttention().awaitingItemIds).toEqual([]);
-  expect(store.ledger.listApprovals("pending")).toHaveLength(1);
+  expect(
+    (await call("ask_human", { kind: "decision", title: "Worker?" }, worker)).error?.code,
+  ).toBe(-32003);
+  expect(
+    (await call("ask_human", { kind: "decision", title: "Proceed?" }, token)).error,
+  ).toBeUndefined();
+  expect(store.ledger.listAttentionItems({ status: "open" })).toHaveLength(1);
   await runtime.shutdown();
   store.close();
 });

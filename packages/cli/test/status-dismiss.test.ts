@@ -101,16 +101,15 @@ describe("POST /api/v1/status/dismiss and enhanced inbox dismiss", () => {
         createdAt: now,
       });
 
-      // Seed a second pending ask_human approval to verify POST /api/v1/inbox/:id/dismiss too.
-      const inboxAskApproval = store.ledger.createApproval({
-        threadId: "main",
-        source: "ask_human",
-        request: {
-          kind: "user_question",
+      // Seed a second pending ask_human approval via runtime to verify POST /api/v1/attention/:id/answer too.
+      const inboxAskRes = await daemon.runtime.askHuman(
+        { ownerId: "main", role: "supervisor", ownedWikiScopes: ["/"] },
+        {
           question: "Ignore via inbox dismiss?",
+          blocking: false,
         },
-        createdAt: now,
-      });
+      );
+      const inboxAskApproval = inboxAskRes.approval!;
 
       // Seed a ready_to_land automation thread.
       const autoThread = store.ledger.createThread({
@@ -211,19 +210,19 @@ describe("POST /api/v1/status/dismiss and enhanced inbox dismiss", () => {
       expect(d3.status).toBe(200);
       expect(store.ledger.getThread(failedThread.id)?.status).toBe("discarded");
 
-      // Dismiss second ask_human via canonical POST /api/v1/inbox/:id/dismiss.
-      const inboxRes = await fetch(`${daemon.baseUrl}/api/v1/inbox`, { headers });
-      const inboxSnap = (await inboxRes.json()) as {
-        canonicalItems: { id: string; sourceId: string }[];
+      // Resolve second ask_human via canonical POST /api/v1/attention/:id/answer.
+      const attRes = await fetch(`${daemon.baseUrl}/api/v1/attention`, { headers });
+      const attSnap = (await attRes.json()) as {
+        items: { id: string; legacyRef: string | null }[];
       };
-      const canonical = inboxSnap.canonicalItems.find((i) => i.sourceId === inboxAskApproval.id);
-      expect(canonical).toBeDefined();
+      const attItem = attSnap.items.find((i) => i.legacyRef === inboxAskApproval.id);
+      expect(attItem).toBeDefined();
       const d4 = await fetch(
-        `${daemon.baseUrl}/api/v1/inbox/${encodeURIComponent(canonical!.id)}/dismiss`,
+        `${daemon.baseUrl}/api/v1/attention/${encodeURIComponent(attItem!.id)}/answer`,
         {
           method: "POST",
           headers,
-          body: JSON.stringify({}),
+          body: JSON.stringify({ text: "Dismissed" }),
         },
       );
       expect(d4.status).toBe(200);

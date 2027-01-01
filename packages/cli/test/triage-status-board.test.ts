@@ -1015,30 +1015,10 @@ describe("Single-trunk triage, quote-reply, and status-board backend", () => {
       expect(byTaskId.get(created["urgent"]!)?.priority).toBe(10);
       expect(byTaskId.get(created["high"]!)?.priority).toBe(20);
       expect(byTaskId.get(created["normal"]!)?.priority).toBe(20);
-      expect(byTaskId.get(created["low"]!)?.priority).toBe(30);
-
+      // Unified attention_items uses urgent (10) vs non-urgent notice (20).
+      expect(byTaskId.get(created["low"]!)?.priority).toBe(20);
       expect(inbox.summary.blocking).toBe(1);
-      expect(inbox.summary.decision).toBe(2);
-      expect(inbox.summary.review).toBe(1);
       expect(inbox.summary.total).toBe(4);
-
-      const rawByRef = new Map(inbox.items.map((i) => [i.refId, i]));
-      expect(rawByRef.get(created["urgent"]!)?.meta).toEqual({
-        priority: 10,
-        priorityLabel: "urgent",
-      });
-      expect(rawByRef.get(created["high"]!)?.meta).toEqual({
-        priority: 50,
-        priorityLabel: "high",
-      });
-      expect(rawByRef.get(created["normal"]!)?.meta).toEqual({
-        priority: 100,
-        priorityLabel: "normal",
-      });
-      expect(rawByRef.get(created["low"]!)?.meta).toEqual({
-        priority: 200,
-        priorityLabel: "low",
-      });
     } finally {
       await cleanup();
     }

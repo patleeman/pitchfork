@@ -1,13 +1,29 @@
-import crypto from "node:crypto";
 import type {
   ArtifactRef,
+  AttentionAction,
+  AttentionActionKind,
+  AttentionKind,
+  AttentionOption,
   LedgerEntryKind,
   ThreadId,
   ThreadRole,
   ThreadStatus,
   WorktreeMergeMode,
 } from "@pitchfork/core";
-import { isEntryId, isThreadId, parseVerification } from "@pitchfork/core";
+import {
+  isEntryId,
+  isThreadId,
+  isValidSecretName,
+  MAX_ATTENTION_ACTION_LABEL_CHARS,
+  MAX_ATTENTION_ACTION_TARGET_CHARS,
+  MAX_ATTENTION_BODY_CHARS,
+  MAX_ATTENTION_COOLDOWN_HOURS,
+  MAX_ATTENTION_DEDUPE_KEY_CHARS,
+  MAX_ATTENTION_OPTIONS,
+  MAX_ATTENTION_TITLE_CHARS,
+  normalizeAttentionOptions,
+  parseVerification,
+} from "@pitchfork/core";
 import type { PitchforkRuntime } from "./engine.js";
 import { runWithTimeout } from "./hooks.js";
 import { THREAD_FORK_TOOL_DESCRIPTION, THREAD_FORK_TOOL_INPUT_SCHEMA } from "./hydration.js";
@@ -30,8 +46,7 @@ export const CORE_SUPERVISOR_EAGER_MCP_TOOLS: readonly string[] = [
   "wiki_propose",
   "topics_upsert",
   "topics_close",
-  "inbox_list",
-  "inbox_resolve",
+  "ask_human",
 ];
 
 /**
@@ -408,131 +423,6 @@ const CORE_TOOL_ENTRIES: readonly CoreMcpToolEntry[] = [
   // Supervisor tools
   {
     def: {
-      name: "inbox_list",
-      supervisorOnly: true,
-      description: "List this supervisor's outstanding Inbox items and attention state.",
-      inputSchema: { type: "object", properties: {} },
-    },
-    handler: async (runtime, claims) => {
-      await runtime.refreshInbox();
-      const ledger = runtime.store.ledger;
-      return {
-        items: ledger.listInboxItems({
-          ownerId: claims.ownerId,
-          statuses: ["queued", "presented", "snoozed"],
-        }),
-        attention: ledger.getMainAttention(claims.ownerId),
-      };
-    },
-  },
-  {
-    def: {
-      name: "inbox_enqueue",
-      supervisorOnly: true,
-      description:
-        "Queue an actionable decision for later review. Reuse source_id for idempotence.",
-      inputSchema: {
-        type: "object",
-        required: ["title"],
-        properties: {
-          title: { type: "string" },
-          body: { type: "string" },
-          group_key: { type: "string" },
-          source_id: { type: "string" },
-          priority: { type: "integer", enum: [10, 20, 30, 40] },
-        },
-      },
-    },
-    handler: (runtime, claims, args) => {
-      const priority = optionalNumber(args, "priority") ?? 20;
-      if (priority !== 10 && priority !== 20 && priority !== 30 && priority !== 40) {
-        throw new Error("Invalid priority");
-      }
-      const groupKey = optionalString(args, "group_key");
-      const item = runtime.store.ledger.upsertInboxItem({
-        ownerId: claims.ownerId,
-        sourceKind: "supervisor",
-        sourceId: `${claims.ownerId}/${optionalString(args, "source_id") ?? crypto.randomUUID()}`,
-        title: requireString(args, "title"),
-        body: optionalString(args, "body") ?? "",
-        priority,
-        ...(groupKey ? { groupKey } : {}),
-      });
-      runtime.inboxChanged();
-      return item;
-    },
-  },
-  {
-    def: {
-      name: "inbox_claim",
-      supervisorOnly: true,
-      description:
-        "Claim an eligible item for presentation, optionally including its group. Defaults to the top item.",
-      inputSchema: {
-        type: "object",
-        properties: { item_id: { type: "string" }, bundle: { type: "boolean" } },
-      },
-    },
-    handler: async (runtime, claims, args) => {
-      await runtime.refreshInbox();
-      return runtime.claimInbox(
-        claims.ownerId,
-        optionalString(args, "item_id"),
-        args["bundle"] === true,
-      );
-    },
-  },
-  {
-    def: {
-      name: "inbox_snooze",
-      supervisorOnly: true,
-      description: "Defer an Inbox item until a future ISO timestamp.",
-      inputSchema: {
-        type: "object",
-        required: ["item_id", "deferred_until"],
-        properties: { item_id: { type: "string" }, deferred_until: { type: "string" } },
-      },
-    },
-    handler: (runtime, claims, args) => {
-      const id = requireString(args, "item_id");
-      const ledger = runtime.store.ledger;
-      if (ledger.getInboxItem(id)?.ownerId !== claims.ownerId) {
-        throw new Error("Unknown Inbox item");
-      }
-      const until = requireString(args, "deferred_until");
-      if (!(Date.parse(until) > Date.now())) {
-        throw new Error("Expected future deferred_until");
-      }
-      const item = ledger.setInboxStatus(id, "snoozed", until);
-      runtime.inboxChanged();
-      return item;
-    },
-  },
-  {
-    def: {
-      name: "inbox_resolve",
-      supervisorOnly: true,
-      description:
-        "Close a handled Inbox item. This does not approve or land its underlying source.",
-      inputSchema: {
-        type: "object",
-        required: ["item_id"],
-        properties: { item_id: { type: "string" } },
-      },
-    },
-    handler: (runtime, claims, args) => {
-      const id = requireString(args, "item_id");
-      const ledger = runtime.store.ledger;
-      if (ledger.getInboxItem(id)?.ownerId !== claims.ownerId) {
-        throw new Error("Unknown Inbox item");
-      }
-      const item = ledger.setInboxStatus(id, "resolved");
-      runtime.inboxChanged();
-      return item;
-    },
-  },
-  {
-    def: {
       name: "thread_fork",
       description: THREAD_FORK_TOOL_DESCRIPTION,
       supervisorOnly: true,
@@ -861,26 +751,170 @@ const CORE_TOOL_ENTRIES: readonly CoreMcpToolEntry[] = [
   {
     def: {
       name: "ask_human",
-      description: "Surface a question or decision to the user (optionally blocking for reply).",
+      description:
+        "Surface a Tier-2/Tier-3 item into the unified attention queue (decision, notice, approval, or secret). Workers cannot call this tool.",
       supervisorOnly: true,
       inputSchema: {
         type: "object",
-        required: ["question"],
+        required: ["kind", "title"],
         properties: {
-          question: { type: "string" },
-          options: { type: "array", items: { type: "string" } },
-          blocking: { type: "boolean" },
+          kind: { type: "string", enum: ["decision", "notice", "approval", "secret"] },
+          title: { type: "string", maxLength: MAX_ATTENTION_TITLE_CHARS },
+          body: { type: "string", maxLength: MAX_ATTENTION_BODY_CHARS },
+          options: {
+            type: "array",
+            maxItems: MAX_ATTENTION_OPTIONS,
+            items: {
+              type: "object",
+              required: ["id", "label"],
+              properties: {
+                id: { type: "string", maxLength: 48 },
+                label: { type: "string", maxLength: 64 },
+                detail: { type: "string", maxLength: 200 },
+                style: { type: "string", enum: ["primary", "default", "danger"] },
+              },
+            },
+          },
+          blocking: { type: "boolean", default: false },
+          urgent: { type: "boolean", default: false },
+          topic_id: { type: "string" },
+          dedupe_key: { type: "string", maxLength: MAX_ATTENTION_DEDUPE_KEY_CHARS },
+          cooldown_hours: { type: "number", minimum: 0, maximum: MAX_ATTENTION_COOLDOWN_HOURS },
+          action: {
+            type: "object",
+            properties: {
+              label: { type: "string", maxLength: MAX_ATTENTION_ACTION_LABEL_CHARS },
+              kind: {
+                type: "string",
+                enum: ["resume_monologue", "retry_thread", "open_url", "custom_draft"],
+              },
+              target: { type: "string", maxLength: MAX_ATTENTION_ACTION_TARGET_CHARS },
+            },
+          },
+          secret: {
+            type: "object",
+            required: ["name"],
+            properties: {
+              name: { type: "string", pattern: "^[A-Z][A-Z0-9_]{0,63}$" },
+              env_file: { type: "string" },
+              inject_threads: { type: "boolean", default: false },
+            },
+          },
         },
       },
     },
     handler: (runtime, claims, args) => {
-      const question = requireString(args, "question");
-      const options = optionalStringArray(args, "options");
-      const blocking = args["blocking"] === true;
+      // TODO(attention-slice-4): remove legacy ask_human({ question, options: string[], blocking }) shim.
+      const isLegacy = args["kind"] === undefined && typeof args["question"] === "string";
+      if (isLegacy) {
+        const question = requireString(args, "question");
+        const options = optionalStringArray(args, "options");
+        const blocking = args["blocking"] === true;
+        return runtime.askHuman(claims, {
+          question,
+          blocking,
+          ...(options !== undefined ? { options } : {}),
+        });
+      }
+
+      const rawKind = requireString(args, "kind");
+      if (
+        rawKind !== "decision" &&
+        rawKind !== "notice" &&
+        rawKind !== "approval" &&
+        rawKind !== "secret"
+      ) {
+        throw new Error(
+          `Invalid ask_human kind '${rawKind}' (expected decision, notice, approval, or secret)`,
+        );
+      }
+      const kind: AttentionKind = rawKind;
+      const title = requireString(args, "title").trim().slice(0, MAX_ATTENTION_TITLE_CHARS);
+      const body = optionalString(args, "body")?.trim().slice(0, MAX_ATTENTION_BODY_CHARS);
+      const rawOptions = Array.isArray(args["options"])
+        ? (args["options"] as (string | AttentionOption)[])
+        : undefined;
+      const options = normalizeAttentionOptions(rawOptions);
+      const blocking = kind === "approval" ? true : args["blocking"] === true;
+      const urgent = kind === "approval" ? true : args["urgent"] === true;
+      const topicId = optionalString(args, "topic_id") ?? optionalString(args, "topicId");
+      const dedupeKey = optionalString(args, "dedupe_key")?.slice(
+        0,
+        MAX_ATTENTION_DEDUPE_KEY_CHARS,
+      );
+      const cooldownHours = optionalNumber(args, "cooldown_hours");
+      if (
+        cooldownHours !== undefined &&
+        (cooldownHours < 0 || cooldownHours > MAX_ATTENTION_COOLDOWN_HOURS)
+      ) {
+        throw new Error(`cooldown_hours must be between 0 and ${MAX_ATTENTION_COOLDOWN_HOURS}`);
+      }
+
+      let action: AttentionAction | undefined;
+      const rawAction = args["action"];
+      if (rawAction && typeof rawAction === "object" && !Array.isArray(rawAction)) {
+        const a = rawAction as Record<string, unknown>;
+        const aKind = String(a["kind"] ?? "");
+        const aLabel = String(a["label"] ?? "")
+          .trim()
+          .slice(0, MAX_ATTENTION_ACTION_LABEL_CHARS);
+        if (
+          aLabel &&
+          (aKind === "resume_monologue" ||
+            aKind === "retry_thread" ||
+            aKind === "open_url" ||
+            aKind === "custom_draft")
+        ) {
+          const target =
+            typeof a["target"] === "string" && a["target"].trim()
+              ? a["target"].trim().slice(0, MAX_ATTENTION_ACTION_TARGET_CHARS)
+              : undefined;
+          action = {
+            label: aLabel,
+            kind: aKind as AttentionActionKind,
+            ...(target ? { target } : {}),
+          };
+        }
+      }
+
+      let secret:
+        | { readonly name: string; readonly envFile?: string; readonly injectThreads?: boolean }
+        | undefined;
+      if (kind === "secret") {
+        const rawSecret = args["secret"];
+        if (!rawSecret || typeof rawSecret !== "object" || Array.isArray(rawSecret)) {
+          throw new Error("ask_human kind='secret' requires a 'secret' object with 'name'");
+        }
+        const s = rawSecret as Record<string, unknown>;
+        const name = String(s["name"] ?? "")
+          .trim()
+          .toUpperCase();
+        if (!isValidSecretName(name)) {
+          throw new Error(`Invalid secret name '${name}' (must match ^[A-Z][A-Z0-9_]{0,63}$)`);
+        }
+        const envFile =
+          typeof s["env_file"] === "string" && s["env_file"].trim()
+            ? s["env_file"].trim()
+            : undefined;
+        secret = {
+          name,
+          ...(envFile ? { envFile } : {}),
+          injectThreads: s["inject_threads"] === true,
+        };
+      }
+
       return runtime.askHuman(claims, {
-        question,
+        kind,
+        title,
+        ...(body !== undefined ? { body } : {}),
+        ...(options ? { options } : {}),
         blocking,
-        ...(options !== undefined ? { options } : {}),
+        urgent,
+        ...(topicId ? { topicId } : {}),
+        ...(dedupeKey ? { dedupeKey } : {}),
+        ...(cooldownHours !== undefined ? { cooldownHours } : {}),
+        ...(action ? { action } : {}),
+        ...(secret ? { secret } : {}),
       });
     },
   },

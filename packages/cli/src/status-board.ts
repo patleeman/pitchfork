@@ -12,10 +12,10 @@ import type {
 } from "@pitchfork/core";
 import { DEFAULT_TRIAGE, formatReflectionSummary, isMonologueOrigin } from "@pitchfork/core";
 import type { ExtensionHost, PitchforkRuntime } from "@pitchfork/runtime";
+import { readInboxCompat } from "./attention-compat.js";
 import { tasksStoreFor } from "./extensions/tasks.js";
 import { topicsStoreFor } from "./extensions/topics.js";
 import { triageControllerFor } from "./extensions/triage.js";
-import { readInbox } from "./inbox.js";
 import type { SettingsStore } from "./settings.js";
 
 const BURST_WINDOW_MS = 10_000;
@@ -1350,7 +1350,7 @@ async function computeStatusBoardSnapshot(
 
   // 5. Open canonical Inbox alerts/items -> needsYou (respects resolved/dismissed/snoozed state)
   try {
-    const inboxSnap = await readInbox(runtime, extensions);
+    const inboxSnap = await readInboxCompat(runtime, extensions);
     const threadBriefById = new Map<string, string>();
     for (const item of inboxSnap.canonicalItems) {
       if (item.sourceKind === "thread") {

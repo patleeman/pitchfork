@@ -187,7 +187,6 @@ export default {
       const manifests = await unixClient.listExtensions!();
       expect(manifests.map((m) => m.id).sort()).toEqual([
         "account-pool",
-        "alerts",
         "automations",
         "backup",
         "comms",
@@ -400,7 +399,6 @@ console.log(JSON.stringify({ wikiPaths: tree.entries.map((e) => e.path), forkedI
       const rpcExts = await rpcClient.listExtensions!();
       expect(rpcExts.map((e) => e.id).sort()).toEqual([
         "account-pool",
-        "alerts",
         "automations",
         "backup",
         "comms",

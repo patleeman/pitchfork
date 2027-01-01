@@ -227,6 +227,8 @@ function formatLedgerEntryLine(entry: LedgerEntry): string {
       return `[#${entry.seq} ${entry.id} ${entry.createdAt}] SEGMENT_SEALED ${entry.segmentId} (${entry.provider}, ${entry.reason})`;
     case "approval":
       return `[#${entry.seq} ${entry.id} ${entry.createdAt}] APPROVAL ${entry.approvalId} (${entry.status}): ${entry.summary}`;
+    case "attention":
+      return `[#${entry.seq} ${entry.id} ${entry.createdAt}] ATTENTION ${entry.attentionId} (${entry.attentionKind}, ${entry.status}): ${entry.summary}${entry.resolution ? ` — ${entry.resolution}` : ""}`;
     case "wiki_commit":
       return `[#${entry.seq} ${entry.id} ${entry.createdAt}] WIKI_COMMIT ${entry.gitCommit.slice(0, 12)} [${entry.paths.join(", ")}]`;
   }

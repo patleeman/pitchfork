@@ -41,8 +41,8 @@ import type {
   WikiProposalStatus,
 } from "@pitchfork/core";
 import { isApprovalId, isBlobHash, isProposalId, isThreadId } from "@pitchfork/core";
+import { parseActivity } from "./attention-compat.js";
 import { parseForkRequest } from "./fork.js";
-import { parseActivity } from "./inbox.js";
 import { dispatchPage, pageMethods, pagesTransport, snake } from "./pages-api.js";
 import { parseLanding, parseRevision, parseSteering } from "./review.js";
 import { parseOptionalTurnIds } from "./routes/context.js";

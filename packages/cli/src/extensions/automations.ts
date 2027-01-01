@@ -24,7 +24,7 @@ function summarizeQuietUpdate(text: string, maxLen = 240): string {
 
 export type AutomationScheduleKind = "cron" | "once" | "manual";
 export type AutomationMode = "script" | "agent";
-export type AutomationDelivery = "inbox" | "feed" | "silent";
+export type AutomationDelivery = "attention" | "chat" | "silent";
 export type AutomationSingletonMode = "skip" | "cancel" | "queue";
 export type AutomationRunStatus = "running" | "succeeded" | "skipped" | "failed" | "timed_out";
 
@@ -49,7 +49,7 @@ export function isScheduledPass(thread: ThreadRecord | null): boolean {
 }
 
 const wakeTiers: WakeTier[] = ["silent", "batched", "urgent"];
-const deliveryModes: AutomationDelivery[] = ["inbox", "feed", "silent"];
+const deliveryModes: AutomationDelivery[] = ["attention", "chat", "silent"];
 
 function parseWakeTier(value: unknown): WakeTier {
   const tier = wakeTiers.find((candidate) => candidate === value);
@@ -57,9 +57,16 @@ function parseWakeTier(value: unknown): WakeTier {
   return tier;
 }
 
+function normalizeLegacyDelivery(value: unknown): unknown {
+  if (value === "inbox") return "attention";
+  if (value === "feed") return "chat";
+  return value;
+}
+
 function parseDelivery(value: unknown): AutomationDelivery {
-  const mode = deliveryModes.find((candidate) => candidate === value);
-  if (!mode) throw new Error("delivery must be inbox, feed or silent");
+  const normalized = normalizeLegacyDelivery(value);
+  const mode = deliveryModes.find((candidate) => candidate === normalized);
+  if (!mode) throw new Error("delivery must be attention, chat or silent");
   return mode;
 }
 
@@ -203,9 +210,13 @@ function hydrateAutomation(r: RawAutomationRow): AutomationRecord {
     timeoutSec: r.timeout_sec,
     enabled: r.enabled === 1,
     wakeTier: r.wake_tier,
-    ...(r.delivery === "inbox" || r.delivery === "feed" || r.delivery === "silent"
-      ? { delivery: r.delivery }
-      : {}),
+    ...(r.delivery === "attention" || (r.delivery as string) === "inbox"
+      ? { delivery: "attention" as const }
+      : r.delivery === "chat" || (r.delivery as string) === "feed"
+        ? { delivery: "chat" as const }
+        : r.delivery === "silent"
+          ? { delivery: "silent" as const }
+          : {}),
     singletonMode:
       r.singleton_mode === "cancel" || r.singleton_mode === "queue" ? r.singleton_mode : "skip",
     notifyOnError: r.notify_on_error === 1,
@@ -441,6 +452,9 @@ export function createAutomationsExtension(
       if (!autoCols.some((c) => c.name === "delivery")) {
         db.exec("ALTER TABLE automations ADD COLUMN delivery TEXT NULL;");
       }
+      // Migrate legacy delivery enum values ('inbox' -> 'attention', 'feed' -> 'chat').
+      db.exec("UPDATE automations SET delivery = 'attention' WHERE delivery = 'inbox';");
+      db.exec("UPDATE automations SET delivery = 'chat' WHERE delivery = 'feed';");
 
       const runTableSql = (
         db
@@ -876,8 +890,14 @@ export function createAutomationsExtension(
             .askHuman(
               { ownerId: "main", role: "supervisor", ownedWikiScopes: ["/"] },
               {
-                question: `Automation '${auto.name}' ${status} (${durationMs}ms): ${errPreview}`,
+                kind: "notice",
+                title: `Automation '${auto.name}' ${status}`,
+                body: `Duration ${durationMs}ms: ${errPreview}`,
                 blocking: false,
+                urgent: true,
+                dedupeKey: `automation:${auto.id}:${status}`,
+                cooldownHours: 1,
+                metadata: { source: "automation", automationId: auto.id },
               },
             )
             .catch(() => {});
@@ -1050,7 +1070,7 @@ export function createAutomationsExtension(
         };
         const observe = (thread: ThreadRecord): void => {
           if (thread.status === "landed" || thread.status === "ready_to_land") {
-            if (auto.delivery === "feed") {
+            if (auto.delivery === "chat") {
               void handleFeedDelivery(thread);
               return;
             }
@@ -1155,7 +1175,7 @@ export function createAutomationsExtension(
                   published.resolve(thread);
                 },
                 wakeTier:
-                  auto.delivery === "feed" && trigger === "schedule" && auto.wakeTier !== "urgent"
+                  auto.delivery === "chat" && trigger === "schedule" && auto.wakeTier !== "urgent"
                     ? "silent"
                     : trigger === "manual"
                       ? "urgent"

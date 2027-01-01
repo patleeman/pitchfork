@@ -9,6 +9,15 @@ import type {
   ApprovalId,
   ApprovalRecord,
   ArtifactRef,
+  AttentionAction,
+  AttentionId,
+  AttentionItem,
+  AttentionKind,
+  AttentionOption,
+  AttentionQueueCounts,
+  AttentionResolution,
+  AttentionSecretMeta,
+  AttentionStatus,
   AutomationTrigger,
   BlobHash,
   CanonicalEvent,
@@ -54,15 +63,21 @@ import type {
   WorktreeMergeMode,
 } from "@pitchfork/core";
 import {
+  createAskStreamSanitizer,
   formatReflectionMarkdown,
   formatReflectionSummary,
   isBlobHash,
   isEntryId,
   isHumanPresentAndIdle,
   isThreadId,
+  isValidSecretName,
+  MAX_ATTENTION_BODY_CHARS,
+  MAX_ATTENTION_TITLE_CHARS,
   newApprovalId,
   newSegmentId,
   newThreadId,
+  normalizeAttentionOptions,
+  parseAskDirective,
   parseHumanOverride,
   parseVerification,
   resolveContextWindow,
@@ -97,6 +112,7 @@ import {
   listInstalledSkills as collectInstalledSkills,
   formatInvokedSkillBlock,
   type InstalledSkillSummary,
+  isBareBuiltinSlashCommand,
   type MaterializedSkillsResult,
   parseSkillSlashInvocation,
   syncWikiSkills,
@@ -139,6 +155,21 @@ export type RuntimeEvent =
   | { readonly type: "pages_updated" }
   | { readonly type: "designs_updated"; readonly designId?: string }
   | { readonly type: "inbox_updated" }
+  | {
+      readonly type: "attention_created";
+      readonly item: AttentionItem;
+      readonly counts: AttentionQueueCounts;
+    }
+  | {
+      readonly type: "attention_updated";
+      readonly item: AttentionItem;
+      readonly counts: AttentionQueueCounts;
+    }
+  | {
+      readonly type: "attention_resolved";
+      readonly item: AttentionItem;
+      readonly counts: AttentionQueueCounts;
+    }
   | { readonly type: "ledger_tagged"; readonly tag: LedgerTag }
   | { readonly type: "ledger_summary_updated"; readonly summary: LedgerItemSummary }
   | { readonly type: "quiet_update"; readonly topicId: string; readonly entry: LedgerEntry }
@@ -315,15 +346,66 @@ export interface ProposeWikiOutcome {
   readonly gitCommit?: string;
 }
 
+export class AttentionConflictError extends Error {
+  readonly status = 409;
+  constructor(message: string) {
+    super(message);
+    this.name = "AttentionConflictError";
+  }
+}
+
+export interface AskHumanSecretInput {
+  readonly name: string;
+  readonly envFile?: string;
+  readonly injectThreads?: boolean;
+}
+
 export interface AskHumanInput {
-  readonly question: string;
+  /** New 4-kind contract (preferred). */
+  readonly kind?: AttentionKind;
+  readonly title?: string;
+  readonly body?: string;
+  readonly urgent?: boolean;
+  readonly topicId?: string;
+  readonly dedupeKey?: string;
+  readonly cooldownHours?: number;
+  readonly action?: AttentionAction;
+  readonly secret?: AskHumanSecretInput;
+  /** Legacy fields kept temporarily during Slice 1 (removed in Slice 4). */
+  readonly question?: string;
   readonly detail?: string;
-  readonly options?: readonly string[];
+  readonly options?: readonly (string | AttentionOption)[];
   readonly blocking?: boolean;
   readonly metadata?: Record<string, unknown>;
   /** Bypass proactive FTS5 ledger dedupe for distinct actionable review requests (e.g., new cull batches). */
   readonly skipHistoryDedupe?: boolean;
 }
+
+export type AttentionBackstopHandler = (ctx: {
+  readonly entry: LedgerEntry;
+  readonly text: string;
+  readonly topicId?: string;
+}) => Promise<void> | void;
+
+export type AttentionSecretRequestHandler = (input: {
+  readonly name: string;
+  readonly description: string;
+  readonly envFile?: string;
+  readonly injectThreads: boolean;
+}) => { readonly alreadyFulfilled: boolean; readonly reconciledEnvFile?: string | null };
+
+export type AttentionSecretFulfillHandler = (input: {
+  readonly name: string;
+  readonly value: string;
+  readonly description?: string;
+  readonly envFile?: string;
+  readonly injectThreads?: boolean;
+}) => void;
+
+export type AttentionActionHandler = (input: {
+  readonly item: AttentionItem;
+  readonly target?: string;
+}) => Promise<{ readonly ok: boolean; readonly summary?: string; readonly error?: string }>;
 
 export interface ThreadReadOptions {
   readonly includeRevision?: boolean;
@@ -554,6 +636,12 @@ export class PitchforkRuntime {
   #threadTopicResolver: ((threadId: string) => string | undefined) | undefined;
   #ledgerTopicResolver: ((ledgerSeq: number) => string | undefined) | undefined;
   #presenceUpdatedListener: ((nowMs: number) => void) | undefined;
+  #attentionBackstopHandler: AttentionBackstopHandler | undefined;
+  #secretRequestHandler: AttentionSecretRequestHandler | undefined;
+  #secretFulfillHandler: AttentionSecretFulfillHandler | undefined;
+  readonly #attentionActionHandlers = new Map<string, AttentionActionHandler>();
+  readonly #inFlightAttentionActions = new Set<string>();
+  #mainAskHumanCalledCount = 0;
   readonly #explicitWikiPaths = new Map<ThreadId, readonly string[]>();
   #lastHumanSeq?: number;
   #mainHumanInputEpoch = 0;
@@ -2154,6 +2242,7 @@ export class PitchforkRuntime {
     } = params;
     let terminalStatus: "completed" | "failed" | "interrupted" = "completed";
     let terminalError: string | undefined;
+    const askHumanCountAtStart = this.#mainAskHumanCalledCount;
     let finalText = "";
     let firstTraceSeq: number | undefined;
     let lastTraceSeq: number | undefined;
@@ -2167,19 +2256,23 @@ export class PitchforkRuntime {
     let recordedReplySeq: number | undefined;
     let heldSilentBuffer: string | null = null;
     let emittedVisibleDelta = false;
+    const askSanitizer = createAskStreamSanitizer();
     const flushHeldSilentBuffer = () => {
       if (heldSilentBuffer === null) return;
-      const flushed = heldSilentBuffer;
+      const rawFlushed = heldSilentBuffer;
       heldSilentBuffer = null;
-      if (flushed.length > 0 && !this.#shuttingDown) {
-        emittedVisibleDelta = true;
-        this.#recordActiveTurnDelta(activeTurn, "streamingText", flushed);
-        this.#emit({
-          type: "text_delta",
-          ownerId: "main",
-          ...turnMeta,
-          text: flushed,
-        });
+      if (rawFlushed.length > 0 && !this.#shuttingDown) {
+        const flushed = askSanitizer.push(rawFlushed);
+        if (flushed.length > 0) {
+          emittedVisibleDelta = true;
+          this.#recordActiveTurnDelta(activeTurn, "streamingText", flushed);
+          this.#emit({
+            type: "text_delta",
+            ownerId: "main",
+            ...turnMeta,
+            text: flushed,
+          });
+        }
       }
     };
 
@@ -2221,6 +2314,7 @@ export class PitchforkRuntime {
             switch (event.kind) {
               case "output_reset":
                 this.#resetTurnOutput(activeTurn, textChunks);
+                askSanitizer.reset();
                 finalTextFromCompletion = undefined;
                 heldSilentBuffer = "";
                 emittedVisibleDelta = false;
@@ -2234,13 +2328,16 @@ export class PitchforkRuntime {
                   break;
                 }
                 emittedVisibleDelta = true;
-                this.#recordActiveTurnDelta(activeTurn, "streamingText", event.text);
-                this.#emit({
-                  type: "text_delta",
-                  ownerId: "main",
-                  ...turnMeta,
-                  text: event.text,
-                });
+                const safeConcurrent = askSanitizer.push(event.text);
+                if (safeConcurrent.length > 0) {
+                  this.#recordActiveTurnDelta(activeTurn, "streamingText", safeConcurrent);
+                  this.#emit({
+                    type: "text_delta",
+                    ownerId: "main",
+                    ...turnMeta,
+                    text: safeConcurrent,
+                  });
+                }
                 break;
               case "thinking_delta":
                 this.#recordActiveTurnDelta(activeTurn, "thinkingText", event.text);
@@ -2382,12 +2479,13 @@ export class PitchforkRuntime {
           ? `${traceLogPath}#${firstTraceSeq}-${lastTraceSeq}`
           : undefined;
       const toolCalls = toolCollector.toCompactToolCalls();
+      const { cleanText, asks } = this.#parseAndRecordAskDirectives(finalText);
       const assistantEntry = this.#appendLedger(
         {
           kind: "message",
           role: "assistant",
           actor: "assistant",
-          text: finalText,
+          text: cleanText,
           provider: providerId,
           refs: [{ target: humanEntry.id, relation: "replies_to" }],
           ...(model !== undefined ? { model } : {}),
@@ -2396,6 +2494,13 @@ export class PitchforkRuntime {
         },
         explicitTopicId !== undefined ? { explicitTopicId } : undefined,
       );
+      this.#commitMainAssistantFollowup({
+        entry: assistantEntry,
+        asks,
+        cleanText,
+        ...(explicitTopicId !== undefined ? { topicId: explicitTopicId } : {}),
+        askHumanCalledDuringTurn: this.#mainAskHumanCalledCount > askHumanCountAtStart,
+      });
 
       recordedReplySeq = assistantEntry.seq;
 
@@ -2403,7 +2508,7 @@ export class PitchforkRuntime {
         userSeq: humanEntry.seq,
         userText: trimConcurrentLine(userText, 240),
         replySeq: assistantEntry.seq,
-        replySummary: trimConcurrentLine(finalText || `[${terminalStatus}]`, 400),
+        replySummary: trimConcurrentLine(cleanText || `[${terminalStatus}]`, 400),
         actions: Array.from(touchedActions),
       });
 
@@ -4007,6 +4112,7 @@ export class PitchforkRuntime {
       });
       this.#emit({ type: "approval_resolved", approval: cancelled });
     }
+    this.cancelOpenBlockingAttentionForThread(thread.id, `Thread ${thread.id} discarded`);
 
     this.#cancelPendingOwnerWaits(thread.id, `Thread ${thread.id} discarded`);
     this.tokens.revokeOwner(thread.id);
@@ -4305,42 +4411,613 @@ export class PitchforkRuntime {
     });
   }
 
-  /** Tracks per-topic daily non-blocking nudge counts for pre-ask_human throttling. */
-  readonly #topicNudgesByDay = new Map<string, number>();
+  #parseAndRecordAskDirectives(text: string): {
+    readonly cleanText: string;
+    readonly asks: ReturnType<typeof parseAskDirective>["asks"];
+  } {
+    const parsed = parseAskDirective(text);
+    if (parsed.asks.length === 0) {
+      return { cleanText: text, asks: [] };
+    }
+    return { cleanText: parsed.cleanMarkdown, asks: parsed.asks };
+  }
 
+  #commitMainAssistantFollowup(params: {
+    readonly entry: LedgerEntry;
+    readonly asks: ReturnType<typeof parseAskDirective>["asks"];
+    readonly cleanText: string;
+    readonly topicId?: string;
+    readonly askHumanCalledDuringTurn: boolean;
+    readonly skipBackstop?: boolean;
+  }): void {
+    if (params.asks.length > 0) {
+      for (const ask of params.asks) {
+        const topicId = ask.topic ?? params.topicId;
+        this.createAttention({
+          kind: "decision",
+          source: "ask_directive",
+          threadId: "main",
+          anchorEntryId: params.entry.id,
+          anchorEntrySeq: params.entry.seq,
+          title: ask.title,
+          body: "",
+          ...(ask.options.length > 0 ? { options: ask.options } : {}),
+          blocking: false,
+          urgent: ask.urgent,
+          ...(topicId ? { topicId } : {}),
+        });
+      }
+      return;
+    }
+
+    if (
+      !params.skipBackstop &&
+      !params.askHumanCalledDuringTurn &&
+      this.#attentionBackstopHandler &&
+      params.cleanText.trim().length > 0
+    ) {
+      const handler = this.#attentionBackstopHandler;
+      const task = Promise.resolve()
+        .then(() =>
+          handler({
+            entry: params.entry,
+            text: params.cleanText,
+            ...(params.topicId ? { topicId: params.topicId } : {}),
+          }),
+        )
+        .catch((err) => {
+          console.warn(
+            "[attention-backstop] check failed:",
+            err instanceof Error ? err.message : String(err),
+          );
+        });
+      this.#backgroundTasks.add(task);
+      void task.finally(() => this.#backgroundTasks.delete(task));
+    }
+  }
+
+  setAttentionBackstopHandler(handler: AttentionBackstopHandler | undefined): void {
+    this.#attentionBackstopHandler = handler;
+  }
+
+  setSecretRequestHandler(handler: AttentionSecretRequestHandler | undefined): void {
+    this.#secretRequestHandler = handler;
+  }
+
+  setSecretFulfillHandler(handler: AttentionSecretFulfillHandler | undefined): void {
+    this.#secretFulfillHandler = handler;
+  }
+
+  setAttentionActionHandler(kind: string, handler: AttentionActionHandler | undefined): void {
+    if (!handler) {
+      this.#attentionActionHandlers.delete(kind);
+    } else {
+      this.#attentionActionHandlers.set(kind, handler);
+    }
+  }
+
+  #emitAttention(
+    type: "attention_created" | "attention_updated" | "attention_resolved",
+    item: AttentionItem,
+  ): void {
+    const counts = this.store.ledger.countOpenAttentionByTopic();
+    this.#emit({ type, item, counts });
+  }
+
+  setAttentionUrgencyHandler(
+    handler:
+      | ((ctx: { readonly itemId: string; readonly text: string }) => Promise<boolean> | boolean)
+      | undefined,
+  ): void {
+    this.#attentionUrgencyHandler = handler;
+  }
+  #attentionUrgencyHandler:
+    | ((ctx: { readonly itemId: string; readonly text: string }) => Promise<boolean> | boolean)
+    | undefined;
+
+  async evaluateAttentionUrgency(itemId: string, text: string): Promise<void> {
+    if (!this.#attentionUrgencyHandler) return;
+    try {
+      const isUrgent = await this.#attentionUrgencyHandler({ itemId, text });
+      if (!isUrgent) return;
+      const existing = this.store.ledger.getAttentionItem(itemId);
+      if (!existing || existing.status !== "open" || existing.urgent) return;
+      const updated = this.store.ledger.updateAttentionItem(itemId, { urgent: true });
+      if (updated) {
+        this.#emitAttention("attention_updated", updated);
+      }
+    } catch (err) {
+      console.warn(
+        "[attention-backstop] urgency check failed:",
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
+
+  createAttention(input: {
+    readonly id?: AttentionId;
+    readonly kind: AttentionKind;
+    readonly source: string;
+    readonly threadId: OwnerId;
+    readonly segmentId?: SegmentId | null;
+    readonly topicId?: string | null;
+    readonly anchorEntryId?: EntryId | null;
+    readonly anchorEntrySeq?: number | null;
+    readonly title: string;
+    readonly body?: string;
+    readonly options?: readonly AttentionOption[] | null;
+    readonly action?: AttentionAction | null;
+    readonly secretMeta?: AttentionSecretMeta | null;
+    readonly blocking?: boolean;
+    readonly urgent?: boolean;
+    readonly dedupeKey?: string | null;
+    readonly cooldownHours?: number;
+    readonly cooldownUntil?: string | null;
+    readonly legacyRef?: string | null;
+    readonly skipLedger?: boolean;
+  }): { readonly item: AttentionItem; readonly created: boolean; readonly deduped: boolean } {
+    const result = this.store.ledger.createAttentionItem(input);
+    if (result.created) {
+      if (!input.skipLedger) {
+        this.#appendLedger({
+          kind: "attention",
+          actor: input.threadId === "main" ? input.source : input.threadId,
+          attentionId: result.item.id,
+          attentionKind: result.item.kind,
+          threadId: result.item.threadKey,
+          ...(result.item.topicId ? { topicId: result.item.topicId } : {}),
+          status: "opened",
+          ...(result.item.urgent ? { urgent: true } : {}),
+          summary: result.item.title,
+        });
+      }
+      this.#emitAttention("attention_created", result.item);
+    } else {
+      this.#emitAttention("attention_updated", result.item);
+    }
+    return result;
+  }
+
+  #formatAttentionResolutionSummary(
+    item: AttentionItem,
+    status: Exclude<AttentionStatus, "open">,
+    resolution?: AttentionResolution,
+  ): string {
+    if (status === "approved") return "Approved";
+    if (status === "denied") return resolution?.reason ? `Denied: ${resolution.reason}` : "Denied";
+    if (status === "acknowledged") return "Acknowledged";
+    if (status === "fulfilled") {
+      return item.secretMeta?.name ? `Secret saved: ${item.secretMeta.name}` : "Fulfilled";
+    }
+    if (status === "cancelled") {
+      return resolution?.reason ? `Cancelled: ${resolution.reason}` : "Cancelled";
+    }
+    if (status === "expired") return "Expired";
+    if (resolution?.optionId && item.options) {
+      const matched = item.options.find((o) => o.id === resolution.optionId);
+      if (matched) return `Answered: ${matched.label}`;
+    }
+    if (resolution?.text) {
+      return `Answered: ${resolution.text.slice(0, 100)}`;
+    }
+    return "Answered";
+  }
+
+  async resolveAttention(
+    id: string,
+    status: Exclude<AttentionStatus, "open">,
+    resolution?: AttentionResolution,
+    opts?: { readonly skipApprovalSync?: boolean },
+  ): Promise<AttentionItem> {
+    const existing = this.store.ledger.getAttentionItem(id);
+    if (!existing) {
+      throw new Error(`Attention item not found: ${id}`);
+    }
+    if (existing.status !== "open") {
+      throw new AttentionConflictError(`Attention item ${id} is already ${existing.status}`);
+    }
+
+    // Sync linked legacy approval record first so provider gates / humanWaiters unblock.
+    if (!opts?.skipApprovalSync && existing.legacyRef && existing.legacyRef.startsWith("apr_")) {
+      const apr = this.store.ledger.getApproval(existing.legacyRef as ApprovalId);
+      if (apr && apr.status === "pending") {
+        let response: InteractionResponse;
+        if (apr.request["kind"] === "user_question") {
+          const answerText =
+            resolution?.text ??
+            (resolution?.optionId
+              ? (existing.options?.find((o) => o.id === resolution.optionId)?.label ??
+                resolution.optionId)
+              : status === "acknowledged"
+                ? "Acknowledged"
+                : "Dismissed");
+          response = {
+            kind: "user_question",
+            answers: [answerText],
+            freeText: answerText,
+          };
+        } else {
+          response = {
+            kind: "approval",
+            decision: status === "approved" ? (resolution?.decision ?? "allow") : "deny",
+            ...(resolution?.reason ? { reason: resolution.reason } : {}),
+          };
+        }
+        await this.resolveInteraction(apr.id, response);
+        const synced = this.store.ledger.getAttentionItem(id);
+        if (synced && synced.status !== "open") return synced;
+      }
+    }
+
+    const resolved = this.store.ledger.resolveAttentionItem(id, status, resolution);
+    if (!resolved) {
+      throw new AttentionConflictError(`Attention item ${id} is no longer open`);
+    }
+
+    this.#appendLedger({
+      kind: "attention",
+      actor: resolution?.actor ?? "human",
+      attentionId: resolved.id,
+      attentionKind: resolved.kind,
+      threadId: resolved.threadKey,
+      ...(resolved.topicId ? { topicId: resolved.topicId } : {}),
+      status: status === "cancelled" ? "cancelled" : status === "expired" ? "expired" : "resolved",
+      ...(resolved.urgent ? { urgent: true } : {}),
+      summary: resolved.title,
+      resolution: this.#formatAttentionResolutionSummary(resolved, status, resolution),
+    });
+
+    this.#emitAttention("attention_resolved", resolved);
+    return resolved;
+  }
+
+  async answerAttention(
+    id: string,
+    input: {
+      readonly optionId?: string;
+      readonly text?: string;
+      readonly actor?: string;
+      readonly method?: string;
+    },
+  ): Promise<AttentionItem> {
+    const existing = this.store.ledger.getAttentionItem(id);
+    if (!existing) throw new Error(`Attention item not found: ${id}`);
+    if (existing.kind === "approval" || existing.kind === "secret") {
+      throw new AttentionConflictError(
+        `Cannot answer '${existing.kind}' attention item via /answer`,
+      );
+    }
+    const actor = input.actor ?? "human";
+    const method = input.method ?? "answer";
+    const resolution: AttentionResolution = {
+      ...(input.optionId ? { optionId: input.optionId } : {}),
+      ...(input.text ? { text: input.text } : {}),
+      actor,
+      method,
+    };
+    return this.resolveAttention(id, "answered", resolution);
+  }
+
+  async approveAttention(
+    id: string,
+    input: {
+      readonly decision: "allow" | "allow_session" | "deny";
+      readonly reason?: string;
+      readonly actor?: string;
+    },
+  ): Promise<AttentionItem> {
+    const existing = this.store.ledger.getAttentionItem(id);
+    if (!existing) throw new Error(`Attention item not found: ${id}`);
+    if (existing.kind !== "approval") {
+      throw new AttentionConflictError(`Cannot approve/deny '${existing.kind}' attention item`);
+    }
+    const status = input.decision === "deny" ? "denied" : "approved";
+    return this.resolveAttention(id, status, {
+      decision: input.decision,
+      ...(input.reason ? { reason: input.reason } : {}),
+      actor: input.actor ?? "human",
+      method: "approve",
+    });
+  }
+
+  async ackAttention(
+    id: string,
+    input?: { readonly actor?: string; readonly method?: string },
+  ): Promise<AttentionItem> {
+    const existing = this.store.ledger.getAttentionItem(id);
+    if (!existing) throw new Error(`Attention item not found: ${id}`);
+    if (existing.kind === "approval" || existing.kind === "secret") {
+      throw new AttentionConflictError(
+        `Cannot acknowledge '${existing.kind}' item; explicit approval or secret entry is required.`,
+      );
+    }
+    if (existing.kind === "decision" && existing.blocking) {
+      throw new AttentionConflictError(
+        "Cannot acknowledge a blocking decision; choose an option or reply via Discuss.",
+      );
+    }
+    return this.resolveAttention(id, "acknowledged", {
+      actor: input?.actor ?? "human",
+      method: input?.method ?? "ack",
+    });
+  }
+
+  async fulfillAttentionSecret(
+    id: string,
+    value: string,
+    opts?: { readonly actor?: string },
+  ): Promise<AttentionItem> {
+    const existing = this.store.ledger.getAttentionItem(id);
+    if (!existing) throw new Error(`Attention item not found: ${id}`);
+    if (existing.kind !== "secret" || !existing.secretMeta) {
+      throw new AttentionConflictError(`Attention item ${id} is not a secret request`);
+    }
+    if (existing.status !== "open") {
+      throw new AttentionConflictError(`Attention item ${id} is already ${existing.status}`);
+    }
+    if (!value || value.length === 0) {
+      throw new Error("Secret value must be non-empty");
+    }
+    if (!this.#secretFulfillHandler) {
+      throw new Error("Secrets vault handler is not registered");
+    }
+    // Write straight to vault / dotenv (0600). Never pass secret value to DB, ledger, or logs.
+    this.#secretFulfillHandler({
+      name: existing.secretMeta.name,
+      value,
+      description: existing.body || existing.title,
+      ...(existing.secretMeta.envFile ? { envFile: existing.secretMeta.envFile } : {}),
+      injectThreads: existing.secretMeta.injectThreads,
+    });
+    return this.resolveAttention(id, "fulfilled", {
+      actor: opts?.actor ?? "human",
+      method: "secret_saved",
+    });
+  }
+
+  async executeAttentionAction(
+    id: string,
+    opts?: { readonly actor?: string },
+  ): Promise<{ readonly item: AttentionItem; readonly summary?: string }> {
+    const existing = this.store.ledger.getAttentionItem(id);
+    if (!existing) throw new Error(`Attention item not found: ${id}`);
+    if (existing.status !== "open") {
+      throw new AttentionConflictError(`Attention item ${id} is already ${existing.status}`);
+    }
+    if (!existing.action) {
+      throw new AttentionConflictError(`Attention item ${id} has no configured action`);
+    }
+    if (existing.action.kind === "open_url" || existing.action.kind === "custom_draft") {
+      if (
+        existing.kind === "approval" ||
+        existing.kind === "secret" ||
+        (existing.kind === "decision" && existing.blocking)
+      ) {
+        throw new AttentionConflictError(
+          `Cannot complete '${existing.kind}' item via '${existing.action.kind}' action.`,
+        );
+      }
+      const resolved = await this.resolveAttention(id, "acknowledged", {
+        actor: opts?.actor ?? "human",
+        method: `action:${existing.action.kind}`,
+      });
+      return { item: resolved };
+    }
+    if (this.#inFlightAttentionActions.has(id)) {
+      throw new AttentionConflictError(`Action for attention item ${id} is already in progress`);
+    }
+    this.#inFlightAttentionActions.add(id);
+    try {
+      const handler = this.#attentionActionHandlers.get(existing.action.kind);
+      if (!handler) {
+        throw new Error(`No action handler registered for '${existing.action.kind}'`);
+      }
+      const res = await handler({
+        item: existing,
+        ...(existing.action.target ? { target: existing.action.target } : {}),
+      });
+      if (!res.ok) {
+        throw new Error(res.error ?? `Action '${existing.action.kind}' failed`);
+      }
+      const resolved = await this.resolveAttention(id, "acknowledged", {
+        ...(res.summary ? { text: res.summary } : {}),
+        actor: opts?.actor ?? "human",
+        method: `action:${existing.action.kind}`,
+      });
+      return { item: resolved, ...(res.summary ? { summary: res.summary } : {}) };
+    } finally {
+      this.#inFlightAttentionActions.delete(id);
+    }
+  }
+
+  /**
+   * Handles tethered `Discuss` replies (`replyToAttentionId` on chat send):
+   * - keeps `approval` and `secret` items OPEN (hard gate invariant)
+   * - resolves `decision` as `answered`
+   * - resolves `notice` as `acknowledged`
+   */
+  async applyReplyToAttention(
+    id: string,
+    text: string,
+  ): Promise<{ readonly item: AttentionItem; readonly resolved: boolean } | null> {
+    const existing = this.store.ledger.getAttentionItem(id);
+    if (!existing || existing.status !== "open") {
+      return existing ? { item: existing, resolved: false } : null;
+    }
+    if (existing.kind === "approval" || existing.kind === "secret") {
+      return { item: existing, resolved: false };
+    }
+    const nextStatus = existing.kind === "decision" ? "answered" : "acknowledged";
+    const resolved = await this.resolveAttention(id, nextStatus, {
+      text: text.slice(0, 500),
+      actor: "human",
+      method: "discuss",
+    });
+    return { item: resolved, resolved: true };
+  }
+
+  cancelOpenBlockingAttentionForThread(threadId: ThreadId, reason: string): void {
+    const cancelledItems = this.store.ledger.cancelOpenBlockingAttentionForThread(threadId, reason);
+    for (const item of cancelledItems) {
+      this.#appendLedger({
+        kind: "attention",
+        actor: "reconciler",
+        attentionId: item.id,
+        attentionKind: item.kind,
+        threadId: item.threadKey,
+        ...(item.topicId ? { topicId: item.topicId } : {}),
+        status: "cancelled",
+        ...(item.urgent ? { urgent: true } : {}),
+        summary: item.title,
+        resolution: `Cancelled: ${reason}`,
+      });
+      this.#emitAttention("attention_resolved", item);
+    }
+  }
+
+  #validateSecretEnvFilePath(rawEnvFile: string): string {
+    if (rawEnvFile.includes("\0")) {
+      throw new Error("Invalid env_file path: null byte not allowed");
+    }
+    const trimmed = rawEnvFile.trim();
+    if (!trimmed) {
+      throw new Error("Invalid env_file path: empty");
+    }
+    const resolved = path.resolve(trimmed);
+    const forbiddenPrefixes = [
+      "/etc/",
+      "/proc/",
+      "/sys/",
+      "/dev/",
+      "/boot/",
+      "/sbin/",
+      "/usr/",
+      "/bin/",
+    ];
+    if (forbiddenPrefixes.some((p) => resolved === p.slice(0, -1) || resolved.startsWith(p))) {
+      throw new Error(`Unsafe env_file path '${rawEnvFile}': system directory forbidden`);
+    }
+    if (/(?:^|\/)\.ssh(?:\/|$)/.test(resolved)) {
+      throw new Error(`Unsafe env_file path '${rawEnvFile}': .ssh directory forbidden`);
+    }
+    // Reject symlink target files and symlinked ancestors (even when intermediate dirs don't exist yet).
+    if (fs.existsSync(resolved) && fs.lstatSync(resolved).isSymbolicLink()) {
+      throw new Error(`Unsafe env_file path '${rawEnvFile}': symlink target forbidden`);
+    }
+    let ancestor = path.dirname(resolved);
+    const tailParts: string[] = [];
+    while (!fs.existsSync(ancestor)) {
+      const parentDir = path.dirname(ancestor);
+      if (parentDir === ancestor) break;
+      tailParts.unshift(path.basename(ancestor));
+      ancestor = parentDir;
+    }
+    if (fs.existsSync(ancestor)) {
+      const realAncestor = fs.realpathSync(ancestor);
+      const projected = tailParts.length > 0 ? path.join(realAncestor, ...tailParts) : realAncestor;
+      if (
+        forbiddenPrefixes.some((p) => projected === p.slice(0, -1) || projected.startsWith(p)) ||
+        /(?:^|\/)\.ssh(?:\/|$)/.test(projected)
+      ) {
+        throw new Error(`Unsafe env_file path '${rawEnvFile}': resolves into forbidden directory`);
+      }
+    }
+    const base = path.basename(resolved);
+    if (!base.startsWith(".env") && !base.endsWith(".env")) {
+      throw new Error(`Unsafe env_file path '${rawEnvFile}': filename must be .env or *.env`);
+    }
+    return resolved;
+  }
+
+  /** Tracks per-topic daily non-blocking nudge counts for pre-ask_human throttling. */
   async askHuman(
     caller: ThreadTokenClaims,
     input: AskHumanInput & { readonly topicId?: string },
   ): Promise<{
+    readonly attention?: AttentionItem;
     readonly approval?: ApprovalRecord;
     readonly response?: InteractionResponse;
     readonly skippedReason?: string;
+    readonly deduped?: boolean;
     readonly ledgerRef?: string;
+    readonly status?: string;
+    readonly name?: string;
+    readonly reconciledEnvFile?: string | null;
   }> {
     if (caller.role !== "supervisor") {
       throw new Error(`Role '${caller.role}' cannot call ask_human`);
     }
 
-    // For non-blocking proactive prompts: check FTS5 ledger history first and enforce 2/day/topic cap.
-    if (input.blocking === false) {
-      if (input.topicId && input.topicId.trim()) {
-        const day = new Date().toISOString().slice(0, 10);
-        const capKey = `${day}:${input.topicId.trim()}`;
-        const count = this.#topicNudgesByDay.get(capKey) ?? 0;
-        if (count >= 2) {
-          return { skippedReason: `Daily nudge cap (2/day) reached for topic ${input.topicId}` };
+    if (caller.ownerId === "main") {
+      this.#mainAskHumanCalledCount += 1;
+    }
+
+    const kind: AttentionKind = input.kind ?? "decision";
+    const title = (input.title ?? input.question ?? "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, MAX_ATTENTION_TITLE_CHARS);
+    if (!title) {
+      throw new Error("ask_human requires a non-empty title or question");
+    }
+    const body = (input.body ?? input.detail ?? "").trim().slice(0, MAX_ATTENTION_BODY_CHARS);
+    const normalizedOptions = normalizeAttentionOptions(input.options);
+    const blocking = kind === "approval" ? true : input.blocking === true;
+    const urgent = kind === "approval" ? true : input.urgent === true;
+    const topicId = input.topicId?.trim() || undefined;
+
+    // Validate secret requests strictly; NEVER store secret values anywhere.
+    let secretMeta: AttentionSecretMeta | null = null;
+    if (kind === "secret") {
+      const rawName = input.secret?.name?.trim().toUpperCase() ?? "";
+      if (!isValidSecretName(rawName)) {
+        throw new Error(`Invalid secret name '${rawName}' (must match ^[A-Z][A-Z0-9_]{0,63}$)`);
+      }
+      const safeEnvFile = input.secret?.envFile
+        ? this.#validateSecretEnvFilePath(input.secret.envFile)
+        : undefined;
+      const injectThreads = input.secret?.injectThreads === true;
+      secretMeta = {
+        name: rawName,
+        ...(safeEnvFile ? { envFile: safeEnvFile } : {}),
+        injectThreads,
+      };
+      if (this.#secretRequestHandler) {
+        const secRes = this.#secretRequestHandler({
+          name: rawName,
+          description: body || title,
+          ...(safeEnvFile ? { envFile: safeEnvFile } : {}),
+          injectThreads,
+        });
+        if (secRes.alreadyFulfilled) {
+          return {
+            name: rawName,
+            status: "fulfilled",
+            reconciledEnvFile: secRes.reconciledEnvFile ?? null,
+          };
         }
-        this.#topicNudgesByDay.set(capKey, count + 1);
+      }
+    }
+
+    // Preserve the 2/day/topic nudge cap and FTS5 history check strictly for
+    // non-blocking, non-urgent decision items (never suppress approval, secret, or urgent notices).
+    if (kind === "decision" && !blocking && !urgent) {
+      if (topicId) {
+        const day = new Date().toISOString().slice(0, 10);
+        const countToday = this.store.ledger.countAttentionNudgesToday(topicId, day);
+        if (countToday >= 2) {
+          return { skippedReason: `Daily nudge cap (2/day) reached for topic ${topicId}` };
+        }
       }
       if (this.store.search && !input.skipHistoryDedupe) {
         try {
           const hits = this.store.search.search({
-            query: input.question.slice(0, 120),
+            query: title.slice(0, 120),
             scope: "ledger",
             limit: 3,
           });
           const qWords = new Set(
-            input.question
+            title
               .toLowerCase()
               .split(/[^a-z0-9]+/)
               .filter((w) => w.length >= 4),
@@ -4370,56 +5047,126 @@ export class PitchforkRuntime {
     }
 
     const activeSeg = this.store.ledger.getActiveSegment(caller.ownerId);
-    const trimmedDetail =
-      typeof input.detail === "string" && input.detail.trim().length > 0
-        ? input.detail.trim()
-        : undefined;
     const validMetadata =
       input.metadata && typeof input.metadata === "object" && !Array.isArray(input.metadata)
         ? input.metadata
         : undefined;
-    const approval = this.store.ledger.createApproval({
-      threadId: caller.ownerId,
-      source: "ask_human",
-      request: {
-        kind: "user_question",
-        question: input.question,
-        ...(trimmedDetail ? { detail: trimmedDetail } : {}),
-        ...(input.options ? { options: input.options } : {}),
-        ...(input.topicId ? { topicId: input.topicId } : {}),
-        ...(validMetadata ? { metadata: validMetadata } : {}),
-        // Record the blocking mode so queue drains and Send Now can tell fire-and-forget
-        // notifications (blocking: false) apart from interactions that hold the owner.
-        ...(input.blocking === false ? { blocking: false } : {}),
-      },
-      ...(activeSeg ? { segmentId: activeSeg.id } : {}),
-    });
 
-    this.#appendLedger({
-      kind: "approval",
-      actor: caller.ownerId,
-      approvalId: approval.id,
-      threadId: caller.ownerId,
-      source: "ask_human",
-      status: "requested",
-      summary: input.question,
-    });
-
-    if (caller.ownerId !== "main") {
-      const updated = this.store.ledger.updateThread(caller.ownerId, { status: "waiting_human" });
-      this.#emit({ type: "thread_updated", thread: updated });
-      this.#notifyThreadWaiters(caller.ownerId);
+    // Check durable dedupe/cooldown BEFORE creating a paired approval or registering a waiter
+    // so duplicate OR cooldown-suppressed calls never orphan waiters against an invisible approval ID.
+    if (input.dedupeKey && input.dedupeKey.trim().length > 0) {
+      const existingMatch = this.store.ledger.getAttentionByDedupeKeyOrCooldown(
+        input.dedupeKey.trim(),
+      );
+      if (existingMatch) {
+        const bumped = this.createAttention({
+          kind,
+          source:
+            typeof validMetadata?.["source"] === "string" && validMetadata["source"].trim()
+              ? validMetadata["source"].trim()
+              : "ask_human",
+          threadId: caller.ownerId,
+          segmentId: activeSeg?.id ?? null,
+          topicId: topicId ?? null,
+          title,
+          body,
+          options: normalizedOptions,
+          action: input.action ?? null,
+          secretMeta,
+          blocking,
+          urgent,
+          dedupeKey: input.dedupeKey,
+          ...(input.cooldownHours !== undefined ? { cooldownHours: input.cooldownHours } : {}),
+        });
+        return {
+          attention: bumped.item,
+          deduped: true,
+          ...(secretMeta ? { name: secretMeta.name, status: bumped.item.status } : {}),
+        };
+      }
     }
-    this.#emit({ type: "approval_created", approval });
 
-    if (!input.blocking) {
-      return { approval };
+    // Create paired approval record when blocking, kind === "approval", or legacy
+    // ask_human({ question }) shim so legacy approval endpoints and #humanWaiters work
+    // seamlessly until Slices 2-4 land.
+    let approval: ApprovalRecord | undefined;
+    if (kind === "approval" || blocking || input.question !== undefined) {
+      approval = this.store.ledger.createApproval({
+        threadId: caller.ownerId,
+        source: "ask_human",
+        request: {
+          kind: kind === "approval" ? "approval" : "user_question",
+          title,
+          question: input.question ?? title,
+          ...(body ? { detail: body } : {}),
+          ...(normalizedOptions ? { options: normalizedOptions.map((o) => o.label) } : {}),
+          ...(topicId ? { topicId } : {}),
+          ...(validMetadata ? { metadata: validMetadata } : {}),
+          ...(!blocking ? { blocking: false } : {}),
+        },
+        ...(activeSeg ? { segmentId: activeSeg.id } : {}),
+      });
+
+      this.#appendLedger({
+        kind: "approval",
+        actor: caller.ownerId,
+        approvalId: approval.id,
+        threadId: caller.ownerId,
+        source: "ask_human",
+        status: "requested",
+        summary: title,
+      });
+
+      if (caller.ownerId !== "main") {
+        const updated = this.store.ledger.updateThread(caller.ownerId, {
+          status: kind === "approval" ? "waiting_approval" : "waiting_human",
+        });
+        this.#emit({ type: "thread_updated", thread: updated });
+        this.#notifyThreadWaiters(caller.ownerId);
+      }
+      this.#emit({ type: "approval_created", approval });
+    }
+
+    const source =
+      typeof validMetadata?.["source"] === "string" && validMetadata["source"].trim()
+        ? validMetadata["source"].trim()
+        : "ask_human";
+
+    const created = this.createAttention({
+      kind,
+      source,
+      threadId: caller.ownerId,
+      segmentId: activeSeg?.id ?? null,
+      topicId: topicId ?? null,
+      title,
+      body,
+      options: normalizedOptions,
+      action: input.action ?? null,
+      secretMeta,
+      blocking,
+      urgent,
+      dedupeKey: input.dedupeKey ?? null,
+      ...(input.cooldownHours !== undefined ? { cooldownHours: input.cooldownHours } : {}),
+      legacyRef: approval?.id ?? null,
+    });
+
+    if (!blocking || !approval) {
+      return {
+        attention: created.item,
+        ...(approval ? { approval } : {}),
+        ...(created.deduped ? { deduped: true } : {}),
+        ...(secretMeta ? { name: secretMeta.name, status: created.item.status } : {}),
+      };
     }
 
     const response = await new Promise<InteractionResponse>((resolve, reject) => {
       this.#humanWaiters.set(approval.id, { resolve, reject });
     });
-    return { approval: this.store.ledger.getApproval(approval.id)!, response };
+    return {
+      attention: this.store.ledger.getAttentionItem(created.item.id) ?? created.item,
+      approval: this.store.ledger.getApproval(approval.id)!,
+      response,
+    };
   }
 
   async resolveInteraction(
@@ -4454,11 +5201,21 @@ export class PitchforkRuntime {
     const providerLink = this.#providerInteractionMap.get(approvalId);
     if (providerLink) {
       const live = this.#liveSegments.get(providerLink.ownerId);
-      if (live) {
-        const adapter = this.providers.get(live.providerId);
-        await adapter.resolveInteraction(live.active, providerLink.providerInteractionId, response);
+      if (!live) {
+        throw new AttentionConflictError(
+          `Provider segment for approval ${approvalId} is no longer live; cannot deliver response to provider.`,
+        );
       }
+      const adapter = this.providers.get(live.providerId);
+      await adapter.resolveInteraction(live.active, providerLink.providerInteractionId, response);
       this.#providerInteractionMap.delete(approvalId);
+    } else if (
+      approval.source === "provider" &&
+      (approval.segmentId !== undefined || Object.hasOwn(approval.request, "providerInteractionId"))
+    ) {
+      throw new AttentionConflictError(
+        `Provider interaction for approval ${approvalId} is no longer live (daemon restarted); cannot deliver response to provider.`,
+      );
     }
 
     if (approval.threadId !== "main") {
@@ -4497,6 +5254,49 @@ export class PitchforkRuntime {
     }
 
     this.#emit({ type: "approval_resolved", approval: resolved });
+
+    const linkedAttention = this.store.ledger.getAttentionByLegacyRef(approvalId);
+    if (linkedAttention && linkedAttention.status === "open") {
+      const attStatus =
+        response.kind === "user_question"
+          ? "answered"
+          : response.decision === "deny"
+            ? "denied"
+            : "approved";
+      const resolution: AttentionResolution =
+        response.kind === "approval"
+          ? {
+              decision: response.decision,
+              ...(response.reason ? { reason: response.reason } : {}),
+              actor: "human",
+              method: "approval_api",
+            }
+          : {
+              text: response.answers.join(", "),
+              actor: "human",
+              method: "approval_api",
+            };
+      const updatedAtt = this.store.ledger.resolveAttentionItem(
+        linkedAttention.id,
+        attStatus,
+        resolution,
+      );
+      if (updatedAtt) {
+        this.#appendLedger({
+          kind: "attention",
+          actor: "human",
+          attentionId: updatedAtt.id,
+          attentionKind: updatedAtt.kind,
+          threadId: updatedAtt.threadKey,
+          ...(updatedAtt.topicId ? { topicId: updatedAtt.topicId } : {}),
+          status: "resolved",
+          ...(updatedAtt.urgent ? { urgent: true } : {}),
+          summary: updatedAtt.title,
+          resolution: this.#formatAttentionResolutionSummary(updatedAtt, attStatus, resolution),
+        });
+        this.#emitAttention("attention_resolved", updatedAtt);
+      }
+    }
 
     const waiter = this.#humanWaiters.get(approvalId);
     if (waiter) {
@@ -4947,14 +5747,18 @@ export class PitchforkRuntime {
     let lastRecoveryHintMessage: string | undefined;
     let heldSilentBuffer: string | null = !bundle && !errorRecovery ? "" : null;
     let emittedVisibleDelta = false;
+    const wakeupAskSanitizer = createAskStreamSanitizer();
     const flushHeldSilentBuffer = () => {
       if (heldSilentBuffer === null) return;
-      const flushed = heldSilentBuffer;
+      const rawFlushed = heldSilentBuffer;
       heldSilentBuffer = null;
-      if (flushed.length > 0 && !this.#shuttingDown) {
-        emittedVisibleDelta = true;
-        this.#recordActiveTurnDelta(activeTurn, "streamingText", flushed);
-        this.#emit({ type: "text_delta", ownerId: "main", ...turnMeta, text: flushed });
+      if (rawFlushed.length > 0 && !this.#shuttingDown) {
+        const flushed = wakeupAskSanitizer.push(rawFlushed);
+        if (flushed.length > 0) {
+          emittedVisibleDelta = true;
+          this.#recordActiveTurnDelta(activeTurn, "streamingText", flushed);
+          this.#emit({ type: "text_delta", ownerId: "main", ...turnMeta, text: flushed });
+        }
       }
     };
 
@@ -5027,6 +5831,7 @@ export class PitchforkRuntime {
         switch (event.kind) {
           case "output_reset":
             this.#resetTurnOutput(activeTurn, textChunks);
+            wakeupAskSanitizer.reset();
             finalTextFromCompletion = undefined;
             if (!bundle && !errorRecovery) heldSilentBuffer = "";
             emittedVisibleDelta = false;
@@ -5040,8 +5845,11 @@ export class PitchforkRuntime {
               break;
             }
             emittedVisibleDelta = true;
-            this.#recordActiveTurnDelta(activeTurn, "streamingText", event.text);
-            this.#emit({ type: "text_delta", ownerId: "main", ...turnMeta, text: event.text });
+            const safeWakeup = wakeupAskSanitizer.push(event.text);
+            if (safeWakeup.length > 0) {
+              this.#recordActiveTurnDelta(activeTurn, "streamingText", safeWakeup);
+              this.#emit({ type: "text_delta", ownerId: "main", ...turnMeta, text: safeWakeup });
+            }
             break;
           case "thinking_delta":
             this.#recordActiveTurnDelta(activeTurn, "thinkingText", event.text);
@@ -5169,11 +5977,12 @@ export class PitchforkRuntime {
             live.traceLogPath && firstTraceSeq !== undefined && lastTraceSeq !== undefined
               ? `${live.traceLogPath}#${firstTraceSeq}-${lastTraceSeq}`
               : undefined;
-          this.#appendLedger({
+          const { cleanText, asks } = this.#parseAndRecordAskDirectives(finalText);
+          const wakeupEntry = this.#appendLedger({
             kind: "message",
             role: "assistant",
             actor: "assistant",
-            text: finalText,
+            text: cleanText,
             segmentId: live.record.id,
             provider: live.providerId,
             refs: receipt
@@ -5182,6 +5991,13 @@ export class PitchforkRuntime {
             ...(live.record.model !== undefined ? { model: live.record.model } : {}),
             ...(traceRef !== undefined ? { traceRef } : {}),
             ...(toolCalls.length > 0 ? { toolCalls } : {}),
+          });
+          this.#commitMainAssistantFollowup({
+            entry: wakeupEntry,
+            asks,
+            cleanText,
+            askHumanCalledDuringTurn: false,
+            skipBackstop: bundle !== undefined,
           });
         }
       }
@@ -5360,6 +6176,7 @@ export class PitchforkRuntime {
       let terminalError: string | undefined;
       let thrownErr: unknown;
       let live: LiveSegmentState | undefined;
+      const askHumanCountAtStart = this.#mainAskHumanCalledCount;
       let finalText = "";
       let heldSilentBuffer: string | null = "";
       let emittedVisibleDelta = false;
@@ -5369,14 +6186,18 @@ export class PitchforkRuntime {
       const toolCollector = new CompactToolCallCollector();
       const recoveryHints = new Set<RecoveryHintKind>();
       let lastRecoveryHintMessage: string | undefined;
+      const askSanitizer = createAskStreamSanitizer();
       const flushHeldSilentBuffer = () => {
         if (heldSilentBuffer === null) return;
-        const flushed = heldSilentBuffer;
+        const rawFlushed = heldSilentBuffer;
         heldSilentBuffer = null;
-        if (flushed.length > 0 && !this.#shuttingDown) {
-          emittedVisibleDelta = true;
-          this.#recordActiveTurnDelta(activeTurn, "streamingText", flushed);
-          this.#emit({ type: "text_delta", ownerId: "main", ...turnMeta, text: flushed });
+        if (rawFlushed.length > 0 && !this.#shuttingDown) {
+          const flushed = askSanitizer.push(rawFlushed);
+          if (flushed.length > 0) {
+            emittedVisibleDelta = true;
+            this.#recordActiveTurnDelta(activeTurn, "streamingText", flushed);
+            this.#emit({ type: "text_delta", ownerId: "main", ...turnMeta, text: flushed });
+          }
         }
       };
 
@@ -5414,6 +6235,7 @@ export class PitchforkRuntime {
           switch (event.kind) {
             case "output_reset":
               this.#resetTurnOutput(activeTurn, textChunks);
+              askSanitizer.reset();
               finalTextFromCompletion = undefined;
               heldSilentBuffer = "";
               emittedVisibleDelta = false;
@@ -5426,9 +6248,12 @@ export class PitchforkRuntime {
                 flushHeldSilentBuffer();
                 break;
               }
-              emittedVisibleDelta = true;
-              this.#recordActiveTurnDelta(activeTurn, "streamingText", event.text);
-              this.#emit({ type: "text_delta", ownerId: "main", ...turnMeta, text: event.text });
+              const safeChunk = askSanitizer.push(event.text);
+              if (safeChunk.length > 0) {
+                emittedVisibleDelta = true;
+                this.#recordActiveTurnDelta(activeTurn, "streamingText", safeChunk);
+                this.#emit({ type: "text_delta", ownerId: "main", ...turnMeta, text: safeChunk });
+              }
               break;
             case "thinking_delta":
               this.#recordActiveTurnDelta(activeTurn, "thinkingText", event.text);
@@ -5625,17 +6450,26 @@ export class PitchforkRuntime {
           : undefined;
       const toolCalls = toolCollector.toCompactToolCalls();
 
+      const { cleanText, asks } = this.#parseAndRecordAskDirectives(finalText);
       const assistantEntry = this.#appendLedger({
         kind: "message",
         role: "assistant",
         actor: "assistant",
-        text: finalText,
+        text: cleanText,
         segmentId: live!.record.id,
         provider: live!.providerId,
         refs: [{ target: humanEntry.id, relation: "replies_to" }],
         ...(live!.record.model !== undefined ? { model: live!.record.model } : {}),
         ...(traceRef !== undefined ? { traceRef } : {}),
         ...(toolCalls.length > 0 ? { toolCalls } : {}),
+      });
+      this.#commitMainAssistantFollowup({
+        entry: assistantEntry,
+        asks,
+        cleanText,
+        ...(options?.topicId ? { topicId: options.topicId } : {}),
+        askHumanCalledDuringTurn: this.#mainAskHumanCalledCount > askHumanCountAtStart,
+        skipBackstop: isBareBuiltinSlashCommand(text, this.listInstalledSkills()),
       });
       this.#maybeScheduleMainFailureWakeup(wakeupParams);
       return assistantEntry;
@@ -6834,7 +7668,10 @@ export class PitchforkRuntime {
           threadId: ownerId,
           segmentId: live.record.id,
           source: "provider",
-          request: event.payload as unknown as Record<string, unknown>,
+          request: {
+            ...(event.payload as unknown as Record<string, unknown>),
+            providerInteractionId: event.interactionId,
+          },
         });
         this.#providerInteractionMap.set(approval.id, {
           ownerId,
@@ -6855,6 +7692,18 @@ export class PitchforkRuntime {
           this.#notifyThreadWaiters(ownerId);
         }
         this.#emit({ type: "approval_created", approval });
+        this.createAttention({
+          kind: event.payload.kind === "approval" ? "approval" : "decision",
+          source: "provider",
+          threadId: ownerId,
+          segmentId: live.record.id,
+          title: event.payload.kind === "approval" ? event.payload.title : event.payload.question,
+          body: event.payload.kind === "approval" ? (event.payload.detail ?? "") : "",
+          blocking: true,
+          urgent: true,
+          legacyRef: approval.id,
+          skipLedger: true,
+        });
         break;
       }
       case "interaction_cancelled": {
@@ -6876,6 +7725,21 @@ export class PitchforkRuntime {
                 summary: event.reason ?? "Provider withdrew interaction request",
               });
               this.#emit({ type: "approval_resolved", approval: cancelled });
+              const linkedAtt = this.store.ledger.getAttentionByLegacyRef(aprId);
+              if (linkedAtt && linkedAtt.status === "open") {
+                const cancelledAtt = this.store.ledger.resolveAttentionItem(
+                  linkedAtt.id,
+                  "cancelled",
+                  {
+                    reason: event.reason ?? "provider_cancelled",
+                    actor: "system",
+                    method: "provider_cancelled",
+                  },
+                );
+                if (cancelledAtt) {
+                  this.#emitAttention("attention_resolved", cancelledAtt);
+                }
+              }
             }
           }
         }

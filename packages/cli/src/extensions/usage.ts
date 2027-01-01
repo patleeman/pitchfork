@@ -1,10 +1,5 @@
 import crypto from "node:crypto";
-import type {
-  ExtensionInboxItem,
-  ExtensionViewItem,
-  ExtensionViewPayload,
-  SegmentId,
-} from "@pitchfork/core";
+import type { ExtensionViewItem, ExtensionViewPayload, SegmentId } from "@pitchfork/core";
 import type { ExtensionApi, PitchforkExtension, RuntimeEvent } from "@pitchfork/runtime";
 
 export interface UsageConfig {
@@ -345,6 +340,17 @@ export function createUsageExtension(options?: { readonly now?: () => Date }): P
           `INSERT INTO usage_notices (id, day, scope_key, severity, title, body, dismissed, created_at)
            VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
         ).run(id, day, scopeKey, severity, title, body, nowFn().toISOString());
+        api.runtime.createAttention({
+          kind: "notice",
+          source: "usage",
+          threadId: "main",
+          title,
+          body,
+          blocking: false,
+          urgent: severity === "urgent",
+          dedupeKey: `usage:${scopeKey}`,
+          legacyRef: `usage:${id}`,
+        });
         api.emitUpdate("usage");
       };
 
@@ -666,9 +672,26 @@ export function createUsageExtension(options?: { readonly now?: () => Date }): P
         api.emitUpdate("usage");
       });
 
+      // One-time startup migration: copy open legacy usage_notices into attention_items.
       api.registerService({
         start() {
           usageGuards.set(api.runtime, guardHandle);
+          const rows = db
+            .prepare("SELECT * FROM usage_notices WHERE dismissed = 0 ORDER BY created_at ASC")
+            .all() as unknown as BudgetNoticeRow[];
+          for (const r of rows) {
+            api.runtime.createAttention({
+              kind: "notice",
+              source: "usage",
+              threadId: "main",
+              title: r.title,
+              body: r.body,
+              blocking: false,
+              urgent: r.severity === "urgent",
+              dedupeKey: `usage:${r.scope_key}`,
+              legacyRef: `usage:${r.id}`,
+            });
+          }
         },
         stop() {
           closed = true;
@@ -677,26 +700,6 @@ export function createUsageExtension(options?: { readonly now?: () => Date }): P
           }
         },
       });
-
-      // Surface active budget alerts into the Unified Inbox (`GET /api/v1/inbox`)
-      api.registerInboxProvider(
-        (): ExtensionInboxItem[] => {
-          const rows = db
-            .prepare("SELECT * FROM usage_notices WHERE dismissed = 0 ORDER BY created_at DESC")
-            .all() as unknown as BudgetNoticeRow[];
-          return rows.map((r) => ({
-            id: r.id,
-            extensionId: "usage",
-            severity: r.severity,
-            category: "budget",
-            title: r.title,
-            body: r.body,
-            timestamp: r.created_at,
-            actions: [{ id: "dismiss_notice", label: "Dismiss", key: "a", payload: { id: r.id } }],
-          }));
-        },
-        { complete: true },
-      );
 
       // 1. Supervisor MCP tools
       api.registerTool(

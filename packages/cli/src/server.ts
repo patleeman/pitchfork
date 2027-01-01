@@ -35,6 +35,7 @@ import {
   DEFAULT_TRIAGE,
   generateUlid,
   isApprovalId,
+  isAttentionId,
   isBlobHash,
   isDesignId,
   isProposalId,
@@ -65,6 +66,7 @@ import { openDataStore } from "@pitchfork/store";
 import { GitWikiStore } from "@pitchfork/wiki";
 import type { WebSocket } from "ws";
 import { WebSocketServer } from "ws";
+import { parseActivity, readInboxCompat } from "./attention-compat.js";
 import type { PitchforkDaemonConfig } from "./config.js";
 import {
   daemonSocketPath,
@@ -98,7 +100,6 @@ import { readHostFile, writeHostFile } from "./files-api.js";
 import { parseForkRequest } from "./fork.js";
 import { clampExecTimeout, type ExecResultFrame } from "./host-exec.js";
 import { type HostSyncInput, type HostSyncResult, syncDirToHost } from "./host-sync.js";
-import { parseActivity, readInbox } from "./inbox.js";
 import { dispatchPage } from "./pages-api.js";
 import { atomicWrite } from "./pages-files.js";
 import { type PageCommentSendRollback, PageConflictError } from "./pages-store.js";
@@ -1229,7 +1230,7 @@ export async function startPitchforkDaemon(
   settings.watch();
 
   runtime.setInboxProjection(async () => {
-    await readInbox(runtime, extensions);
+    await readInboxCompat(runtime, extensions);
   });
   await runtime.refreshInbox();
   let closing = false;
@@ -1896,9 +1897,125 @@ export async function startPitchforkDaemon(
       return;
     }
 
+    // TODO(attention-slice-2): legacy read-through adapter backed by attention_items.
     if (method === "GET" && pathname === "/api/v1/inbox") {
-      sendJson(res, 200, await readInbox(runtime, extensions));
+      sendJson(res, 200, await readInboxCompat(runtime, extensions));
       return;
+    }
+
+    // Unified Attention Queue REST contract (Slice 1).
+    if (method === "GET" && pathname === "/api/v1/attention") {
+      const topicId = url.searchParams.get("topic_id")?.trim() || undefined;
+      const rawStatus = url.searchParams.get("status")?.trim() || "open";
+      const validStatuses = new Set([
+        "open",
+        "answered",
+        "acknowledged",
+        "approved",
+        "denied",
+        "fulfilled",
+        "cancelled",
+        "expired",
+        "all",
+      ]);
+      if (!validStatuses.has(rawStatus)) {
+        throw new HttpApiError(400, `Invalid status filter: ${rawStatus}`);
+      }
+      const items = store.ledger.listAttentionItems({
+        status: rawStatus as never,
+        ...(topicId ? { topicId } : {}),
+      });
+      const counts = store.ledger.countOpenAttentionByTopic();
+      sendJson(res, 200, {
+        items,
+        total: counts.total,
+        perTopic: counts.perTopic,
+      });
+      return;
+    }
+
+    const attActionMatch =
+      /^\/api\/v1\/attention\/([^/]+)\/(answer|approve|ack|action|secret)$/.exec(pathname);
+    if (method === "POST" && attActionMatch) {
+      const id = decodeURIComponent(attActionMatch[1]!);
+      if (!isAttentionId(id)) {
+        throw new HttpApiError(400, `Invalid attention id: ${id}`);
+      }
+      const op = attActionMatch[2]!;
+      const body = await readJsonBody(req);
+      try {
+        if (op === "answer") {
+          const optionId =
+            typeof body["optionId"] === "string" && body["optionId"].trim()
+              ? body["optionId"].trim()
+              : undefined;
+          const text =
+            typeof body["text"] === "string" && body["text"].trim()
+              ? body["text"].trim()
+              : undefined;
+          const item = await runtime.answerAttention(id, {
+            ...(optionId ? { optionId } : {}),
+            ...(text ? { text } : {}),
+          });
+          sendJson(res, 200, { item, counts: store.ledger.countOpenAttentionByTopic() });
+          return;
+        }
+        if (op === "approve") {
+          const rawDecision = body["decision"];
+          if (
+            rawDecision !== "allow" &&
+            rawDecision !== "allow_session" &&
+            rawDecision !== "deny"
+          ) {
+            throw new HttpApiError(
+              400,
+              "decision is required and must be 'allow', 'allow_session', or 'deny'",
+            );
+          }
+          const decision: "allow" | "allow_session" | "deny" = rawDecision;
+          const reason = typeof body["reason"] === "string" ? body["reason"].trim() : undefined;
+          const item = await runtime.approveAttention(id, {
+            decision,
+            ...(reason ? { reason } : {}),
+          });
+          sendJson(res, 200, { item, counts: store.ledger.countOpenAttentionByTopic() });
+          return;
+        }
+        if (op === "ack") {
+          const item = await runtime.ackAttention(id);
+          sendJson(res, 200, { item, counts: store.ledger.countOpenAttentionByTopic() });
+          return;
+        }
+        if (op === "action") {
+          const result = await runtime.executeAttentionAction(id);
+          sendJson(res, 200, {
+            item: result.item,
+            ...(result.summary ? { summary: result.summary } : {}),
+            counts: store.ledger.countOpenAttentionByTopic(),
+          });
+          return;
+        }
+        if (op === "secret") {
+          const value = typeof body["value"] === "string" ? body["value"] : "";
+          if (!value) {
+            throw new HttpApiError(400, "value is required");
+          }
+          const item = await runtime.fulfillAttentionSecret(id, value);
+          sendJson(res, 200, { item, counts: store.ledger.countOpenAttentionByTopic() });
+          return;
+        }
+      } catch (err) {
+        if (
+          err instanceof Error &&
+          (err.name === "AttentionConflictError" || (err as { status?: number }).status === 409)
+        ) {
+          throw new HttpApiError(409, err.message);
+        }
+        if (err instanceof Error && /not found/i.test(err.message)) {
+          throw new HttpApiError(404, err.message);
+        }
+        throw err;
+      }
     }
 
     if (method === "POST" && pathname === "/api/v1/client/activity") {
@@ -2562,7 +2679,7 @@ export async function startPitchforkDaemon(
       return;
     }
 
-    if (method === "POST" && pathname === "/api/v1/main/message") {
+    if (method === "POST" && (pathname === "/api/v1/main/message" || pathname === "/api/v1/chat")) {
       const body = await readJsonBody(req);
       const text = typeof body["text"] === "string" ? body["text"].trim() : "";
       if (!text) throw new Error("text is required");
@@ -2571,6 +2688,18 @@ export async function startPitchforkDaemon(
         sendJson(res, 200, { reset: true, action: "reset", segment });
         return;
       }
+      const replyToAttentionId =
+        typeof body["replyToAttentionId"] === "string" &&
+        body["replyToAttentionId"].trim().length > 0
+          ? body["replyToAttentionId"].trim()
+          : undefined;
+      if (replyToAttentionId && !isAttentionId(replyToAttentionId)) {
+        throw new HttpApiError(400, `Invalid replyToAttentionId: ${replyToAttentionId}`);
+      }
+      const settleDiscussReply = async () => {
+        if (!replyToAttentionId) return;
+        await runtime.applyReplyToAttention(replyToAttentionId, text);
+      };
       const provider = typeof body["provider"] === "string" ? body["provider"] : undefined;
       const hasModel = Object.hasOwn(body, "model");
       const model = hasModel && typeof body["model"] === "string" ? body["model"] : undefined;
@@ -2627,6 +2756,7 @@ export async function startPitchforkDaemon(
             decidedAt: new Date().toISOString(),
           },
         });
+        await settleDiscussReply();
         sendJson(res, 202, { accepted: true, action: "queued", queued: true, item });
         return;
       }
@@ -2636,6 +2766,7 @@ export async function startPitchforkDaemon(
           text,
           Object.keys(msgOpts).length > 0 ? msgOpts : undefined,
         );
+        await settleDiscussReply();
         if (isAsync) {
           void completion.catch(() => {
             // Runtime already emits `turn_finished` with failure details to WS subscribers.
@@ -2672,6 +2803,7 @@ export async function startPitchforkDaemon(
             forceBusy: true,
           });
           if (evalResult.autoForked) {
+            await settleDiscussReply();
             sendJson(res, 200, {
               action: "auto_forked",
               autoForked: true,
@@ -2688,6 +2820,7 @@ export async function startPitchforkDaemon(
               ...msgOpts,
               triageDecision: evalResult.triageDecision,
             });
+            await settleDiscussReply();
             sendJson(res, 202, { accepted: true, action: "queued", queued: true, item });
             return;
           }
@@ -2697,6 +2830,7 @@ export async function startPitchforkDaemon(
             ...msgOpts,
             triageDecision,
           });
+          await settleDiscussReply();
           sendJson(res, 202, { accepted: true, action: "queued", queued: true, item });
           return;
         }
@@ -2706,6 +2840,7 @@ export async function startPitchforkDaemon(
           ...msgOpts,
         });
         if (autoForked) {
+          await settleDiscussReply();
           sendJson(res, 200, {
             action: "auto_forked",
             autoForked: true,
@@ -2718,11 +2853,18 @@ export async function startPitchforkDaemon(
       }
 
       if (isAsync) {
+        // Settle Discuss reply ONLY when sendMainMessage succeeds; leave open on rejection.
         void runtime
           .sendMainMessage(text, Object.keys(msgOpts).length > 0 ? msgOpts : undefined)
-          .catch(() => {
-            // Runtime already emits `turn_finished` with failure details to WS subscribers.
-          });
+          .then(
+            () => settleDiscussReply(),
+            (err) => {
+              console.warn(
+                "[chat] async Discuss send failed; leaving attention item open:",
+                err instanceof Error ? err.message : String(err),
+              );
+            },
+          );
         sendJson(res, 202, { accepted: true, action: "dispatched" });
         return;
       }
@@ -2730,6 +2872,7 @@ export async function startPitchforkDaemon(
         text,
         Object.keys(msgOpts).length > 0 ? msgOpts : undefined,
       );
+      await settleDiscussReply();
       sendJson(res, 200, { entry, action: "dispatched" });
       return;
     }

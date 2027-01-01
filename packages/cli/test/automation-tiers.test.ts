@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ExtensionApi } from "@pitchfork/runtime";
-import { createAlertsExtension } from "../src/extensions/alerts.js";
 import { createAutomationsExtension } from "../src/extensions/automations.js";
 
 let db: DatabaseSync;
@@ -236,55 +235,6 @@ it.each(["failed", "timed_out", "interrupted", "fork error", "ready_to_land"])(
       service.stop();
       vi.clearAllMocks();
     }
-  },
-);
-
-it.each([true, false])(
-  "keeps only run-owned failures and verified passes out of alerts (notify=%s)",
-  async (notify) => {
-    const runs = boot();
-    let listener!: Parameters<ExtensionApi["onEvent"]>[0];
-    const api = {
-      openSqlite: () => db,
-      settings: { define: vi.fn(), onChange: vi.fn(), get: () => ({}) },
-      runtime: runs.runtime,
-      registerService: vi.fn(),
-      registerTool: vi.fn(),
-      registerView: vi.fn(),
-      registerAction: vi.fn(),
-      registerInboxProvider: vi.fn(),
-      registerCommand: vi.fn(),
-      emitUpdate: vi.fn(),
-      onEvent: (fn: typeof listener) => {
-        listener = fn;
-      },
-    };
-    createAlertsExtension().setup(api as unknown as ExtensionApi);
-    Object.assign(thread, pass, { trigger: "schedule", wakeTier: "urgent" });
-    const land = () =>
-      listener({
-        type: "ledger_entry",
-        entry: { kind: "thread_land", threadId: "thr_test", summary: "[PASS]" },
-      } as unknown as Parameters<typeof listener>[0]);
-    land();
-    thread.status = "active";
-    runs.call("create", { ...scheduled, notify_on_error: notify });
-    await vi.advanceTimersByTimeAsync(50);
-    thread.status = "failed";
-    runs.emit();
-    listener({ type: "thread_updated", thread } as unknown as Parameters<typeof listener>[0]);
-    expect(db.prepare("SELECT read FROM alerts").all()).toEqual([{ read: 1 }, { read: 1 }]);
-    expect(askHuman).toHaveBeenCalledTimes(notify ? 1 : 0);
-    thread.status = "landed";
-    thread.trigger = "manual";
-    land();
-    delete thread.verification;
-    thread.trigger = "schedule";
-    land();
-    await vi.advanceTimersByTimeAsync(1);
-    thread.status = "failed";
-    listener({ type: "thread_updated", thread } as unknown as Parameters<typeof listener>[0]);
-    expect(db.prepare("SELECT COUNT(*) AS n FROM alerts WHERE read = 0").get()).toEqual({ n: 1 });
   },
 );
 

@@ -1,8 +1,8 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { InboxReplyAction, InboxReplyResult, ThreadId } from "@pitchfork/core";
 import { isApprovalId, isProposalId, isThreadId } from "@pitchfork/core";
+import { changeInbox } from "../attention-compat.js";
 import { tasksStoreFor } from "../extensions/tasks.js";
-import { changeInbox } from "../inbox.js";
 import type { RouteContext } from "./context.js";
 import { HttpApiError, readJsonBody, sendJson } from "./context.js";
 

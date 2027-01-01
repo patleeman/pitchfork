@@ -1,5 +1,13 @@
 import type { ProactiveMonologuePill } from "./client.js";
-import type { ApprovalId, BlobHash, EntryId, ProposalId, SegmentId, ThreadId } from "./ids.js";
+import type {
+  ApprovalId,
+  AttentionId,
+  BlobHash,
+  EntryId,
+  ProposalId,
+  SegmentId,
+  ThreadId,
+} from "./ids.js";
 import type {
   AutomationTrigger,
   SegmentSealReason,
@@ -148,6 +156,17 @@ export type LedgerEntryPayload =
       readonly status: "requested" | "resolved" | "expired" | "cancelled";
       readonly decision?: string;
       readonly summary: string;
+    }
+  | {
+      readonly kind: "attention";
+      readonly attentionId: AttentionId;
+      readonly attentionKind: "decision" | "notice" | "approval" | "secret";
+      readonly threadId: ThreadId | "main";
+      readonly topicId?: string;
+      readonly status: "opened" | "resolved" | "expired" | "cancelled";
+      readonly urgent?: boolean;
+      readonly summary: string;
+      readonly resolution?: string;
     }
   | {
       readonly kind: "wiki_commit";

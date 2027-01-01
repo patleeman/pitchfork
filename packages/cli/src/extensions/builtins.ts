@@ -1,7 +1,6 @@
 import type { ModelInfo } from "@pitchfork/core";
 import type { ExtensionHost } from "@pitchfork/runtime";
 import { createAccountPoolExtension } from "./account-pool.js";
-import { createAlertsExtension } from "./alerts.js";
 import { createAutomationsExtension } from "./automations.js";
 import { createBackupExtension } from "./backup.js";
 import { createCommsExtension } from "./comms.js";
@@ -10,9 +9,9 @@ import { createDesignsExtension } from "./designs.js";
 import { createGitToolsExtension } from "./git-tools.js";
 import { createHostsExtension, type RemoteHostTracker } from "./hosts.js";
 import { createKeepAwakeExtension } from "./keep-awake.js";
-import { createMonologueExtension } from "./monologue.js";
 import { createLedgerSummariesExtension } from "./ledger-summaries.js";
 import { createMcpBridgeExtension } from "./mcp-bridge.js";
+import { createMonologueExtension } from "./monologue.js";
 import { createOnboardingExtension } from "./onboarding.js";
 import { createPactExtension } from "./pact.js";
 import { createPagesExtension } from "./pages.js";
@@ -47,7 +46,6 @@ export async function registerBuiltinExtensions(
 ): Promise<void> {
   // Register account-pool before provider-retry so account failover runs before backoff retry.
   await extensions.register(createAccountPoolExtension());
-  await extensions.register(createAlertsExtension());
   await extensions.register(createAutomationsExtension());
   await extensions.register(createBackupExtension());
   await extensions.register(createCommsExtension());

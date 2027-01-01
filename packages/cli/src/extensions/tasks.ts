@@ -2,7 +2,6 @@ import crypto from "node:crypto";
 import path from "node:path";
 import type {
   BlobHash,
-  ExtensionInboxItem,
   ExtensionViewItem,
   ExtensionViewPayload,
   OwnerId,
@@ -538,8 +537,11 @@ export function createTasksExtension(): PitchforkExtension {
         return row !== undefined;
       };
 
+      let syncNeedsYouAttention = () => {};
+
       const emitChanged = (affectedOwners?: readonly (OwnerId | null | undefined)[]) => {
         if (stopped) return;
+        syncNeedsYouAttention();
         api.emitUpdate("tasks");
         api.emitUpdate("queue");
         api.runtime.emitStatusBoardUpdated();
@@ -1894,61 +1896,67 @@ export function createTasksExtension(): PitchforkExtension {
         return { hydrationSections: [lines.join("\n")] };
       });
 
-      // Surface `needs_you` tasks inside Unified Inbox.
-      api.registerInboxProvider(
-        (): ExtensionInboxItem[] => {
-          if (stopped) return [];
-          const rows = db
-            .prepare("SELECT * FROM tasks WHERE state = 'needs_you' ORDER BY priority, created_at")
-            .all();
-          const blocked = (rows as unknown as RawTaskRow[]).map(hydrateTask);
-          return blocked.map((t) => {
-            const priorityLabel = formatPriorityLabel(t.priority);
-            return {
-              id: `task:${t.id}`,
-              extensionId: "tasks",
-              severity: t.priority <= 20 ? "urgent" : t.priority > 120 ? "info" : "warn",
-              category: "task_needs_you",
-              title: `Task needs you: ${t.title}`,
-              body:
-                t.notes ||
-                `Task ${t.id} was marked needs_you${t.claimedBy ? ` by ${t.claimedBy}` : ""}.`,
-              refId: t.id,
-              timestamp: t.updatedAt,
-              meta: { priority: t.priority, priorityLabel },
-              actions: [
-                {
-                  id: "run_now",
-                  label: "Run Now",
-                  key: "r",
-                  style: "primary",
-                  payload: { id: t.id, expectedRequest: t.updatedAt },
-                },
-                {
-                  id: "mark_done",
-                  label: "Mark Done",
-                  key: "d",
-                  payload: { id: t.id, expectedRequest: t.updatedAt },
-                },
-              ],
-            };
+      // Provide live task summary counts directly without registerInboxProvider fan-in.
+      api.registerTasksSummaryProvider?.(() => {
+        if (stopped) return { running: 0, queued: 0, needsYou: 0 };
+        return db
+          .prepare(`
+            SELECT COUNT(*) FILTER (WHERE state = 'in_progress') AS running,
+                   COUNT(*) FILTER (WHERE state = 'open') AS queued,
+                   COUNT(*) FILTER (WHERE state = 'needs_you') AS needsYou
+            FROM tasks
+          `)
+          .get() as { running: number; queued: number; needsYou: number };
+      });
+
+      syncNeedsYouAttention = () => {
+        if (stopped) return;
+        const rows = db
+          .prepare("SELECT * FROM tasks WHERE state = 'needs_you' ORDER BY priority, created_at")
+          .all();
+        const blocked = (rows as unknown as RawTaskRow[]).map(hydrateTask);
+        const blockedIds = new Set(blocked.map((t) => `task:${t.id}`));
+        for (const t of blocked) {
+          api.runtime.createAttention({
+            kind: "notice",
+            source: "tasks",
+            threadId: "main",
+            title: `Task needs you: ${t.title}`,
+            body:
+              t.notes ||
+              `Task ${t.id} was marked needs_you${t.claimedBy ? ` by ${t.claimedBy}` : ""}.`,
+            blocking: false,
+            urgent: t.priority <= 20,
+            dedupeKey: `task:${t.id}`,
           });
+        }
+        // Resolve task attention items whose task left needs_you.
+        const openTaskItems = api.runtime.store.ledger
+          .listAttentionItems({ status: "open" })
+          .filter((item) => item.source === "tasks" && item.dedupeKey);
+        for (const item of openTaskItems) {
+          if (item.dedupeKey && !blockedIds.has(item.dedupeKey)) {
+            void api.runtime
+              .resolveAttention(item.id, "acknowledged", {
+                actor: "tasks",
+                method: "task_state_changed",
+              })
+              .catch((err) => {
+                console.warn("[tasks] failed to resolve task attention item:", err);
+              });
+          }
+        }
+      };
+
+      // Sync needs_you tasks on startup.
+      api.registerService({
+        start() {
+          syncNeedsYouAttention();
         },
-        {
-          complete: true,
-          tasksSummary: () => {
-            if (stopped) return { running: 0, queued: 0, needsYou: 0 };
-            return db
-              .prepare(`
-          SELECT COUNT(*) FILTER (WHERE state = 'in_progress') AS running,
-                 COUNT(*) FILTER (WHERE state = 'open') AS queued,
-                 COUNT(*) FILTER (WHERE state = 'needs_you') AS needsYou
-          FROM tasks
-        `)
-              .get() as { running: number; queued: number; needsYou: number };
-          },
+        stop() {
+          // handled by existing stop hook
         },
-      );
+      });
 
       // -----------------------------------------------------------------------
       // HTTP Routes (for TUI, Desktop, and Mobile input queue sync)

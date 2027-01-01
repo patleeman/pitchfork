@@ -39,12 +39,12 @@ import type {
 } from "@pitchfork/core";
 import type { ExtensionHost, PitchforkRuntime } from "@pitchfork/runtime";
 import WebSocket from "ws";
+import { changeInbox, parseActivity, readInboxCompat } from "./attention-compat.js";
 import type { PitchforkDaemonConfig } from "./config.js";
 import { loadDaemonConfig } from "./config.js";
 import { closePages, pagesClient } from "./extensions/pages.js";
 import { tasksStoreFor } from "./extensions/tasks.js";
 import { triageControllerFor } from "./extensions/triage.js";
-import { changeInbox, parseActivity, readInbox } from "./inbox.js";
 import { pagesTransport } from "./pages-api.js";
 import { startPitchforkDaemon } from "./server.js";
 import { SettingsStore } from "./settings.js";
@@ -472,7 +472,7 @@ export function createDirectPitchforkClient(
       );
     },
 
-    getInbox: () => readInbox(runtime, options.extensions),
+    getInbox: () => readInboxCompat(runtime, options.extensions),
     reportClientActivity: async (activity) => runtime.reportClientActivity(parseActivity(activity)),
     snoozeInboxItem: async (id, until) => changeInbox(runtime, id, "snoozed", until),
     dismissInboxItem: async (id) => changeInbox(runtime, id, "dismissed"),

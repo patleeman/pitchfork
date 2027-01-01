@@ -6,8 +6,6 @@ import type {
   ExtensionActionResult,
   ExtensionCommandDescriptor,
   ExtensionCommandResult,
-  ExtensionInboxItem,
-  TasksSummary,
   ExtensionManifest,
   ExtensionReloadResult,
   ExtensionToolDescriptor,
@@ -16,6 +14,7 @@ import type {
   ProviderAdapter,
   SettingFieldSchema,
   SettingsBackend,
+  TasksSummary,
 } from "@pitchfork/core";
 import type { PitchforkRuntime, RuntimeEventListener } from "./engine.js";
 import type { HookHandler, HookName } from "./hooks.js";
@@ -44,15 +43,7 @@ export interface ExtensionRouteResponse {
   readonly headers?: Readonly<Record<string, string>>;
 }
 
-interface InboxProviderOptions {
-  /** Only an authoritative, uncapped provider can retire missing items. */
-  readonly complete?: boolean;
-  readonly tasksSummary?: () => TasksSummary;
-}
-
-export type ExtensionInboxProvider = () =>
-  | Promise<readonly ExtensionInboxItem[]>
-  | readonly ExtensionInboxItem[];
+export type ExtensionTasksSummaryProvider = () => TasksSummary;
 
 export type ExtensionRouteHandler = (
   req: ExtensionRouteRequest,
@@ -112,7 +103,7 @@ export interface ExtensionApi {
   registerService(service: ExtensionServiceHandle): void;
   registerRoute(route: ExtensionRouteRegistration): void;
   registerProvider(adapter: ProviderAdapter): void;
-  registerInboxProvider(provider: ExtensionInboxProvider, options?: InboxProviderOptions): void;
+  registerTasksSummaryProvider?(provider: ExtensionTasksSummaryProvider): void;
   onHook<K extends HookName>(hook: K, handler: HookHandler<K>): () => void;
   recheckHook(hook: "turn.before_dispatch"): void;
   onEvent(listener: RuntimeEventListener): () => void;
@@ -153,7 +144,7 @@ interface LoadedExtensionRecord {
   readonly tools: ExtensionToolDescriptor[];
   readonly services: ExtensionServiceHandle[];
   readonly routes: ExtensionRouteRegistration[];
-  readonly inboxProviders: (InboxProviderOptions & { provider: ExtensionInboxProvider })[];
+  tasksSummaryProvider?: ExtensionTasksSummaryProvider;
   readonly unsubscribers: (() => void)[];
   readonly databases: DatabaseSync[];
 }
@@ -212,7 +203,6 @@ export class ExtensionHost {
       tools: [],
       services: [],
       routes: [],
-      inboxProviders: [],
       unsubscribers: [],
       databases: [],
     };
@@ -323,8 +313,8 @@ export class ExtensionHost {
       registerProvider: (adapter) => {
         this.#runtime.providers.register(adapter);
       },
-      registerInboxProvider: (provider, options) => {
-        rec.inboxProviders.push({ provider, ...options });
+      registerTasksSummaryProvider: (provider) => {
+        rec.tasksSummaryProvider = provider;
       },
       onHook: (hook, handler) => {
         const unsub = this.#runtime.onHook(hook, handler, ext.id);
@@ -583,29 +573,16 @@ export class ExtensionHost {
     );
   }
 
-  async listInboxItems(): Promise<ExtensionInboxItem[]> {
-    return (await this.inboxSnapshot()).items;
-  }
-
-  async inboxSnapshot() {
-    const items: ExtensionInboxItem[] = [];
-    const complete = new Set<string>();
-    let tasksSummary: TasksSummary | undefined;
+  getTasksSummary(): TasksSummary | undefined {
     for (const rec of this.#loaded.values()) {
-      let authoritative = rec.inboxProviders.length > 0;
-      for (const registration of rec.inboxProviders) {
+      if (rec.tasksSummaryProvider) {
         try {
-          if (!registration.complete) authoritative = false;
-          for (const item of await registration.provider()) {
-            items.push({ ...item, extensionId: item.extensionId || rec.ext.id });
-          }
-          if (registration.tasksSummary) tasksSummary = registration.tasksSummary();
+          return rec.tasksSummaryProvider();
         } catch {
-          authoritative = false;
+          return undefined;
         }
       }
-      if (authoritative) complete.add(rec.ext.id);
     }
-    return { items, complete, tasksSummary };
+    return undefined;
   }
 }
