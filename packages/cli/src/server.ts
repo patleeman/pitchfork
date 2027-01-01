@@ -58,6 +58,7 @@ import {
   ExtensionHost,
   extractCompactToolCallsFromEvents,
   extractTraceTools,
+  loadExternalExtensions,
   PitchforkMcpServer,
   PitchforkRuntime,
   ProviderRegistry,
@@ -99,6 +100,7 @@ import {
 } from "./extensions/triage.js";
 import { wikiCullStoreFor } from "./extensions/wiki-cull.js";
 import { workbenchHubFor } from "./extensions/workbench.js";
+import { resolveExtensionsRootStrict } from "./extensions-cli.js";
 import { readHostFile, writeHostFile } from "./files-api.js";
 import { parseForkRequest } from "./fork.js";
 import { clampExecTimeout, type ExecResultFrame } from "./host-exec.js";
@@ -126,6 +128,11 @@ import {
   handleDaemonRestartRoutes,
 } from "./routes/daemon-restart.js";
 import { createDesktopBundleService, handleDesktopBundleRoutes } from "./routes/desktop-bundle.js";
+import {
+  handleExtensionManagementRoutes,
+  isExtensionPanelPath,
+  PANEL_SECURITY_HEADERS,
+} from "./routes/extensions.js";
 import { handleHostsRoutes } from "./routes/hosts.js";
 import { handleStatusDismissRoutes } from "./routes/status-dismiss.js";
 import { createThemeHandler } from "./routes/theme.js";
@@ -1190,8 +1197,31 @@ export async function startPitchforkDaemon(
       await extensions.register(ext);
     }
   }
+  const externalLoadErrors = new Map<string, string>();
+  const loadedUserExtensionIds = new Set<string>();
   if (options.loadUserExtensions !== false) {
-    await extensions.loadFromDirectory();
+    let extRootSafe = true;
+    const extRootPath = path.join(path.resolve(config.dataDir), "extensions");
+    try {
+      fs.lstatSync(extRootPath);
+      resolveExtensionsRootStrict(config.dataDir);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== "ENOENT") {
+        extRootSafe = false;
+        const msg = err instanceof Error ? err.message : String(err);
+        externalLoadErrors.set("extensions", msg);
+      }
+    }
+    if (extRootSafe) {
+      const extLoadRes = await loadExternalExtensions(extensions, { dataDir: config.dataDir });
+      for (const id of extLoadRes.loaded) {
+        loadedUserExtensionIds.add(id);
+      }
+      for (const err of extLoadRes.errors) {
+        externalLoadErrors.set(err.entry, err.error);
+      }
+    }
   }
 
   // Generate `<dataDir>/settings.schema.json` covering core + all loaded extensions, and watch for live edits.
@@ -1719,13 +1749,19 @@ export async function startPitchforkDaemon(
 
     // 3. Authenticated `/api/v1/*` control plane
     if (pathname.startsWith("/api/")) {
-      const apiOriginCheck = checkBrowserOrigin(req, originPolicy, !config.apiToken);
+      const isPanelReq = isExtensionPanelPath(pathname, req.url);
+      const secHeaders = isPanelReq ? PANEL_SECURITY_HEADERS : undefined;
+      const apiOriginCheck = checkBrowserOrigin(req, originPolicy, !config.apiToken || isPanelReq);
       if (!apiOriginCheck.ok) {
-        sendJson(res, 403, { error: apiOriginCheck.reason });
+        sendJson(res, 403, { error: apiOriginCheck.reason }, secHeaders);
+        return;
+      }
+      if (isPanelReq && !config.apiToken && !isLoopbackHost(config.host)) {
+        sendJson(res, 401, { error: "Unauthorized" }, secHeaders);
         return;
       }
       if (!isAuthorized(req, url, false)) {
-        sendJson(res, 401, { error: "Unauthorized" });
+        sendJson(res, 401, { error: "Unauthorized" }, secHeaders);
         return;
       }
 
@@ -1733,19 +1769,29 @@ export async function startPitchforkDaemon(
         await routeApi(method, pathname, url, req, res);
       } catch (error) {
         if (error instanceof BodyTooLargeError) {
-          sendJson(res, 413, { error: error.message }, { Connection: "close" });
+          sendJson(
+            res,
+            413,
+            { error: error.message },
+            { ...(secHeaders ?? {}), Connection: "close" },
+          );
           return;
         }
         if (error instanceof HttpApiError) {
-          sendJson(res, error.status, {
-            error: error.message,
-            ...(error.code ? { code: error.code } : {}),
-            ...(error.details ? error.details : {}),
-          });
+          sendJson(
+            res,
+            error.status,
+            {
+              error: error.message,
+              ...(error.code ? { code: error.code } : {}),
+              ...(error.details ? error.details : {}),
+            },
+            secHeaders,
+          );
           return;
         }
         const message = error instanceof Error ? error.message : String(error);
-        sendJson(res, 400, { error: message });
+        sendJson(res, 400, { error: message }, secHeaders);
       }
       return;
     }
@@ -4527,20 +4573,23 @@ export async function startPitchforkDaemon(
       return;
     }
 
-    // Extension framework endpoints (client-agnostic views, actions, commands, custom routes)
-    if (method === "GET" && pathname === "/api/v1/extensions") {
-      sendJson(res, 200, { extensions: extensions.listManifests() });
-      return;
-    }
-
-    if (method === "POST" && pathname === "/api/v1/extensions/reload") {
-      const result = await extensions.reloadUserExtensions();
-      try {
-        settings.writeJsonSchema();
-      } catch {
-        // non-fatal
-      }
-      sendJson(res, 200, result);
+    // Extension framework endpoints (lifecycle, contributions, CSP web panels, views, actions, commands, custom routes)
+    if (
+      await handleExtensionManagementRoutes(
+        {
+          dataDir: config.dataDir,
+          extensions,
+          runtime,
+          settings,
+          externalLoadErrors,
+          loadedUserExtensionIds,
+        },
+        method,
+        pathname,
+        req,
+        res,
+      )
+    ) {
       return;
     }
 

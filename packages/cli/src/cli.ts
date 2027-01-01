@@ -19,6 +19,17 @@ import {
   uninstallDaemonService,
 } from "./daemon-control.js";
 import { isDirectEntry } from "./direct-entry.js";
+import {
+  approveInstalledExtension,
+  confirmCapabilitiesIfInteractive,
+  discoverInstalledExtensions,
+  initExtensionScaffold,
+  installLocalExtension,
+  loadManifestFromInstalledDir,
+  runExtensionDoctor,
+  setInstalledExtensionEnabled,
+  uninstallExtension,
+} from "./extensions-cli.js";
 import { formatRemoteCommand, wrapScriptCommand } from "./host-exec.js";
 import { createTarGzArchive, type HostSyncResult } from "./host-sync.js";
 import {
@@ -30,6 +41,13 @@ import {
 import { launchRexClient } from "./rex.js";
 import { runStdioRpcServer } from "./rpc.js";
 import { startPitchforkDaemon } from "./server.js";
+import {
+  handleServersCommand,
+  readServersConfig,
+  resolveActiveServer,
+  resolveServerProfile,
+  resolveServerToken,
+} from "./servers-store.js";
 import { parseSettingsJsonc, SettingsStore } from "./settings.js";
 
 interface CommonFlags {
@@ -39,6 +57,7 @@ interface CommonFlags {
   readonly provider?: string;
   readonly model?: string;
   readonly url?: string;
+  readonly server?: string;
   readonly socket?: string;
   readonly token?: string;
   readonly host?: string;
@@ -65,6 +84,7 @@ function parseFlags(argv: readonly string[]): CommonFlags {
   let provider: string | undefined;
   let model: string | undefined;
   let url: string | undefined;
+  let server: string | undefined;
   let socket: string | undefined;
   let token: string | undefined;
   let host: string | undefined;
@@ -99,6 +119,8 @@ function parseFlags(argv: readonly string[]): CommonFlags {
     else if (arg === "--provider" && argv[i + 1]) provider = argv[++i]!;
     else if (arg === "--model" && argv[i + 1]) model = argv[++i]!;
     else if (arg === "--url" && argv[i + 1]) url = argv[++i]!;
+    else if (arg === "--server" && argv[i + 1]) server = argv[++i]!;
+    else if (arg.startsWith("--server=")) server = arg.slice("--server=".length);
     else if (arg === "--socket" && argv[i + 1]) socket = argv[++i]!;
     else if (arg === "--token" && argv[i + 1]) token = argv[++i]!;
     else if (isCoreBindCmd && arg === "--host" && argv[i + 1]) host = argv[++i]!;
@@ -139,6 +161,7 @@ function parseFlags(argv: readonly string[]): CommonFlags {
     ...(provider !== undefined ? { provider } : {}),
     ...(model !== undefined ? { model } : {}),
     ...(url !== undefined ? { url } : {}),
+    ...(server !== undefined ? { server } : {}),
     ...(socket !== undefined ? { socket } : {}),
     ...(token !== undefined ? { token } : {}),
     ...(host !== undefined ? { host } : {}),
@@ -153,17 +176,57 @@ function apiToken(override?: string): string | undefined {
   return t && t.length > 0 ? t : undefined;
 }
 
+function resolveConfiguredServer(flags: CommonFlags): {
+  readonly baseUrl: string;
+  readonly apiToken?: string;
+  readonly label: string;
+} | null {
+  if (flags.server !== undefined) {
+    const config = readServersConfig();
+    const profile = resolveServerProfile(config, flags.server);
+    if (!profile) {
+      throw new Error(`Server '${flags.server}' not found in servers.json`);
+    }
+    // Never leak ambient PITCHFORK_API_TOKEN into an explicitly selected server profile.
+    const explicitCliToken = flags.token?.trim();
+    const tok =
+      explicitCliToken && explicitCliToken.length > 0
+        ? explicitCliToken
+        : resolveServerToken(profile);
+    return {
+      baseUrl: profile.url,
+      ...(tok !== undefined ? { apiToken: tok } : {}),
+      label: `server ${profile.name} (${profile.url})`,
+    };
+  }
+  return null;
+}
+
 /**
  * Connects to the decoupled `fkd` backend by default:
- * 1. Explicit `--url` or `PITCHFORK_URL` attaches directly.
- * 2. `--embedded` opts into a throwaway in-process runtime (closing `fk` stops it).
- * 3. Default discovers the running `fkd` service for `dataDir`, or starts `fkd` detached
+ * 1. Explicit `--server <name-or-id>` resolves from `servers.json`.
+ * 2. Explicit `--socket` / `PITCHFORK_SOCKET` attaches over Unix socket.
+ * 3. Explicit `--url` / `PITCHFORK_URL` attaches directly.
+ * 4. `--embedded` opts into a throwaway in-process runtime (closing `fk` stops it).
+ * 5. Active server from `servers.json` (when no `--data-dir` override is given).
+ * 6. Default discovers the running `fkd` service for `dataDir`, or starts `fkd` detached
  *    in the background so agents and child threads keep working after the TUI detaches.
  */
 async function openClient(flags: CommonFlags): Promise<{
   readonly client: PitchforkClient;
   readonly label: string;
 }> {
+  const explicitServer = resolveConfiguredServer(flags);
+  if (explicitServer) {
+    return {
+      client: createHttpPitchforkClient({
+        baseUrl: explicitServer.baseUrl,
+        ...(explicitServer.apiToken !== undefined ? { apiToken: explicitServer.apiToken } : {}),
+      }),
+      label: explicitServer.label,
+    };
+  }
+
   const explicitSocket = flags.socket ?? process.env["PITCHFORK_SOCKET"]?.trim();
   if (explicitSocket) {
     const tok = apiToken(flags.token);
@@ -199,6 +262,25 @@ async function openClient(flags: CommonFlags): Promise<{
       client: embedded.client,
       label: `embedded (${embedded.dataDir})`,
     };
+  }
+
+  if (flags.dataDir === undefined) {
+    const active = resolveActiveServer(readServersConfig());
+    if (active) {
+      // Never leak ambient PITCHFORK_API_TOKEN into the active server profile.
+      const explicitCliToken = flags.token?.trim();
+      const tok =
+        explicitCliToken && explicitCliToken.length > 0
+          ? explicitCliToken
+          : resolveServerToken(active);
+      return {
+        client: createHttpPitchforkClient({
+          baseUrl: active.url,
+          ...(tok !== undefined ? { apiToken: tok } : {}),
+        }),
+        label: `server ${active.name} (${active.url})`,
+      };
+    }
   }
 
   const cfg = loadDaemonConfig({
@@ -270,7 +352,10 @@ function printHelp(): void {
       "                                                  Manage unified single-file settings.json",
       "  fk wiki tree | read <path> | lint | pending | approve <id> | reject <id>",
       "  fk attach <uri> --provider <p> --title <t> [--summary <s>]",
-      "  fk ext list | view <ext> <view> | action <ext> <action> [json] | run <ext> <cmd> | reload | init <name>",
+      "  fk --server <name> ...                          Target a saved server profile from servers.json",
+      "  fk servers list | add <name> <url> [--token-file <path>] [--token-env <var>] [--use] | use <name-or-id> | remove <name-or-id>",
+      "                                                  Manage saved daemon server profiles",
+      "  fk ext list | install <dir> [--approve] | enable <id> | disable <id> | approve <id> | uninstall <id> | doctor | init <id> [--dir <path>] | view | action | run | reload",
       "  fk accounts | alerts | automations | backup | comms | concurrency | git | hosts | keep-awake",
       "  fk mcp-servers | monologue | notify | onboard | retries | routing | scheduled | secrets | skills",
       "  fk tailscale | tasks | topics | usage | workspaces       Built-in extension commands (or open Ctrl+E)",
@@ -301,6 +386,7 @@ const KNOWN_SUBCOMMANDS = new Set([
   "settings",
   "attach",
   "ext",
+  "servers",
   "mcp",
   "host",
   "terminal",
@@ -400,6 +486,7 @@ async function handleHostOrTerminalCommand(
 
   let dataDir: string | undefined;
   let url: string | undefined;
+  let server: string | undefined;
   let socket: string | undefined;
   let token: string | undefined;
   let embedded = false;
@@ -441,6 +528,7 @@ async function handleHostOrTerminalCommand(
     passthroughArgs: [],
     ...(dataDir !== undefined ? { dataDir } : {}),
     ...(url !== undefined ? { url } : {}),
+    ...(server !== undefined ? { server } : {}),
     ...(socket !== undefined ? { socket } : {}),
     ...(token !== undefined ? { token } : {}),
   };
@@ -947,7 +1035,19 @@ async function handlePairCommand(flags: CommonFlags): Promise<void> {
   process.stdout.write(`${lines.join("\n")}\n`);
 }
 
-async function runCli(argv: readonly string[]): Promise<void> {
+async function runCli(rawArgv: readonly string[]): Promise<void> {
+  let leadingServer: string | undefined;
+  const argv: string[] = [];
+  for (let i = 0; i < rawArgv.length; i++) {
+    const a = rawArgv[i]!;
+    if (a === "--server" && rawArgv[i + 1]) {
+      leadingServer = rawArgv[++i]!;
+    } else if (a.startsWith("--server=")) {
+      leadingServer = a.slice("--server=".length);
+    } else {
+      argv.push(a);
+    }
+  }
   const first = argv[0];
   if (first !== "rex" && (argv.includes("--help") || argv.includes("-h") || first === "help")) {
     printHelp();
@@ -955,7 +1055,15 @@ async function runCli(argv: readonly string[]): Promise<void> {
   }
   if (first === "mcp") {
     const mcpFlags = parseFlags(argv.slice(1));
-    await handleMcpCommand(mcpFlags.passthroughArgs, mcpFlags);
+    await handleMcpCommand(
+      mcpFlags.passthroughArgs,
+      leadingServer !== undefined ? { ...mcpFlags, server: leadingServer } : mcpFlags,
+    );
+    return;
+  }
+  if (first === "servers") {
+    const serverFlags = parseFlags(argv.slice(1));
+    await handleServersCommand(serverFlags.passthroughArgs, { json: serverFlags.json });
     return;
   }
   if (first === "host" || first === "terminal") {
@@ -965,7 +1073,11 @@ async function runCli(argv: readonly string[]): Promise<void> {
 
   const isSubcommand = first !== undefined && KNOWN_SUBCOMMANDS.has(first);
   const cmd = isSubcommand ? first : undefined;
-  const flags = parseFlags(isSubcommand ? argv.slice(1) : argv);
+  const parsedFlags = parseFlags(isSubcommand ? argv.slice(1) : argv);
+  const flags: CommonFlags =
+    leadingServer !== undefined && parsedFlags.server === undefined
+      ? { ...parsedFlags, server: leadingServer }
+      : parsedFlags;
 
   // 1. stdio NDJSON RPC mode (`fk --mode rpc`)
   if (flags.mode === "rpc") {
@@ -1048,8 +1160,9 @@ async function runCli(argv: readonly string[]): Promise<void> {
       return;
     }
 
+    const explicitServer = resolveConfiguredServer(flags);
     const explicitSocket = flags.socket ?? process.env["PITCHFORK_SOCKET"]?.trim();
-    const remoteUrl = flags.url ?? process.env["PITCHFORK_URL"]?.trim();
+    const remoteUrl = explicitServer?.baseUrl ?? flags.url ?? process.env["PITCHFORK_URL"]?.trim();
     if (explicitSocket && !remoteUrl) {
       process.stderr.write(
         "fk-rex connects over HTTP/WS; pass --url <http://...> instead of --socket.\n",
@@ -1058,8 +1171,20 @@ async function runCli(argv: readonly string[]): Promise<void> {
     }
 
     let url = remoteUrl ? remoteUrl.replace(/\/$/, "") : undefined;
-    let token = apiToken(flags.token);
+    let token = explicitServer ? explicitServer.apiToken : apiToken(flags.token);
     let dataDir = flags.dataDir;
+
+    if (!url && flags.dataDir === undefined) {
+      const active = resolveActiveServer(readServersConfig());
+      if (active) {
+        url = active.url;
+        const explicitCliToken = flags.token?.trim();
+        token =
+          explicitCliToken && explicitCliToken.length > 0
+            ? explicitCliToken
+            : resolveServerToken(active);
+      }
+    }
 
     if (!url) {
       if (flags.embedded) {
@@ -1289,7 +1414,217 @@ async function runCli(argv: readonly string[]): Promise<void> {
     return;
   }
 
-  // Scriptable CLI subcommands attach automatically to the running fkd service (or `--url`).
+  // Extension lifecycle CLI (`fk ext ...`)
+  if (cmd === "ext") {
+    const extArgs = flags.passthroughArgs;
+    const sub = extArgs[0] ?? "list";
+    const cfg = loadDaemonConfig(flags.dataDir !== undefined ? { dataDir: flags.dataDir } : {});
+    const hasRemoteTarget = Boolean(
+      flags.server !== undefined ||
+        flags.url !== undefined ||
+        flags.socket !== undefined ||
+        process.env["PITCHFORK_URL"]?.trim() ||
+        process.env["PITCHFORK_SOCKET"]?.trim(),
+    );
+
+    const resolveRemoteBase = (): { readonly baseUrl: string; readonly token?: string } => {
+      const fromServer = resolveConfiguredServer(flags);
+      if (fromServer) {
+        return {
+          baseUrl: fromServer.baseUrl,
+          ...(fromServer.apiToken !== undefined ? { token: fromServer.apiToken } : {}),
+        };
+      }
+      const rawUrl = flags.url ?? process.env["PITCHFORK_URL"]?.trim();
+      if (!rawUrl) {
+        throw new Error(
+          "Remote extension mutation requires --url <http://...> or --server <name-or-id>",
+        );
+      }
+      const tok = apiToken(flags.token);
+      return { baseUrl: rawUrl.replace(/\/$/, ""), ...(tok !== undefined ? { token: tok } : {}) };
+    };
+
+    if (
+      flags.server !== undefined &&
+      (sub === "init" || sub === "install" || sub === "uninstall" || sub === "doctor")
+    ) {
+      throw new Error(
+        `fk ext ${sub} operates on local files and cannot be used with --server '${flags.server}'`,
+      );
+    }
+
+    if (sub === "init") {
+      let id: string | undefined;
+      let targetDir: string | undefined;
+      for (let i = 1; i < extArgs.length; i++) {
+        const a = extArgs[i]!;
+        if (a === "--dir" && extArgs[i + 1]) targetDir = extArgs[++i]!;
+        else if (a.startsWith("--dir=")) targetDir = a.slice("--dir=".length);
+        else if (!id) id = a;
+      }
+      if (!id) throw new Error("Usage: fk ext init <id> [--dir <path>]");
+      const scaffold = initExtensionScaffold({
+        id,
+        ...(targetDir !== undefined ? { targetDir } : {}),
+      });
+      if (flags.json) {
+        process.stdout.write(`${JSON.stringify({ ok: true, ...scaffold }, null, 2)}\n`);
+      } else {
+        process.stdout.write(
+          `Scaffolded extension '${scaffold.id}' in ${scaffold.dir}\nFiles: ${scaffold.files.map((f) => path.basename(f)).join(", ")}\n`,
+        );
+      }
+      return;
+    }
+
+    if (sub === "install") {
+      let sourceDir: string | undefined;
+      let approveFlag = false;
+      for (let i = 1; i < extArgs.length; i++) {
+        const a = extArgs[i]!;
+        if (a === "--approve") approveFlag = true;
+        else if (!sourceDir) sourceDir = a;
+      }
+      if (!sourceDir) throw new Error("Usage: fk ext install <local-dir> [--approve] [--json]");
+      let approve = approveFlag;
+      if (!approve && process.stdin.isTTY && process.stdout.isTTY) {
+        const previewManifest = loadManifestFromInstalledDir(sourceDir);
+        approve = await confirmCapabilitiesIfInteractive(
+          previewManifest.id,
+          previewManifest.capabilities ?? [],
+        );
+      }
+      const res = installLocalExtension({ dataDir: cfg.dataDir, sourceDir, approve });
+      const caps = res.manifest.capabilities ?? [];
+      if (flags.json) {
+        process.stdout.write(
+          `${JSON.stringify({ ok: true, id: res.id, version: res.manifest.version, installedDir: res.installedDir, capabilities: caps, approved: res.entry.approved, enabled: res.entry.enabled }, null, 2)}\n`,
+        );
+      } else {
+        process.stdout.write(
+          `Installed '${res.id}' (${res.manifest.version}) -> ${res.installedDir}\nCapabilities: ${caps.length > 0 ? caps.join(", ") : "(none)"}\nStatus: ${res.entry.approved ? "approved" : "unapproved (fail-closed; run 'fk ext approve " + res.id + "' to allow loading)"}\n`,
+        );
+      }
+      return;
+    }
+
+    if (sub === "doctor") {
+      const report = runExtensionDoctor(cfg.dataDir);
+      if (flags.json) {
+        process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+      } else {
+        process.stdout.write(
+          `Extension doctor (${report.extensionsDir}): ${report.ok ? "OK" : "ISSUES FOUND"} (${report.extensions.length} installed, ${report.issues.length} issue(s))\n`,
+        );
+        for (const issue of report.issues) {
+          process.stdout.write(
+            `  [${issue.severity}] ${issue.code}${issue.extensionId ? ` (${issue.extensionId})` : ""}: ${issue.message}\n`,
+          );
+        }
+      }
+      if (!report.ok) process.exit(1);
+      return;
+    }
+
+    if (sub === "uninstall") {
+      const id = extArgs[1];
+      if (!id) throw new Error("Usage: fk ext uninstall <id>");
+      const res = uninstallExtension(cfg.dataDir, id);
+      if (flags.json) {
+        process.stdout.write(`${JSON.stringify({ ok: true, id, ...res }, null, 2)}\n`);
+      } else {
+        process.stdout.write(`Uninstalled '${id}'\n`);
+      }
+      return;
+    }
+
+    if (sub === "enable" || sub === "disable" || sub === "approve") {
+      const id = extArgs[1];
+      if (!id) throw new Error(`Usage: fk ext ${sub} <id>`);
+      if (hasRemoteTarget) {
+        const target = resolveRemoteBase();
+        const res = await fetch(
+          `${target.baseUrl}/api/v1/extensions/${encodeURIComponent(id)}/${sub}`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              ...(target.token ? { Authorization: `Bearer ${target.token}` } : {}),
+            },
+            body: "{}",
+          },
+        );
+        const text = await res.text();
+        const payload = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+        if (flags.json) {
+          process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
+        } else if (!res.ok) {
+          throw new Error(String(payload["error"] ?? `HTTP ${res.status}`));
+        } else {
+          process.stdout.write(`${sub}: ${id} ok\n`);
+        }
+        if (!res.ok) process.exit(1);
+        return;
+      }
+      if (sub === "enable") {
+        const entry = setInstalledExtensionEnabled(cfg.dataDir, id, true);
+        if (flags.json) {
+          process.stdout.write(`${JSON.stringify({ ok: true, ...entry }, null, 2)}\n`);
+        } else {
+          process.stdout.write(
+            `Enabled '${id}'${entry.approved ? "" : " (still unapproved; run 'fk ext approve " + id + "')"}\n`,
+          );
+        }
+        return;
+      }
+      if (sub === "disable") {
+        const entry = setInstalledExtensionEnabled(cfg.dataDir, id, false);
+        if (flags.json) {
+          process.stdout.write(`${JSON.stringify({ ok: true, ...entry }, null, 2)}\n`);
+        } else {
+          process.stdout.write(`Disabled '${id}'\n`);
+        }
+        return;
+      }
+      const res = approveInstalledExtension(cfg.dataDir, id);
+      if (flags.json) {
+        process.stdout.write(
+          `${JSON.stringify({ ok: true, ...res.entry, escalatedCapabilities: res.escalatedCapabilities }, null, 2)}\n`,
+        );
+      } else {
+        const caps = res.entry.approvedCapabilities ?? [];
+        process.stdout.write(
+          `Approved '${id}' (${res.entry.version}) with capabilities: ${caps.length > 0 ? caps.join(", ") : "(none)"}\n`,
+        );
+      }
+      return;
+    }
+
+    if (sub === "list" && !hasRemoteTarget) {
+      const discovery = discoverInstalledExtensions(cfg.dataDir);
+      if (flags.json) {
+        process.stdout.write(
+          `${JSON.stringify({ extensions: discovery.discovered, registryOk: discovery.registryOk, ...(discovery.registryError !== undefined ? { registryError: discovery.registryError } : {}) }, null, 2)}\n`,
+        );
+        return;
+      }
+      if (!discovery.registryOk) {
+        process.stderr.write(`Registry error: ${discovery.registryError}\n`);
+      }
+      if (discovery.discovered.length === 0) {
+        process.stdout.write("No extensions installed.\n");
+        return;
+      }
+      for (const ext of discovery.discovered) {
+        const caps = ext.capabilities.length > 0 ? ext.capabilities.join(", ") : "(none)";
+        process.stdout.write(
+          `${ext.id} (${ext.version}) [${ext.status}] enabled=${ext.enabled} approved=${ext.approved} caps=${caps}${ext.error ? ` — ${ext.error}` : ""}\n`,
+        );
+      }
+      return;
+    }
+  }
   const { client } = await openClient(flags);
 
   try {
@@ -1571,141 +1906,8 @@ async function runCli(argv: readonly string[]): Promise<void> {
         if (res.errors.length > 0) process.exit(1);
         return;
       }
-      if (sub === "init" && extId) {
-        const slug = extId
-          .trim()
-          .toLowerCase()
-          .replace(/[^a-z0-9_-]+/g, "-")
-          .replace(/^-+|-+$/g, "");
-        if (!slug) throw new Error("Extension name must contain alphanumeric characters");
-        const cfg = loadDaemonConfig(flags.dataDir !== undefined ? { dataDir: flags.dataDir } : {});
-        const extDir = path.join(cfg.dataDir, "extensions");
-        fs.mkdirSync(extDir, { recursive: true });
-        const targetPath = path.join(extDir, `${slug}.mjs`);
-        if (fs.existsSync(targetPath)) {
-          throw new Error(`Extension file already exists: ${targetPath}`);
-        }
-        fs.writeFileSync(
-          targetPath,
-          `// Pitchfork user extension: ${slug}
-// Loaded automatically from ${extDir}
-// Hot-reload anytime with: fk ext reload
-
-export default {
-  id: ${JSON.stringify(slug)},
-  name: ${JSON.stringify(slug.replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()))},
-  version: "0.1.0",
-  description: "Custom Pitchfork extension (${slug}).",
-
-  setup(api) {
-    const db = api.openSqlite(${JSON.stringify(slug)});
-    db.exec(\`
-      CREATE TABLE IF NOT EXISTS notes (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        text TEXT NOT NULL,
-        created_at TEXT NOT NULL
-      );
-    \`);
-
-    api.registerTool(
-      {
-        name: ${JSON.stringify(`${slug.replace(/-/g, "_")}_add`)},
-        description: "Record an item in the ${slug} extension.",
-        supervisorOnly: true,
-        inputSchema: {
-          type: "object",
-          required: ["text"],
-          properties: { text: { type: "string" } },
-        },
-      },
-      (_claims, args) => {
-        const text = String(args.text ?? "").trim();
-        if (!text) throw new Error("text is required");
-        db.prepare("INSERT INTO notes (text, created_at) VALUES (?, ?)").run(text, new Date().toISOString());
-        api.emitUpdate("main");
-        return { ok: true, text };
-      },
-    );
-
-    api.registerView(
-      {
-        id: "main",
-        title: ${JSON.stringify(slug)},
-        description: "Notes stored by ${slug}",
-        kind: "list_detail",
-      },
-      () => {
-        const rows = db.prepare("SELECT id, text, created_at FROM notes ORDER BY id DESC LIMIT 50").all();
-        return {
-          kind: "list_detail",
-          title: ${JSON.stringify(slug)},
-          summary: \`\${rows.length} item(s)\`,
-          emptyMessage: "No items yet. Press [n] to add one.",
-          items: rows.map((r) => ({
-            id: String(r.id),
-            label: String(r.text).slice(0, 60),
-            badge: String(r.created_at).slice(0, 16) + "Z",
-            detailMarkdown: String(r.text),
-            actions: [
-              { id: "delete", label: "Delete", key: "d", style: "danger", confirm: "Delete item?", payload: { id: r.id } },
-            ],
-          })),
-          globalActions: [
-            {
-              id: "add",
-              label: "New",
-              key: "n",
-              style: "primary",
-              fields: [{ name: "text", label: "Text", kind: "text", required: true, placeholder: "Enter note..." }],
-            },
-          ],
-        };
-      },
-    );
-
-    api.registerAction("add", (payload) => {
-      const text = String(payload.text ?? "").trim();
-      if (!text) return { ok: false, message: "text is required", refresh: false };
-      db.prepare("INSERT INTO notes (text, created_at) VALUES (?, ?)").run(text, new Date().toISOString());
-      api.emitUpdate("main");
-      return { ok: true, message: "Added item.", refresh: true };
-    });
-
-    api.registerAction("delete", (payload) => {
-      db.prepare("DELETE FROM notes WHERE id = ?").run(Number(payload.id));
-      api.emitUpdate("main");
-      return { ok: true, message: "Deleted item.", refresh: true };
-    });
-
-    api.registerCommand(
-      { name: ${JSON.stringify(slug)}, description: "Interact with ${slug}" },
-      (args) => {
-        if (args[0] === "add" && args.slice(1).join(" ").trim()) {
-          const text = args.slice(1).join(" ").trim();
-          db.prepare("INSERT INTO notes (text, created_at) VALUES (?, ?)").run(text, new Date().toISOString());
-          api.emitUpdate("main");
-          return { ok: true, output: \`Added: \${text}\` };
-        }
-        const rows = db.prepare("SELECT id, text, created_at FROM notes ORDER BY id DESC LIMIT 20").all();
-        return {
-          ok: true,
-          output: rows.length === 0 ? "No items yet." : rows.map((r) => \`#\${r.id} \${r.text}\`).join("\\n"),
-        };
-      },
-    );
-  },
-};
-`,
-          "utf8",
-        );
-        const reloaded = client.reloadExtensions ? await client.reloadExtensions() : undefined;
-        process.stdout.write(
-          `Scaffolded extension at ${targetPath}\n${reloaded ? `Hot-reloaded fkd: loaded=[${reloaded.loaded.join(", ")}]\n` : ""}`,
-        );
-        return;
-      }
       throw new Error(
-        "Usage: fk ext list | view <ext> <view> | action <ext> <action> [json] | run <ext> <cmd> [args...] | reload | init <name>",
+        "Usage: fk ext list | install <local-dir> [--approve] | enable <id> | disable <id> | approve <id> | uninstall <id> | doctor | init <id> [--dir <path>] | view <ext> <view> | action <ext> <action> [json] | run <ext> <cmd> [args...] | reload",
       );
     }
 
