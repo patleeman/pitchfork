@@ -1,6 +1,6 @@
 # Pitchfork (`fk`)
 
-One continuous supervisor conversation on a local daemon, with autonomous workers in isolated Git worktrees, an immutable SQLite ledger, a Git-backed Tree Wiki, and native Desktop, Mobile, and terminal clients.
+One person, one agent—with all your context. Pitchfork gives you a single continuous conversation on a local daemon that tracks Projects automatically, lets you switch context cleanly, forks and merges background work, learns through a built-in Git wiki, records ledger entries in append-only SQLite alongside per-thread JSONL logs, and stays in sync across Desktop, Mobile, and terminal clients.
 
 Try the interactive demo and read the docs at **[pitchfork.work](https://pitchfork.work)**.
 
@@ -23,7 +23,7 @@ curl -fsSL https://github.com/patleeman/pitchfork/releases/latest/download/insta
 fk --demo
 ```
 
-Each GitHub Release also publishes platform tarballs, `Pitchfork-<version>.dmg`, `SHA256SUMS.txt`, and a rendered Homebrew formula (`pitchfork.rb`).
+Each GitHub Release also publishes platform tarballs, `Pitchfork-<version>.dmg` (unsigned on macOS unless signing secrets are set), `SHA256SUMS.txt`, and a rendered Homebrew formula (`pitchfork.rb`).
 
 ### Build from source
 
@@ -40,6 +40,7 @@ pnpm fk
 
 ## How it works
 
+- **One agent, automatic Projects, and clean context switching.** **Main** carries your canonical Projects, Pages, Designs, and searchable local history in one continuous thread. Ongoing workstreams group into Projects automatically (`pairing` or `delegated`, with a standing bar and quiet-update dots). Filter Main by Project in the left rail without resetting history, open a `/fork` Branch and return with `/back`, or click **Discuss** in the Attention Dock to reply in context.
 - **Workers in separate Git worktrees.** Talk to one continuous supervisor on **Main**. Fork a **Branch** (`/fork`) for side questions, or delegate background work to **Workers** that can run in separate Git worktrees (alongside shared or private workspaces). `validateWorktreeMerge` checks clean worktree state while the per-repo FIFO merge lock serializes `thread_land` merges.
 - **Immutable ledger.** `fkd` protects append-only ledger events in SQLite WAL tables with triggers that block updates and deletes, while per-thread JSONL logs store thread activity. Clients rebuild views from the ledger and share live state over HTTP, WebSocket, and SSE.
 - **Unified Attention Queue.** Items that need your answer (`decision`, `approval`, `secret`, or `notice`) appear in the **Attention Dock** right above the composer across Desktop, Mobile, and `fk-rex`. Routine updates reply `::silent` or stay in prose. **Discuss** attaches the selected item directly to the composer so you can reply in context, and secrets enter through a masked field straight to the `0600` vault. Pitchfork skips a global task pool; the composer holds a per-owner send-next queue.

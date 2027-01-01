@@ -12,28 +12,30 @@ const MOBILE_SCENARIOS = [
     label: "Main view",
     src: "/screenshots/spruce-main.png",
     alt: "Pitchfork Desktop Main view showing queued notices, an urgent approval card in the Attention Dock, and the composer bar",
-    caption: "Main transcript with queued notices, urgent approval dock, and composer.",
+    caption:
+      "Your single Main conversation with queued notices, an urgent approval card, and the composer.",
   },
   {
     id: "fork-worker",
     label: "Fork a worker",
     src: "/screenshots/spruce-fork-worker.png",
     alt: "Pitchfork Desktop active worker tab named Live worker audit showing status, tool calls, thinking trace, and passing test output",
-    caption: "An active worker tab running tools and tests in a separate thread.",
+    caption: "Background work forked off Main, running tools and tests in its own thread.",
   },
   {
     id: "wiki",
     label: "Wiki proposal",
     src: "/screenshots/spruce-wiki.png",
     alt: "Pitchfork Desktop Wiki view showing the page tree, weekly cull banner, and a pending proposal diff with Approve and Reject buttons",
-    caption: "A pending wiki edit diff with Approve and Reject controls.",
+    caption: "A built-in Git wiki edit diff waiting for Approve or Reject before updating rules.",
   },
   {
     id: "attention",
     label: "Review flow",
     src: "/screenshots/spruce-attention.png",
     alt: "Pitchfork Desktop Review flow showing the expanded Attention Dock queue with Approval, Secret, Notice, and Decision items, Drain GPUs decision actions, and a Discussing chip inside the composer",
-    caption: "Expanded Attention Dock queue with Decision actions and a composer Discuss chip.",
+    caption:
+      "Expanded Attention Dock with decisions, approvals, and a Discuss chip in the composer.",
   },
 ] as const;
 ---
@@ -46,9 +48,9 @@ const MOBILE_SCENARIOS = [
     <meta name="theme-color" content="#091813" />
     <meta
       name="description"
-      content="Pitchfork runs parallel coding agents on a local daemon using isolated Git worktrees, an append-only SQLite ledger, and a Git-backed wiki."
+      content="One agent with all your context. Keep one continuous conversation that tracks projects automatically, switches context cleanly, forks and merges background work, and learns in a built-in Git wiki."
     />
-    <title>Pitchfork: Local supervisor for coding agents</title>
+    <title>Pitchfork: One person, one agent</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="canonical" href="https://pitchfork.work/" />
   </head>
@@ -70,11 +72,11 @@ const MOBILE_SCENARIOS = [
       <section class="orbit-hero" aria-label="Overview">
         <div class="orbit-hero__top">
           <div class="orbit-hero__copy">
-            <h1>Supervise parallel coding agents locally</h1>
+            <h1>One person, one agent. Just&nbsp;talk&nbsp;to&nbsp;it.</h1>
             <p class="orbit-hero__lede">
-              Keep one continuous conversation on Main while Workers run in
-              separate Git worktrees and record activity to an append-only local
-              ledger.
+              One agent with all your context. Talk in one thread while it
+              tracks projects, forks and merges work, and learns in a built-in
+              Git wiki.
             </p>
           </div>
           <dl class="orbit-spec-strip" aria-label="Platform summary">
@@ -184,10 +186,11 @@ const MOBILE_SCENARIOS = [
       <section class="orbit-band-section" aria-labelledby="arch-heading">
         <div class="orbit-inner">
           <div class="orbit-section__head">
-            <h2 id="arch-heading">How Pitchfork runs</h2>
+            <h2 id="arch-heading">How Pitchfork works</h2>
             <p>
-              A single local daemon (<code>fkd</code>) owns storage, worktrees,
-              and event history. Clients attach over HTTP, WebSocket, and SSE.
+              One local daemon (<code>fkd</code>) holds your projects, history,
+              pages, and rules behind one conversation. Talk to Main; it handles
+              the rest.
             </p>
           </div>
 
@@ -195,72 +198,101 @@ const MOBILE_SCENARIOS = [
             <article class="orbit-arch-item">
               <div class="orbit-arch-item__head">
                 <span class="orbit-arch-num" aria-hidden="true">01</span>
-                <h3>Workers in separate Git worktrees</h3>
+                <h3>One agent with all your context</h3>
               </div>
               <p>
-                Workers can run in separate Git worktrees alongside shared or
-                private workspaces. <code>validateWorktreeMerge</code> checks
-                clean worktree state while the per-repo FIFO merge lock
-                serializes <code>thread_land</code> merges.
+                Skip blank chat tabs and stop re-explaining your setup. Main
+                carries your Projects, Pages, Designs, and searchable local
+                history across repos and machines in one thread.
               </p>
             </article>
 
             <article class="orbit-arch-item">
               <div class="orbit-arch-item__head">
                 <span class="orbit-arch-num" aria-hidden="true">02</span>
-                <h3>Append-only SQLite ledger</h3>
+                <h3>Automatic project management</h3>
               </div>
               <p>
-                SQLite WAL triggers protect append-only ledger events from
-                updates and deletes. Per-thread JSONL logs store thread
-                activity, and search indexes rebuild from the ledger.
+                Main groups ongoing workstreams into canonical Projects
+                automatically, linking threads, Pages, Designs, and Wiki paths.
+                Run each in pairing or delegated mode with a standing bar and
+                quiet-update dots.
               </p>
             </article>
 
             <article class="orbit-arch-item">
               <div class="orbit-arch-item__head">
                 <span class="orbit-arch-num" aria-hidden="true">03</span>
-                <h3>Shared Attention Dock</h3>
+                <h3>Clean context switching</h3>
               </div>
               <p>
-                Decisions, approvals, secrets, and notices appear above the
-                composer on Desktop, <code>fk-rex</code>, and iPhone. Masked
-                secrets save straight to a <code>0600</code> vault.
+                Filter Main by Project in the left rail without resetting
+                history, spin off a <code>/fork</code> Branch and return with{" "}
+                <code>/back</code>, or click Discuss in the Attention Dock to
+                reply in context.
               </p>
             </article>
 
             <article class="orbit-arch-item">
               <div class="orbit-arch-item__head">
                 <span class="orbit-arch-num" aria-hidden="true">04</span>
-                <h3>Git-backed Tree Wiki</h3>
+                <h3>Fork and merge background work</h3>
               </div>
               <p>
-                Project rules inherit down a Markdown tree stored in Git. Workers
-                propose changes upward; root rules require review before landing.
+                Keep talking on Main while background Workers run in separate
+                Git worktrees (alongside shared or private workspaces).{" "}
+                <code>validateWorktreeMerge</code> and a per-repo FIFO merge
+                lock land verified results cleanly.
               </p>
             </article>
 
             <article class="orbit-arch-item">
               <div class="orbit-arch-item__head">
                 <span class="orbit-arch-num" aria-hidden="true">05</span>
-                <h3>Capability-gated extensions</h3>
+                <h3>Learns through a built-in Git wiki</h3>
               </div>
               <p>
-                Build against <code>@pitchfork/sdk</code> with
-                <code>pitchfork.json</code> manifests. Escalated capabilities
-                pause with HTTP <code>409</code> until approved.
+                State a preference or correct a habit and your assistant updates
+                a Markdown Tree Wiki in Git. Rules inherit down every project
+                and branch, and proposed edits are linted before they land.
               </p>
             </article>
 
             <article class="orbit-arch-item">
               <div class="orbit-arch-item__head">
                 <span class="orbit-arch-num" aria-hidden="true">06</span>
-                <h3>Formal invariant checks</h3>
+                <h3>Interrupts only when you decide</h3>
               </div>
               <p>
-                Core contracts are checked with TLA+/TLC and three Quint specs.
-                Recorded ITF traces replay against real SQLite, runtime, and Git
-                code.
+                Routine work stays quiet while decisions, approvals, secrets,
+                and notices surface in one Attention Dock across Desktop,{" "}
+                <code>fk-rex</code>, and iPhone. Masked secrets save to a{" "}
+                <code>0600</code> vault.
+              </p>
+            </article>
+
+            <article class="orbit-arch-item">
+              <div class="orbit-arch-item__head">
+                <span class="orbit-arch-num" aria-hidden="true">07</span>
+                <h3>Local ledger and extensible SDK</h3>
+              </div>
+              <p>
+                Ledger entries write to append-only SQLite WAL tables alongside
+                per-thread JSONL logs, and search indexes rebuild from both. Add
+                tools or sandboxed panels with <code>@pitchfork/sdk</code>;
+                capability changes require approval before loading.
+              </p>
+            </article>
+
+            <article class="orbit-arch-item">
+              <div class="orbit-arch-item__head">
+                <span class="orbit-arch-num" aria-hidden="true">08</span>
+                <h3>Verified core invariants</h3>
+              </div>
+              <p>
+                Core merge, turn-lifecycle, and queue contracts are checked with
+                TLA+/TLC and three Quint specs whose recorded ITF traces replay
+                against real SQLite, runtime, and Git code.
               </p>
             </article>
           </div>
@@ -273,9 +305,10 @@ const MOBILE_SCENARIOS = [
             <div class="orbit-split__intro">
               <h2 id="clients-heading">Desktop, terminal and iPhone</h2>
               <p>
-                Start a worker on Desktop, check the diff in a terminal over
-                SSH, or approve a pending command from your phone. Every client
-                attaches to the same <code>fkd</code> instance.
+                Start talking on Desktop, check in from a terminal over SSH, or
+                answer a pending decision on your iPhone. Every client shares
+                the same single conversation on your local <code>fkd</code>{" "}
+                daemon.
               </p>
             </div>
             <ul class="orbit-split__list">
