@@ -330,12 +330,25 @@ struct ShellGeometryReader: UIViewRepresentable {
             super.init(frame: .zero)
             isUserInteractionEnabled = false
             #if os(iOS)
+            // UIHinge / UIHingeInteraction only exist in the iOS 27.1+
+            // SDK, which ships with Xcode 27+ / Swift 6.4+ (verified:
+            // Xcode 27.3 / Swift 6.4.4). GitHub `macos-latest`
+            // (macos-26-arm64) runs Xcode 26.6 with the iOS 26.5 SDK —
+            // already Swift 6.2/6.3, but still without UIHinge — so a
+            // 6.2 gate is not enough, and `#available` alone cannot hide
+            // a compile error. Gate on the compiler (Swift 6.4 ships
+            // with Xcode 27) so the hinge callback compiles only where
+            // the SDK provides it; on Xcode 26.x / iOS 26.x SDKs
+            // `hinge` stays nil and posture falls back to the
+            // size-based `ShellPosture.resolve` below.
+            #if compiler(>=6.4)
             if #available(iOS 27.1, *) {
                 addInteraction(UIHingeInteraction { [weak self] _, update in
                     self?.hinge = update.hinge.flatMap { Self.mapHinge($0.status) }
                     self?.report()
                 })
             }
+            #endif
             registerKeyboardObservers()
             #endif
         }
@@ -467,7 +480,7 @@ struct ShellGeometryReader: UIViewRepresentable {
             fatalError("init(coder:) has not been implemented")
         }
 
-        #if os(iOS)
+        #if os(iOS) && compiler(>=6.4)
         @available(iOS 27.1, *)
         private static func mapHinge(_ status: UIHinge.Status) -> ShellPosture.Hinge? {
             switch status {

@@ -77,10 +77,11 @@ for (const file of files) {
   for (const rule of RULES) {
     if (rule.id === "inline_color_style") {
       rule.re.lastIndex = 0;
-      let match;
-      while ((match = rule.re.exec(content)) !== null) {
+      let match = rule.re.exec(content);
+      while (match !== null) {
         const lineNo = content.slice(0, match.index).split("\n").length;
         violations.push({ rel, lineNo, rule: rule.id, snippet: match[0], message: rule.message });
+        match = rule.re.exec(content);
       }
       continue;
     }
@@ -89,17 +90,21 @@ for (const file of files) {
       const line = lines[i];
       if (line.trimStart().startsWith("//") || line.trimStart().startsWith("*")) continue;
       rule.re.lastIndex = 0;
-      let match;
-      while ((match = rule.re.exec(line)) !== null) {
+      let match = rule.re.exec(line);
+      while (match !== null) {
         if (rule.id === "raw_hex_color") {
           const prev = line[match.index - 1] ?? "";
-          if (prev === "&") continue;
+          if (prev === "&") {
+            match = rule.re.exec(line);
+            continue;
+          }
         }
         if (rule.id === "adhoc_card_box") {
           const before = lines.slice(0, i + 1).join("\n");
           const openTagMatch = before.match(/<([a-zA-Z][\w.]*)(?:(?!<)[\s\S])*$/);
           const tag = openTagMatch?.[1] ?? "";
           if (tag === "input" || tag === "select" || tag === "textarea" || tag === "button") {
+            match = rule.re.exec(line);
             continue;
           }
         }
@@ -110,6 +115,7 @@ for (const file of files) {
           snippet: match[0],
           message: rule.message,
         });
+        match = rule.re.exec(line);
       }
     }
   }

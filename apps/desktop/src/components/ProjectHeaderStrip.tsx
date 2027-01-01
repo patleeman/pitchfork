@@ -74,6 +74,9 @@ export function ProjectHeaderStrip({ topic }: { topic: Topic }) {
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    // topic.id is a trigger only: switching projects must reset the draft
+    // even when the standing bar text is unchanged.
+    void topic.id;
     setGoalDraft(topic.standingBar ?? "");
   }, [topic.id, topic.standingBar]);
 

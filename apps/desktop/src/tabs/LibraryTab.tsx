@@ -216,6 +216,8 @@ export function LibraryView({ initialQuery = "" }: { initialQuery?: string }) {
   }, [newOpen]);
 
   useEffect(() => {
+    // artifactsRev is a trigger only: bumping it must re-fetch library items.
+    void artifactsRev;
     const gen = ++reqGenRef.current;
     const controller = new AbortController();
     // Only show the loading placeholder before first load so live updates swap thumbnails seamlessly.
