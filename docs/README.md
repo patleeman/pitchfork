@@ -1,20 +1,16 @@
 # Pitchfork Documentation
 
 Pitchfork keeps one continuous conversation on Main and sends background
-work to autonomous Workers. One daemon, `fkd`, owns storage and history.
-Three clients show the same work: Desktop, the `fk-rex` terminal, and Mobile.
-
-> **Status note.** This set describes Pitchfork v0.1. Some v0.1 features
-> are still rolling out. Each page marks what runs today and what the
-> v0.1 target adds. Do not assume a planned feature runs until the page
-> says it is live.
+work to autonomous Workers. One daemon, `fkd`, owns storage, worktrees,
+and history. Three clients show the same workspace: Desktop, the
+`fk-rex` terminal client, and Mobile.
 
 ## Start here
 
-1. Read [Concepts](concepts.md) for the five ideas Pitchfork uses.
+1. Read [Concepts](concepts.md) for the five core ideas Pitchfork uses.
 2. Pick a client: [Desktop](desktop.md), [CLI and TUI](cli-and-tui.md),
    or [Mobile](mobile.md).
-3. Run the daemon: [Operations](operations.md).
+3. Run and secure the daemon: [Operations](operations.md).
 
 ## Concepts and architecture
 
@@ -22,37 +18,43 @@ Three clients show the same work: Desktop, the `fk-rex` terminal, and Mobile.
   Tree Wiki, trust levels, and the four-tier communication contract.
 - [Architecture](architecture.md) — daemon, storage, worktrees, MCP,
   review ladder, and formal verification.
-- [Communication](communication.md) — how agents ask, block, and report
-  back. The Attention Dock is the v0.1 target.
+- [Communication](communication.md) — Attention Queue, Attention Dock,
+  `::ask`, `::silent`, `::visual`, and composer queue.
 - [Wiki and Monologue](wiki-and-monologue.md) — Git-backed rules,
-  inheritance, and autonomous upkeep.
-- [Providers](providers.md) — agent providers, ACP, remote runners, and
-  decision model providers.
+  inheritance, `wiki-cull`, and opt-in Monologue.
+- [Providers](providers.md) — native agent adapters, ACP, remote
+  runners, and pluggable decision model providers.
 
 ## Clients
 
-- [Desktop](desktop.md) — Tauri/macOS shell, Workbench tabs, and bundles.
-- [CLI and TUI](cli-and-tui.md) — `fk` commands and `fk-rex` keys.
-- [Mobile](mobile.md) — SwiftUI iOS app, pairing, and contributor builds.
+- [Desktop](desktop.md) — Tauri/macOS shell, Orbit Mineral/Mist themes,
+  multi-server switching, and sandboxed extension panels.
+- [CLI and TUI](cli-and-tui.md) — `fk` commands, `fk servers`, `fk ext`,
+  guided onboarding, and `fk-rex` keys.
+- [Mobile](mobile.md) — SwiftUI iOS app, iPhone Duo postures, Attention
+  Dock, multi-server profiles, and QR pairing.
 
 ## Extend and operate
 
-- [Extensions](extensions.md) — built-ins, `@pitchfork/sdk`, and the
-  two-tier view model.
-- [Operations](operations.md) — services, remote access, backups, and
-  troubleshooting.
+- [Extensions](extensions.md) — `@pitchfork/sdk`, `pitchfork.json`
+  manifests, capabilities, built-ins, Tier-A views, and Tier-B panels.
+- [Operations](operations.md) — fail-closed remote auth, `install.sh`,
+  Homebrew, release packaging, backups, and troubleshooting.
 
 ## Verify a claim
 
-Check a command in the matching page, then run it. Run the repo checks
+Check a command on its page, then run it. Run the repository checks
 from the root:
 
 ```sh
+pnpm lint
 pnpm format:check
-node scripts/check-repo.mjs
-pnpm build
 pnpm typecheck
+node scripts/check-repo.mjs
+node scripts/check-ratchets.mjs
+pnpm build
 pnpm test
 ```
 
-See [Architecture](architecture.md) for the formal checks in `formal/`.
+See [Architecture](architecture.md) for the TLC and Quint checks in
+`formal/`.

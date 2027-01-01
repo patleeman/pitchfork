@@ -1,9 +1,42 @@
 # Operations
 
-Run `fkd` as a service, expose it only over a private network, and
-back up before you restore. This page covers the live behavior of
-today's build. The v0.1 target makes remote auth fail closed; check
-your running version before you open a listener.
+Run `fkd` as a local service, expose it only over a private network,
+and verify backups before you restore.
+
+## Install
+
+### Release installer (`scripts/install.sh`)
+
+The POSIX `sh` installer downloads the release tarball for your OS and
+architecture, requires Node.js 24 or newer, and supports macOS
+(`arm64` / `x86_64`) and Linux (`x86_64`):
+
+```sh
+curl -fsSL https://github.com/patleeman/pitchfork/releases/latest/download/install.sh | sh
+```
+
+Flags: `--version vX.Y.Z`, `--prefix DIR` (default `~/.local`),
+`--dry-run`, and `--skip-tui`.
+
+Before touching `--prefix`, `install.sh` validates the SemVer tag,
+fetches `SHA256SUMS.txt`, verifies every archive's SHA-256 checksum,
+and rejects archives containing absolute paths, `..` traversal,
+backslashes, symlinks, hardlinks, FIFOs, or device nodes. It installs
+transactionally with backups and full rollback on failure or signal.
+
+### Homebrew and GitHub Releases
+
+`.github/workflows/release.yml` runs on `v*` tags and builds:
+
+- `fk-rex` stripped release binaries (`x86_64-unknown-linux-gnu`,
+  `aarch64-apple-darwin`, `x86_64-apple-darwin`).
+- Portable CLI tarballs with `fk`, `fkd`, `fk-runner`, hoisted prod
+  dependencies, and the built Desktop web UI (zero symlinks/hardlinks).
+- `Pitchfork-<version>.dmg` (signed when Apple secrets are configured,
+  unsigned otherwise).
+- `SHA256SUMS.txt`, `install.sh`, and a rendered Homebrew formula
+  (`pitchfork.rb`) from `packaging/homebrew/pitchfork.rb.tmpl` via
+  `scripts/render-homebrew-formula.mjs`.
 
 ## Local daemon
 
@@ -17,73 +50,81 @@ fk daemon restart
 fk daemon uninstall
 ```
 
-Install makes a persistent user service: systemd on Linux, launchd
-on macOS. For foreground use, run `fk serve` with no other daemon on
-that data directory.
+`install` creates a user service (systemd on Linux, launchd on macOS).
+For foreground use, run `fk serve` with no other daemon on that data
+directory.
 
 `PITCHFORK_DATA_DIR` overrides the default data directory. Use
-`fk settings path`, `fk settings edit`, and `fk settings validate`
-for `settings.json`. Daemon options beat environment variables, which
-beat settings, which beat defaults. The default host is loopback.
+`fk settings path`, `fk settings edit`, and `fk settings validate` for
+`settings.json`. Flags beat environment variables, which beat settings,
+which beat defaults. The default bind host is loopback (`127.0.0.1`).
 
-## Remote access
+## Remote access and fail-closed auth
 
-**Set authentication before you expose a listener.** Today, `fkd`
-accepts unauthenticated requests on a non-loopback bind when no token
-is set. The v0.1 target fails closed at startup without a token.
+`fkd` **fails closed** when bound to a non-loopback address without an
+API token. Startup refuses unless you set `PITCHFORK_API_TOKEN` or
+`PITCHFORK_API_TOKEN_FILE` (or explicitly pass
+`--unsafe-allow-unauthenticated-network` for local testing only).
 
-Give the daemon a strong random secret via `PITCHFORK_API_TOKEN` or
-point `PITCHFORK_API_TOKEN_FILE` at a private, nonempty file. A
-missing or empty file can leave authentication disabled. Keep secrets
-out of settings and command arguments. Supply the same token to
-remote clients and runners as a Bearer token. Test that an
-unauthenticated request to `/api/v1/approvals` returns HTTP 401
-before peers connect.
+If `PITCHFORK_API_TOKEN_FILE` is set to a missing, unreadable, or empty
+file, `fkd` exits loudly instead of starting without authentication.
+Keep secrets out of `settings.json` and command arguments. Supply the
+same Bearer token to remote clients (`servers.json` via `--token-file`
+or `--token-env`, Desktop Keychain, Mobile Keychain) and runners.
 
-Restrict inbound traffic to a private network such as Tailscale.
-MCP uses separate scoped tokens.
+Test that an unauthenticated request to `/api/v1/approvals` returns
+HTTP `401` before peers connect. Restrict inbound traffic to a private
+network such as Tailscale. MCP uses separate scoped tokens.
 
 ```sh
 : "${PITCHFORK_API_TOKEN:?load the API token first}"
 fk serve --host "${TAILSCALE_IP:?set the private address}" --port 4790
 ```
 
-On trusted peers, set the same address and token:
+On trusted peers:
 
 ```sh
-fk --url "http://$TAILSCALE_IP:4790"
-fk-runner --connect "ws://$TAILSCALE_IP:4790/hosts/ws" --host worker-a --provider codex
+fk servers add office "http://$TAILSCALE_IP:4790" --token-file ~/.config/pitchfork/office.token --use
+fk --server office ledger --limit 20
+
+# fk-runner authenticates independently of servers.json via PITCHFORK_API_TOKEN (or --token).
+PITCHFORK_API_TOKEN="$(cat ~/.config/pitchfork/office.token)" \
+  fk-runner --connect "ws://$TAILSCALE_IP:4790/hosts/ws" --host worker-a --provider codex
 ```
 
-The runner reconnects after disconnects. Use `--once` for one
-connection or stop it with `SIGINT` or `SIGTERM`. For on-demand SSH,
-configure an `sshHosts` entry with `sshTarget`, `providers`, and an
-optional `runnerBin`. See [Providers](providers.md).
+`fk-runner` does not read `servers.json`; pass its token through
+`PITCHFORK_API_TOKEN` or `--token`. See [CLI and TUI](cli-and-tui.md)
+for `servers.json` hardening (`0o600` atomic writes and
+FIFO/symlink-safe `tokenFile` reads).
 
 ## Secrets vault
 
 The `secrets` extension stores values in a `0600` vault file. Agents
-request a secret through a form; the value never enters chat. Do not
-print vault contents in logs or docs.
+request secrets through `ask_human(kind: "secret")` and masked entry in
+the Attention Dock. Values never enter chat history or logs.
+
+## Monologue cold-start default
+
+Internal Monologue starts **disabled** (`enabled: false`) on fresh
+installs. Enable it explicitly in Settings once you want periodic
+background sweeps. Existing installs with `enabled: true` keep their
+setting untouched. See [Wiki and Monologue](wiki-and-monologue.md).
 
 ## Backup and restore
 
 1. Pause writes where possible. Run `fk backup run`, `fk backup list`,
-   and `fk backup verify <id>`. Protect the archive like live data.
-   The `backup` extension uses `VACUUM INTO` with integrity checks per
-   database. Copying a live database alone can lose WAL data.
-2. To restore, stop the daemon and confirm it stays stopped. Preserve
-   the original directory. Extract a trusted archive into an empty
-   staging directory. Inspect `manifest.json` in the timestamped
-   folder. Use that folder's contents as a fresh data directory. Never
-   overlay old WAL or shared-memory files.
+   and `fk backup verify <id>`. The `backup` extension uses
+   `VACUUM INTO` with integrity checks per database. Copying a live
+   database alone can drop WAL data.
+2. To restore, stop `fkd` and confirm it stays stopped. Preserve the
+   original directory. Extract a trusted archive into an empty staging
+   directory, inspect `manifest.json`, and start from the fresh folder.
+   Never overlay old WAL or shared-memory files.
 3. If present, clone the committed Wiki history with
    `git clone "$RESTORED/wiki.bundle" "$RESTORED/wiki"`. Restore
-   external credentials separately. Check paths in settings before
-   startup.
-4. The archive omits `search.db`. Rebuild the FTS5 index offline,
-   then start the daemon on the restored directory and check history,
-   search, and Wiki contents.
+   external credentials separately.
+4. The archive omits `search.db`. Rebuild the FTS5 index offline, then
+   start `fkd` and verify history, search, and Wiki contents:
 
 ```sh
 node --input-type=module - "${RESTORED:?set restored directory}" <<'JS'
@@ -99,12 +140,14 @@ JS
 
 ## Troubleshooting
 
-- Client cannot attach: compare the socket and data directory in
-  daemon status with the client configuration.
-- HTTP 401: check the token in the running process environment.
-- Missing provider: check `/api/v1/providers` and the runner connection and
-  provider name.
-- Incomplete search: rebuild the index offline as above.
+- Client cannot attach: compare daemon status socket/data directory
+  with client config.
+- Refused startup on non-loopback host: set `PITCHFORK_API_TOKEN` or a
+  non-empty `PITCHFORK_API_TOKEN_FILE`.
+- HTTP `401`: check the Bearer token in the client profile or daemon
+  environment.
+- Missing provider: check `/api/v1/providers` and runner logs.
+- Incomplete search: rebuild `search.db` offline as shown above.
 - Stuck Worker: check `fk daemon logs -f` and `fk thread list`. A
   restart expires orphaned approvals and interrupts orphaned Workers.
   It never auto-approves a pending request.

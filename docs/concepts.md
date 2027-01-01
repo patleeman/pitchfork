@@ -1,7 +1,7 @@
 # Concepts
 
 Pitchfork keeps one continuous trunk. You talk on Main. Background work
-runs as Workers. History never rewrites.
+runs in isolated Workers. History never rewrites.
 
 ```mermaid
 flowchart TD
@@ -17,14 +17,15 @@ flowchart TD
 ## Main
 
 Main is one continuous conversation. It has no per-project reset. Use a
-Project filter to show only that project's turns. A Branch forks off
-Main for a side discussion. `/back` returns to Main and keeps the Branch
-open.
+Project filter in the left rail to show only that project's turns. A
+Branch forks off Main for a side discussion. `/back` returns to Main
+and keeps the Branch open.
 
 ## Branches and Workers
 
-A Branch is interactive. You steer it. A Worker is autonomous. It runs
-in an isolated Git worktree, reports back, and waits for verification.
+A Branch is interactive. You steer it directly. A Worker is autonomous.
+It runs in an isolated Git worktree, reports back, and waits for
+verification.
 
 | Role         | Job                                             |
 | ------------ | ----------------------------------------------- |
@@ -38,25 +39,27 @@ reviewers cannot land themselves.
 ## Projects
 
 A Project groups work in Main. Click a Project in the left rail to
-filter Main. The header strip shows state, delegated work, and the goal.
-Park a Project to quiet it. Done means finished.
+filter Main and clear its quiet-update dot. The inline header strip
+shows state (`Active`, `Parked`, or `Done`), delegated work, and the
+goal.
 
 ## Ledger
 
-The Ledger is append-only history. `fkd` writes events and never
-rewrites them. Clients read the Ledger to rebuild Main. Search indexes
-it, but the Ledger stays the source of truth.
+The Ledger is append-only history. `fkd` writes events to SQLite in WAL
+mode and never rewrites them. Triggers block updates and deletes. Search
+indexes the Ledger, but the Ledger stays the source of truth.
 
 ## Tree Wiki
 
-The Tree Wiki holds living rules in Git-backed Markdown. Agents inherit
-rules from ancestors. A leaf Worker cannot author root rules. See
+The Tree Wiki stores living rules as Git-backed Markdown. Pages inherit
+rules from their ancestors. A leaf Worker proposes edits upward and
+cannot author root rules directly. See
 [Wiki and Monologue](wiki-and-monologue.md).
 
 ## Trust and involvement
 
-Wiki pages set an involvement level. Pick the level before a task
-starts.
+Wiki pages can set an involvement level. Choose the level that fits the
+scope:
 
 | Level       | Meaning                                    |
 | ----------- | ------------------------------------------ |
@@ -64,24 +67,26 @@ starts.
 | `check-in`  | Confirm non-trivial plans and edits first. |
 | `deep-pair` | Approve step by step.                      |
 
-Always block for irreversible external actions, money, and destructive
-deletes. A higher level in a child page overrides a lower parent level.
+Always pause for irreversible external actions, money, and destructive
+deletes. A stricter level in a child page overrides a looser parent
+level.
 
 ## Communication in four tiers
 
-Route every agent-to-human message by whether you must answer it.
-See [Communication](communication.md) for the full contract.
+Route every agent message by whether it needs your acknowledgment. See
+[Communication](communication.md) for the full contract.
 
-| Tier        | Runs today                                      | v0.1 target                                        |
-| ----------- | ----------------------------------------------- | -------------------------------------------------- |
-| 0 Silent    | `<silent/>` in background replies; Ledger only. | `::silent` directive.                              |
-| 1 Chat      | Plain prose on Main.                            | Plain prose, at most one `::visual` card.          |
-| 2 Needs you | `ask_human` and inbox items.                    | `::ask{...}` plus `ask_human`; one Attention Dock. |
-| 3 Urgent    | Push notifications.                             | Tier 2 plus one merged push layer.                 |
+| Tier        | Behavior                                                                       |
+| ----------- | ------------------------------------------------------------------------------ |
+| 0 Silent    | `::silent` (or legacy `<silent/>`). Ledger only; no chat bubble.               |
+| 1 Chat      | Plain prose on Main, optional `::next`, and at most one `::visual` card.       |
+| 2 Needs you | `::ask{...}` or `ask_human` in the unified Attention Queue and Attention Dock. |
+| 3 Urgent    | Tier 2 with `urgent: true`, routed through push notifications and quiet-hours. |
 
 ## What Pitchfork is not
 
-Pitchfork has no standalone Inbox tab. It has no Scrubber. It has no
-`/tree` command. Those names appear in old notes only. Use the
-Attention Dock in the v0.1 target and the current inbox drawer in
-today's build.
+Pitchfork has no global task pool, no standalone Inbox tab, no Scrubber,
+and no `/tree` command. The built-in `tasks` extension is only the
+per-owner composer send-next queue. Use Projects and Pages for human
+tracking, and use the Attention Dock for items that need a decision,
+approval, secret, or notice acknowledgment.

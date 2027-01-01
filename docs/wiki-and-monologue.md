@@ -1,8 +1,8 @@
 # Wiki and Monologue
 
-The Tree Wiki is living memory. It is Git-backed Markdown. Agents
-inherit it automatically. Monologue keeps it and the Ledger tidy on
-its own.
+The Tree Wiki is living memory stored as Git-backed Markdown. Agents
+inherit rules automatically. Monologue is an optional background loop
+that keeps notes and escalates issues clearly.
 
 ## Taxonomy
 
@@ -36,34 +36,36 @@ tree.
 ## Mounts
 
 A Project mounts the pages it needs. A mount shows the inherited
-chain for that Project. Mounts keep a Worker from seeing unrelated
-project rules. They do not copy pages.
+chain for that Project without copying pages or leaking unrelated
+project rules to Workers.
 
 ## Wiki-cull
 
-`wiki-cull` is an autonomous extension. It scans the Wiki for stale,
-duplicate, or orphaned pages and proposes batches. A human approves
-the batch before any page changes. Root and `/monologue/` pages stay
-protected from deletion. Cull runs only after a proposal passes the
-linter.
+`wiki-cull` scans the Wiki for stale, duplicate, or orphaned pages and
+creates reviewable batches. Root and `/monologue/` pages are protected
+from deletion. Proposals must pass the linter before landing.
 
 ## Internal Monologue
 
-Monologue is a background loop. It reads the Ledger and the Wiki,
-writes short notes, and escalates only what needs a human. It stays
-silent by default: no chat bubble, no badge, Ledger only.
+Monologue starts **disabled** (`enabled: false`) on fresh installs.
+Enable it in Settings when you want periodic background sweeps.
+Existing installs with `enabled: true` keep their setting untouched.
 
-- **Two-round cap.** A Monologue loop runs at most two rounds, then
-  stops and reports. It does not spin.
-- **Silent sweeps.** Routine upkeep ends with a silent reply. It
-  writes to `/monologue/notes.md` and the Ledger.
-- **Roster and notes.** `/monologue/roster.md` lists standing
-  playbooks. `/monologue/notes.md` carries short notes between runs.
+When enabled, Monologue reads the Ledger and Wiki, writes short notes,
+and stays silent by default:
 
-> **Rolling out.** The v0.1 target routes Monologue escalations
-> through `ask_human` and the Attention Dock. Today, Monologue
-> notices appear inline in Desktop only. See
-> [Communication](communication.md).
+- **Two-round cap.** Loops run at most two rounds, then stop.
+- **Silent sweeps.** Routine upkeep replies `::silent` and writes to
+  `/monologue/notes.md` and the Ledger.
+- **Roster and notes.** `/monologue/roster.md` holds standing playbooks;
+  `/monologue/notes.md` carries short notes between runs.
+- **Escalation hierarchy.**
+  - Quiet handoffs to Main use `monologue_escalate_to_main` (at most 2
+    escalations per wake, with cooldown deduplication) for safe
+    `hands-off` ops issues or active-worker problems Main can handle
+    without interrupting you.
+  - Human-facing decisions and notices use `ask_human` (`kind: "notice"`
+    or `"decision"`, with `urgent: true` for Tier-3 push) in the
+    Attention Dock.
 
-Disable Monologue in Settings for a fresh install. Enable it after
-you trust the sweep behavior on your data.
+See [Communication](communication.md) for the Attention Dock contract.

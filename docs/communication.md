@@ -1,13 +1,8 @@
 # Communication
 
-Agents must ask when you have to answer. Route every message by one
-question: does it need your acknowledgment?
-
-> **Rolling out.** The four-tier contract below is the v0.1 target.
-> Today, `fk inbox` and the `Ctrl+A` drawer are live. The v0.1
-> migration adds `::ask`, `::silent`, one `attention_items` queue,
-> and the Attention Dock. Read the "Today" column before you rely on
-> a feature.
+Route every agent message by one question: does it need your answer or
+acknowledgment? The unified Attention Queue keeps open items visible
+until you act on them. Routine updates stay in prose or the Ledger.
 
 ## Four tiers
 
@@ -16,58 +11,70 @@ flowchart LR
   A[Agent or daemon event] --> B{Needs your answer?}
   B -- No, internal --> T0[Tier 0: Silent, Ledger only]
   B -- No, FYI --> T1[Tier 1: Chat, plain prose]
-  B -- Yes, chat question --> T2[Tier 2: Needs you]
-  B -- Yes, gate or secret --> T2
-  T2 -- urgent --> T3[Tier 3: Urgent, plus push]
+  B -- Yes, question or gate --> T2[Tier 2: Attention Queue + Dock]
+  T2 -- urgent: true --> T3[Tier 3: Dock + OS push]
 ```
 
-| Tier        | Today                                       | v0.1 target                                                                 |
-| ----------- | ------------------------------------------- | --------------------------------------------------------------------------- |
-| 0 Silent    | `<silent/>` fallback in background replies. | `::silent` or `::silent{reason="..."}`. Ledger only.                        |
-| 1 Chat      | Plain prose on Main.                        | Plain prose, optional `::next{btw="..."}`, at most one `::visual` card.     |
-| 2 Needs you | `ask_human`, `inbox_*` tools, inbox drawer. | `::ask{...}` in Main chat, eager `ask_human` for gates, one Attention Dock. |
-| 3 Urgent    | Push notifications.                         | Tier 2 plus one merged push layer with quiet hours and cooldown.            |
+| Tier        | Contract                                                                               |
+| ----------- | -------------------------------------------------------------------------------------- |
+| 0 Silent    | `::silent` or `::silent{reason="..."}` (legacy `<silent/>` accepted). Ledger only.     |
+| 1 Chat      | Plain prose on Main, optional `::next`, and at most one `::visual` card per reply.     |
+| 2 Needs you | `::ask{...}` or eager `ask_human` written to `attention_items` and shown in the Dock.  |
+| 3 Urgent    | Tier 2 with `urgent: true`. Triggers OS push (APNs or desktop) respecting quiet hours. |
 
 ## Who uses what
 
-| Caller                     | Routine                            | Question                                  | Blocker or secret                           |
-| -------------------------- | ---------------------------------- | ----------------------------------------- | ------------------------------------------- |
-| Main                       | Silent on wakeups; prose for FYIs. | End reply with `::ask{...}` (target).     | `ask_human` approval, secret, or urgent.    |
-| Monologue                  | Stay silent; write notes.          | `ask_human` decision or notice (target).  | `ask_human` notice with `urgent: true`.     |
-| Supervisors and extensions | Stay off Main; report to parent.   | `ask_human` decision or notice.           | `ask_human` approval or secret.             |
-| Leaf Workers               | Report to parent.                  | List open questions in the final summary. | Report the blocker; the parent promotes it. |
+| Caller                     | Routine                                   | Question or notice                               | Blocker or secret                                             |
+| -------------------------- | ----------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------- |
+| Main                       | `::silent` on intermediate wakeups.       | End reply with `::ask{...}` (max 4 choices).     | `ask_human` (`approval`, `secret`, `notice`).                 |
+| Monologue                  | Stay silent; write `/monologue/notes.md`. | `monologue_escalate_to_main` for quiet handoffs. | `ask_human` (`notice` / `decision`, optional `urgent: true`). |
+| Supervisors and extensions | Report to parent; stay off Main.          | `api.attention.create` or `ask_human`.           | `ask_human` (`approval` or `secret`).                         |
+| Leaf Workers               | Report to parent.                         | List open questions in the final summary.        | Report the blocker; parent promotes it.                       |
 
-A post-turn backstop (target, ~94 ms) catches plain-prose questions
-that omit `::ask`. It writes to the same queue. Nothing slips through
-because the model forgot a tool call.
+Workers cannot call `ask_human`. A post-turn backstop checks plain
+prose replies that forgot `::ask` and evaluates urgency through the
+active decision provider.
 
-## Attention Dock
+## Attention Queue and Dock
 
-The dock sits above the composer. It hides at zero open items. At
-rest it shows one item with `1 of N` and cycling arrows. Jump to the
-anchor message from the dock. Discuss tethers a reference pill to the
-composer without clearing the card.
+Every client—Desktop, Mobile, and `fk-rex`—renders the same
+Attention Dock above the composer backed by `GET /api/v1/attention` and
+live events:
 
-Actions by kind:
+- The dock hides when zero items are open.
+- At rest it shows one highest-priority item with `1 of N` cycling.
+- Four kinds are supported: `decision`, `approval`, `secret`, and
+  `notice`.
+- **Discuss tether:** Clicking **Discuss** attaches a `Discussing:`
+  reference pill to the composer. Sending a tethered reply resolves
+  `decision` and `notice` items. It keeps `approval` and `secret` gates
+  open until you explicitly approve, deny, or save the secret.
+- **Masked secret entry:** `secret` items render a masked field that
+  posts directly to `/api/v1/attention/:id/secret` and stores the value
+  in the `0600` vault. The value never enters chat history or logs.
 
-- Decision: option pills, Discuss, and Got it when non-blocking.
-- Notice: optional CTA, Discuss, Got it.
-- Approval: Approve and Deny, Discuss. Discuss keeps the gate open.
-- Secret: masked field and Save secret. The value never enters chat.
+Action endpoints: `POST /api/v1/attention/:id/answer`, `approve`,
+`ack`, `action`, and `secret`.
 
-The inline anchor card shows status in scrollback. When the dock holds
-the item, the anchor shows a link instead of duplicate buttons. A
-resolved item collapses to one audit line.
+## Composer queue only
 
-## Push
-
-The v0.1 target merges alerts, push, quiet hours, and cooldown into
-one layer. Urgent items break through quiet hours; non-urgent items
-wait. Today, check the current Settings tab before you change alert
-behavior.
+Pitchfork has no global task pool. The composer send-next queue holds
+follow-up messages for the current owner only (send now or queue while a
+turn runs). Track human workstreams with Projects and Pages.
 
 ## Visual cards
 
-At most one `::visual` card per reply (target). Multi-view frames use
-tabbed chips inside one card. Before/after diffs render side by side,
-never as a draggable split-curtain slider.
+Attach at most one compact `::visual` card per reply unless you ask
+for a full comparison gallery. Pack multiple frames into one card with
+tabbed chips (`::visual{blobs="...|..." labels="Dark|Light"}`), or show
+side-by-side diffs (`::visual{before="..." after="..."}`). Never use a
+draggable split-curtain slider.
+
+## Directives
+
+- `::ask{title="..." options="A|B" topic="..." urgent="false"}` opens a
+  decision in the Attention Dock (up to 4 options).
+- `::silent` or `::silent{reason="..."}` suppresses the chat bubble and
+  keeps the event in the Ledger.
+- Legacy `<silent/>` and `<silent>note</silent>` remain accepted for
+  backward compatibility.
