@@ -222,6 +222,17 @@ export type LedgerEntry = {
       summary: string;
     }
   | {
+      kind: "attention";
+      attentionId: string;
+      attentionKind: "decision" | "notice" | "approval" | "secret";
+      threadId: string;
+      topicId?: string;
+      status: "opened" | "resolved" | "expired" | "cancelled";
+      urgent?: boolean;
+      summary: string;
+      resolution?: string;
+    }
+  | {
       kind: "wiki_commit";
       gitCommit: string;
       paths: string[];
@@ -679,6 +690,18 @@ export interface MonologueConfigPatch {
   dailyTokenBudget?: number;
 }
 
+export type PushNotifySeverity = "info" | "warn" | "urgent";
+
+export interface PushNotificationsConfigPatch {
+  minSeverity?: PushNotifySeverity;
+  webhookUrl?: string;
+  command?: string;
+  quietStart?: string;
+  quietEnd?: string;
+  cooldownSec?: number;
+  bell?: boolean;
+}
+
 export interface MonologueStatusResponse {
   enabled: boolean;
   running: boolean;
@@ -935,6 +958,82 @@ export interface DesignDetail extends DesignSummary {
   comments: DesignComment[];
 }
 
+export type AttentionKind = "decision" | "notice" | "approval" | "secret";
+export type AttentionStatus =
+  | "open"
+  | "answered"
+  | "acknowledged"
+  | "approved"
+  | "denied"
+  | "fulfilled"
+  | "cancelled"
+  | "expired";
+export interface AttentionOption {
+  id: string;
+  label: string;
+  detail?: string;
+  style?: "primary" | "default" | "danger";
+}
+export interface AttentionAction {
+  label: string;
+  kind: "resume_monologue" | "retry_thread" | "open_url" | "custom_draft";
+  target?: string;
+}
+export interface AttentionSecretMeta {
+  name: string;
+  envFile?: string;
+  injectThreads: boolean;
+}
+export interface AttentionResolution {
+  optionId?: string;
+  text?: string;
+  decision?: "allow" | "allow_session" | "deny";
+  reason?: string;
+  actor: string;
+  method: string;
+}
+export interface AttentionItem {
+  id: string;
+  kind: AttentionKind;
+  source: string;
+  threadKey: string;
+  threadId: string | null;
+  segmentId: string | null;
+  topicId: string | null;
+  anchorEntryId: string | null;
+  anchorEntrySeq: number | null;
+  title: string;
+  body: string;
+  options: readonly AttentionOption[] | null;
+  action: AttentionAction | null;
+  secretMeta: AttentionSecretMeta | null;
+  blocking: boolean;
+  urgent: boolean;
+  dedupeKey: string | null;
+  cooldownUntil: string | null;
+  occurrenceCount: number;
+  status: AttentionStatus;
+  resolution: AttentionResolution | null;
+  legacyRef: string | null;
+  createdAt: string;
+  updatedAt: string;
+  resolvedAt: string | null;
+}
+export interface AttentionQueueCounts {
+  total: number;
+  perTopic: Record<string, number>;
+}
+export interface AttentionSnapshot {
+  items: AttentionItem[];
+  total: number;
+  perTopic: Record<string, number>;
+}
+export interface AttentionMutationResult {
+  item: AttentionItem;
+  counts?: AttentionQueueCounts;
+  summary?: string;
+}
+
 /** Events pushed over `WS /api/ws`. */
 export type ServerEvent =
   | {
@@ -1012,6 +1111,9 @@ export type ServerEvent =
   | { type: "wiki_proposal_created"; proposal: WikiProposalRecord }
   | { type: "wiki_proposal_resolved"; proposal: WikiProposalRecord }
   | { type: "inbox_updated" }
+  | { type: "attention_created"; item: AttentionItem; counts: AttentionQueueCounts }
+  | { type: "attention_updated"; item: AttentionItem; counts: AttentionQueueCounts }
+  | { type: "attention_resolved"; item: AttentionItem; counts: AttentionQueueCounts }
   | { type: "pages_updated" }
   | { type: "designs_updated" }
   | { type: "ledger_tagged"; tag: LedgerTag }

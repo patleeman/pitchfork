@@ -19,10 +19,14 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ackAttention,
   activeTurnsForOwner,
+  answerAttention,
   api,
+  approveAttention,
   attachFile,
   clearAttachments,
+  clearAttentionDiscuss,
   clearReplyTo,
   currentOwner,
   cycleReasoningLevel,
@@ -42,8 +46,10 @@ import {
   removeDraft,
   removeQueued,
   resetSession,
+  runAttentionAction,
   sendDrafts,
   sendMessage,
+  setAttentionDiscuss,
   setMainSurface,
   setMainViewMode,
   setOverlayOpen,
@@ -51,10 +57,12 @@ import {
   setTheme,
   setTopicFilter,
   stepOut,
+  submitAttentionSecret,
   switchModel,
   turnsStore,
   ui,
 } from "../lib/app";
+import { filterAttentionByTopics, sortAttentionItems } from "../lib/attention";
 import {
   appendComposerDraft,
   clearDraft,
@@ -108,7 +116,6 @@ import {
   type ComposerScreenshotMode,
   captureComposerScreenshot,
 } from "../lib/native";
-import { resolveActiveDecisionTrayFromLedger } from "../lib/next-tray";
 import { clearTypingTimers, recordComposerDictating, recordComposerTyping } from "../lib/presence";
 import {
   applyQueueOrder,
@@ -137,9 +144,9 @@ import { THEMES } from "../lib/themes";
 import { filterLiveTurnsForTopics, liveTurnAttributionKey } from "../lib/timeline";
 import { isTauri } from "../lib/transport";
 import type { QueuedMessage, StagedAttachment, Topic } from "../lib/types";
+import { AttentionDock } from "./composer/AttentionDock";
 import { ComposerEditor, type ComposerEditorHandle } from "./composer/ComposerEditor";
 import { MicDevicePicker } from "./composer/MicDevicePicker";
-import { NextDecisionTray } from "./composer/NextDecisionTray";
 import { SavedDraftsTray } from "./composer/SavedDraftsTray";
 import { type ComposerSendMode, SendSplitButton } from "./composer/SendSplitButton";
 import { ModelReasoningPicker } from "./ModelReasoningPicker";
@@ -363,7 +370,6 @@ export function Composer() {
   );
   const [busyQueueAction, setBusyQueueAction] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
-  const [dismissedTrayKey, setDismissedTrayKey] = useState<string | null>(null);
   const [thumbByHash, setThumbByHash] = useState<Record<string, string>>({});
   const dragDepthRef = useRef(0);
   const thumbUrlsRef = useRef<Record<string, string>>({});
@@ -443,32 +449,18 @@ export function Composer() {
     [branchId, queued, topicFilters],
   );
   const displayQueueGroups = useMemo(() => buildQueueDisplayGroups(visibleQueued), [visibleQueued]);
-  const activeTray = useMemo(
+  const attentionItems = useStore(data, (s) => s.attention);
+  const attentionDiscuss = useStore(ui, (s) => s.attentionDiscuss);
+  const dockItems = useMemo(
     () =>
-      branchId
-        ? null
-        : resolveActiveDecisionTrayFromLedger(ledger, dismissedTrayKey, {
-            topicFilters,
-            ledgerTags,
-          }),
-    [branchId, ledger, dismissedTrayKey, topicFilters, ledgerTags],
+      branchId ? [] : sortAttentionItems(filterAttentionByTopics(attentionItems, topicFilters)),
+    [branchId, attentionItems, topicFilters],
   );
-  const handleDraftTray = useCallback(
-    (draftText: string) => {
-      if (!draftText.trim()) return;
-      const incoming: ComposerSegment[] = [{ type: "text", text: draftText.trim() }];
-      const currentSegs =
-        editorRef.current?.getSegments() ?? segmentsByOwnerRef.current[owner] ?? [];
-      const merged = appendComposerSegments(currentSegs, incoming);
-      setSegmentsByOwner((map) => ({ ...map, [owner]: merged }));
-      setDraftsByOwner((map) => ({ ...map, [owner]: plainTextFromSegments(merged) }));
-      if (editorRef.current) {
-        editorRef.current.appendSegments(incoming);
-      }
-      requestAnimationFrame(() => editorRef.current?.focusEnd());
-    },
-    [owner],
-  );
+  const handleDiscuss = useCallback((item: import("../lib/types").AttentionItem) => {
+    setAttentionDiscuss({ id: item.id, title: item.title, kind: item.kind });
+    requestAnimationFrame(() => editorRef.current?.focusEnd());
+  }, []);
+  const handleClearDiscuss = useCallback(() => clearAttentionDiscuss(), []);
   const stagedAttachments = useStore(data, (s) => s.attachments[owner] ?? []);
   const reasoningLevel = useStore(data, (s) => s.reasoning[owner] ?? "");
   const drafts = useStore(ui, (s) => s.drafts);
@@ -547,8 +539,21 @@ export function Composer() {
   }, [topicPickerOpen]);
 
   useEffect(() => {
-    void owner;
-    void topicFiltersKey;
+    if (!attentionDiscuss) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.repeat) clearAttentionDiscuss();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [attentionDiscuss]);
+
+  const prevDiscussScopeRef = useRef(`${owner}\0${topicFiltersKey}`);
+  useEffect(() => {
+    const nextScope = `${owner}\0${topicFiltersKey}`;
+    if (prevDiscussScopeRef.current !== nextScope) {
+      prevDiscussScopeRef.current = nextScope;
+      clearAttentionDiscuss();
+    }
     if (queuedFeedbackTimerRef.current) {
       clearTimeout(queuedFeedbackTimerRef.current);
       queuedFeedbackTimerRef.current = null;
@@ -1578,10 +1583,13 @@ export function Composer() {
     setDraftsByOwner((map) => (map[submitOwner] ? { ...map, [submitOwner]: "" } : map));
     setSegmentsByOwner((map) => (map[submitOwner]?.length ? { ...map, [submitOwner]: [] } : map));
     editorRef.current?.setSegments([]);
+    const discussTether =
+      submitOwner === "main" && requestedMode === "immediate" ? ui.get().attentionDiscuss : null;
     const ok = await sendMessage(payloadText, submitOwner, {
       mode: requestedMode,
       ...(submitOwner === "main" ? { topicId: activeTopicId } : {}),
       ...(singleReplyEntryId ? { replyToEntryId: singleReplyEntryId } : {}),
+      ...(discussTether ? { replyToAttentionId: discussTether.id } : {}),
     });
     if (!ok) {
       const activeOwnerNow = ownerRef.current;
@@ -1623,8 +1631,8 @@ export function Composer() {
     const scopeUnchanged =
       ownerRef.current === submitOwner &&
       effectiveTopicFilters(ui.get()).join("\0") === submitTopicFiltersKey;
-    if (submitOwner === "main" && activeTray && scopeUnchanged) {
-      setDismissedTrayKey(activeTray.key);
+    if (discussTether && scopeUnchanged && ui.get().attentionDiscuss?.id === discussTether.id) {
+      clearAttentionDiscuss();
     }
     if (requestedMode === "queue" && scopeUnchanged) {
       setQueuedFeedback(true);
@@ -1942,12 +1950,27 @@ export function Composer() {
           </div>
         )}
 
-        {/* Pinned active ::next decision chips (single calm slot above composer) */}
-        {!branchId && !dictating && activeTray && (
-          <NextDecisionTray
-            tray={activeTray}
-            onDraft={handleDraftTray}
-            onDismiss={setDismissedTrayKey}
+        {/* Unified attention dock above composer (replaces NextDecisionTray) */}
+        {!branchId && !dictating && dockItems.length > 0 && (
+          <AttentionDock
+            items={dockItems}
+            onAnswer={(id, body) => answerAttention(id, body)}
+            onApprove={(id, decision) => approveAttention(id, decision)}
+            onAck={(id) => ackAttention(id)}
+            onAction={(id) => runAttentionAction(id)}
+            onSecret={(id, value) => submitAttentionSecret(id, value)}
+            onDiscuss={handleDiscuss}
+            onJump={(item) => {
+              if (item.anchorEntrySeq != null) {
+                ui.set({
+                  jump: {
+                    key: `e-${item.anchorEntrySeq}`,
+                    nonce: Date.now(),
+                    originLabel: item.title,
+                  },
+                });
+              }
+            }}
           />
         )}
 
@@ -2352,6 +2375,25 @@ export function Composer() {
             dragOver && "border-timeline-accent ring-1 ring-timeline-accent/40",
           )}
         >
+          {attentionDiscuss && owner === "main" && (
+            <div
+              className="flex min-w-0 items-center gap-1.5 border-b border-border-hairline px-3 py-1.5"
+              data-attention-discuss="true"
+            >
+              <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md border border-border bg-surface-recessed px-2 py-0.5 text-xs whitespace-nowrap text-foreground">
+                <span className="shrink-0 text-muted-foreground">Discussing:</span>
+                <span className="min-w-0 truncate font-medium">{attentionDiscuss.title}</span>
+              </span>
+              <button
+                type="button"
+                aria-label="Clear Discuss tether"
+                onClick={handleClearDiscuss}
+                className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-subtle-foreground hover:bg-state-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              >
+                <X className="size-3.5" />
+              </button>
+            </div>
+          )}
           {dragOver && (
             <div
               className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center gap-2 rounded-xl bg-background/90 text-xs font-medium text-foreground backdrop-blur-xs"

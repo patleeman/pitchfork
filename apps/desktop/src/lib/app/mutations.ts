@@ -10,19 +10,20 @@ import {
   type ThreadRecord,
 } from "../types";
 import {
-  refreshInbox,
+  refreshAttention,
   refreshStatusBoard,
   refreshTasks,
   refreshThreads,
   refreshTopics,
   refreshWikiCullBatches,
-  scheduleInboxRefresh,
+  scheduleAttentionRefresh,
   scheduleStatusBoardRefresh,
 } from "./connection";
 import { openThreadTab } from "./nav";
 import {
   api,
   attempt,
+  clearAttentionDiscuss,
   connRef,
   data,
   effectiveTopicFilters,
@@ -120,6 +121,9 @@ export async function sendMessage(
     ...(quotedText ? { quotedText } : {}),
     ...(activeTopicId ? { topicId: activeTopicId } : {}),
     ...(extraOptions?.mode ? { mode: extraOptions.mode } : {}),
+    ...(extraOptions?.replyToAttentionId
+      ? { replyToAttentionId: extraOptions.replyToAttentionId }
+      : {}),
   };
 
   const res = await attempt("Send failed", () => api().sendMessage(owner, trimmed, options));
@@ -381,7 +385,52 @@ export function activeWorkers(threads: Record<string, ThreadRecord>): ThreadReco
   return Object.values(threads).filter((t) => ACTIVE_STATUSES.includes(t.status));
 }
 
-// ----- approvals, inbox, wiki --------------------------------------------------------------
+// ----- unified attention queue -------------------------------------------------------------
+// Mutations update local state from the server response and refresh the queue;
+// SSE attention_* events keep it live between mutations. Secret values are
+// passed straight through and never stored in app state.
+function settleAttention(res: { item: import("../types").AttentionItem }) {
+  connRef.attentionMutationEpoch += 1;
+  data.set((s) => ({ attention: s.attention.filter((i) => i.id !== res.item.id) }));
+  if (ui.get().attentionDiscuss?.id === res.item.id) {
+    clearAttentionDiscuss();
+  }
+  scheduleAttentionRefresh();
+}
+
+export async function answerAttention(id: string, body: { optionId?: string; text?: string }) {
+  const res = await attempt("Could not answer", () => api().attentionAnswer(id, body));
+  if (res) settleAttention(res);
+  return res !== undefined;
+}
+export async function approveAttention(
+  id: string,
+  decision: "allow" | "allow_session" | "deny",
+  reason?: string,
+) {
+  const res = await attempt("Could not approve", () =>
+    api().attentionApprove(id, decision, reason),
+  );
+  if (res) settleAttention(res);
+  return res !== undefined;
+}
+export async function ackAttention(id: string) {
+  const res = await attempt("Could not acknowledge", () => api().attentionAck(id));
+  if (res) settleAttention(res);
+  return res !== undefined;
+}
+export async function runAttentionAction(id: string) {
+  const res = await attempt("Could not run action", () => api().attentionAction(id));
+  if (res) settleAttention(res);
+  return res !== undefined;
+}
+export async function submitAttentionSecret(id: string, value: string) {
+  const res = await attempt("Could not save secret", () => api().attentionSecret(id, value));
+  if (res) settleAttention(res);
+  return res !== undefined;
+}
+
+// ----- approvals, wiki --------------------------------------------------------------
 
 function decisionAuditLabel(response: InteractionResponse): string {
   if (response.kind === "user_question") {
@@ -415,7 +464,7 @@ export async function resolveApproval(id: string, response: InteractionResponse)
     return;
   }
   data.set((s) => ({ approvals: s.approvals.filter((a) => a.id !== id) }));
-  scheduleInboxRefresh();
+  scheduleAttentionRefresh();
 }
 
 export async function tagLedgerEntry(seq: number, patch: TagLedgerPatch): Promise<boolean> {
@@ -469,22 +518,7 @@ export async function decideProposal(
   );
   if (ok === undefined) return false;
   data.set((s) => ({ proposals: s.proposals.filter((p) => p.id !== id) }));
-  scheduleInboxRefresh();
-  return true;
-}
-
-export async function inboxAction(
-  id: string,
-  action: "snooze" | "dismiss" | "resolve",
-): Promise<boolean> {
-  const deferredUntil =
-    action === "snooze" ? new Date(Date.now() + 2 * 3_600_000).toISOString() : undefined;
-  const ok = await attempt("Inbox update failed", () =>
-    api().inboxAction(id, action, deferredUntil),
-  );
-  if (ok === undefined) return false;
-  await refreshInbox();
-  scheduleStatusBoardRefresh();
+  scheduleAttentionRefresh();
   return true;
 }
 
@@ -554,9 +588,6 @@ export async function dismissStatusItem(
       } else if (item.threadId) {
         await api().discard(item.threadId, "Dismissed by user");
       }
-      if (canonicalInboxId) {
-        await api().inboxAction(canonicalInboxId, "dismiss");
-      }
       return true;
     });
     if (!fallbackOk) {
@@ -569,7 +600,7 @@ export async function dismissStatusItem(
     }
   }
 
-  scheduleInboxRefresh();
+  scheduleAttentionRefresh();
   scheduleStatusBoardRefresh();
   return true;
 }
@@ -905,7 +936,7 @@ export async function applyWikiCullBatch(batchId: string): Promise<boolean> {
   if (!res) return false;
   removeLinkedCullApprovals(batchId, "Applied");
   await refreshWikiCullBatches();
-  scheduleInboxRefresh();
+  scheduleAttentionRefresh();
   const deleted = res.deletedPaths.length;
   if (deleted > 0) {
     notify(`Applied wiki cull (${deleted} ${deleted === 1 ? "page" : "pages"} deleted)`);
@@ -920,7 +951,7 @@ export async function dismissWikiCullBatch(batchId: string): Promise<boolean> {
   if (!res) return false;
   removeLinkedCullApprovals(batchId, "Dismissed");
   await refreshWikiCullBatches();
-  scheduleInboxRefresh();
+  scheduleAttentionRefresh();
   notify("Dismissed wiki cull batch");
   return true;
 }

@@ -11,6 +11,9 @@ import type { TonightSettings } from "../theme/tonight/settings";
 import { bytesToBase64, type RawResponse, type Transport } from "./transport";
 import type {
   ApprovalRecord,
+  AttentionItem,
+  AttentionMutationResult,
+  AttentionSnapshot,
   ClientActivityReport,
   ClientPresenceReport,
   ClientPresenceResponse,
@@ -22,9 +25,6 @@ import type {
   HealthResponse,
   HostFileRecord,
   HostFileWriteResult,
-  InboxReplyAction,
-  InboxReplyResult,
-  InboxSnapshot,
   InstalledSkill,
   InteractionResponse,
   LedgerEntry,
@@ -44,6 +44,7 @@ import type {
   ProactiveAttentionActionResponse,
   ProactiveAttentionResponse,
   ProviderStatus,
+  PushNotificationsConfigPatch,
   QueuedMessage,
   SearchHit,
   SegmentRecord,
@@ -150,6 +151,8 @@ export interface MessageOptions {
   quotedText?: string;
   topicId?: string;
   mode?: "immediate" | "queue";
+  /** Discuss tether: resolves decision/notice on send, keeps approval/secret open. */
+  replyToAttentionId?: string;
 }
 
 export interface TagLedgerPatch {
@@ -535,8 +538,47 @@ export class FkdClient {
     return this.get<{ entries: LedgerEntry[]; latestSeq: number }>(`/api/v1/ledger?${q}`);
   }
 
-  inbox() {
-    return this.get<InboxSnapshot>("/api/v1/inbox");
+  /** Unified attention queue. `topic_id` scopes to one Project; `status` defaults to open. */
+  attention(opts?: { topicId?: string; status?: string }) {
+    const q = new URLSearchParams();
+    if (opts?.topicId) q.set("topic_id", opts.topicId);
+    if (opts?.status) q.set("status", opts.status);
+    const suffix = q.toString() ? `?${q}` : "";
+    return this.get<AttentionSnapshot>(`/api/v1/attention${suffix}`);
+  }
+  attentionAnswer(id: string, body: { optionId?: string; text?: string }) {
+    return this.post<AttentionMutationResult>(
+      `/api/v1/attention/${encodeURIComponent(id)}/answer`,
+      body,
+    );
+  }
+  attentionApprove(id: string, decision: "allow" | "allow_session" | "deny", reason?: string) {
+    return this.post<AttentionMutationResult>(
+      `/api/v1/attention/${encodeURIComponent(id)}/approve`,
+      {
+        decision,
+        ...(reason ? { reason } : {}),
+      },
+    );
+  }
+  attentionAck(id: string) {
+    return this.post<AttentionMutationResult>(
+      `/api/v1/attention/${encodeURIComponent(id)}/ack`,
+      {},
+    );
+  }
+  attentionAction(id: string) {
+    return this.post<AttentionMutationResult>(
+      `/api/v1/attention/${encodeURIComponent(id)}/action`,
+      {},
+    );
+  }
+  /** Secret values go only to the vault endpoint; never logged or kept in app state. */
+  attentionSecret(id: string, value: string) {
+    return this.post<AttentionMutationResult>(
+      `/api/v1/attention/${encodeURIComponent(id)}/secret`,
+      { value },
+    );
   }
 
   statusBoard() {
@@ -644,19 +686,6 @@ export class FkdClient {
 
   tagLedger(seq: number, patch: TagLedgerPatch) {
     return this.post<{ ok?: boolean; tag?: LedgerTag }>(`/api/v1/ledger/${seq}/tag`, patch);
-  }
-
-  inboxAction(id: string, action: "snooze" | "dismiss" | "resolve", deferredUntil?: string) {
-    return this.post(`/api/v1/inbox/${encodeURIComponent(id)}/${action}`, {
-      ...(deferredUntil ? { deferredUntil } : {}),
-    });
-  }
-
-  replyInbox(id: string, text: string, action: InboxReplyAction = "reply") {
-    return this.post<InboxReplyResult>(`/api/v1/inbox/${encodeURIComponent(id)}/reply`, {
-      text,
-      action,
-    });
   }
 
   createTopic(input: {
@@ -772,6 +801,15 @@ export class FkdClient {
     return this.patchSettings({ extensions: { monologue: patch } });
   }
 
+  /**
+   * Persists unified push notification settings under `settings.extensions["push-notifications"]`.
+   */
+  updatePushNotificationsConfig(
+    patch: PushNotificationsConfigPatch,
+  ): Promise<{ settings: Record<string, unknown> }> {
+    return this.patchSettings({ extensions: { "push-notifications": patch } });
+  }
+
   runMonologue(reason?: string): Promise<MonologueRunResult> {
     return this.post<MonologueRunResult>("/api/v1/monologue/run", reason ? { reason } : {});
   }
@@ -849,6 +887,7 @@ export class FkdClient {
       ...(options.quotedText ? { quotedText: options.quotedText } : {}),
       ...(options.topicId ? { topicId: options.topicId } : {}),
       ...(options.mode ? { mode: options.mode } : {}),
+      ...(options.replyToAttentionId ? { replyToAttentionId: options.replyToAttentionId } : {}),
     };
     return this.post<SendMessageResult>(path, { text, async: true, ...extra });
   }

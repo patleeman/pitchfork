@@ -2,15 +2,12 @@ import { createElement, isValidElement, type ReactElement, type ReactNode } from
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { appendComposerDraft } from "../src/components/Composer";
-import { NextDecisionTray } from "../src/components/composer/NextDecisionTray";
 import { NextCard } from "../src/components/NextCard";
 import {
   cleanAssistantStreamingText,
   type NextDirective,
   parseNextDirective,
 } from "../src/lib/next-directive";
-import { resolveActiveDecisionTray } from "../src/lib/next-tray";
-import type { TimelineItem } from "../src/lib/timeline";
 import { buildAgentRepliesPatch, extractNextRowEnabled } from "../src/tabs/SettingsTab";
 
 function collectButtons(node: ReactNode, out: ReactElement<Record<string, unknown>>[] = []) {
@@ -156,54 +153,6 @@ describe("NextCard (flattened scrollback btw notes)", () => {
     expect(onDraft).toHaveBeenCalledWith("Update mapping: a -> b mapping drops defaults");
     expect(onDraft).toHaveBeenCalledWith("Ignore: a -> b mapping drops defaults");
     expect(onDraft).toHaveBeenCalledWith("Tell me more about: README mentions an older flag.");
-  });
-});
-
-describe("NextDecisionTray (pinned above composer)", () => {
-  it("renders reply and do chips plus a quiet dismiss button and drafts/dismisses cleanly", () => {
-    const items: TimelineItem[] = [
-      {
-        type: "assistant",
-        key: "e-10",
-        seq: 10,
-        at: "2026-12-28T10:00:00.000Z",
-        text: 'Pick a path\n::next{summary="Choose merge mode" reply="Fast-forward | Squash" do="Review diff"}',
-      },
-    ];
-    const tray = resolveActiveDecisionTray(items);
-    expect(tray).not.toBeNull();
-    if (!tray) return;
-
-    const html = renderToStaticMarkup(
-      createElement(NextDecisionTray, { tray, onDraft: vi.fn(), onDismiss: vi.fn() }),
-    );
-    expect(html).toContain('data-next-decision-tray="true"');
-    expect(html).toContain('data-next-tray-key="e-10"');
-    expect(html).toContain("Choose merge mode");
-    expect(html).toContain("Fast-forward");
-    expect(html).toContain("Squash");
-    expect(html).toContain("Review diff");
-    expect(html).toContain('data-next-tray-dismiss=""');
-
-    const onDraft = vi.fn();
-    const onDismiss = vi.fn();
-    const trayFn = (
-      NextDecisionTray as unknown as {
-        type: (p: {
-          tray: typeof tray;
-          onDraft: (s: string) => void;
-          onDismiss: (k: string) => void;
-        }) => ReactNode;
-      }
-    ).type;
-    const buttons = collectButtons(trayFn({ tray, onDraft, onDismiss }));
-    for (const button of buttons) {
-      (button.props.onClick as (() => void) | undefined)?.();
-    }
-    expect(onDraft).toHaveBeenCalledWith("Fast-forward");
-    expect(onDraft).toHaveBeenCalledWith("Squash");
-    expect(onDraft).toHaveBeenCalledWith("Review diff");
-    expect(onDismiss).toHaveBeenCalledWith("e-10");
   });
 });
 

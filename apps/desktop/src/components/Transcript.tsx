@@ -51,6 +51,7 @@ import {
   turnsStore,
   ui,
 } from "../lib/app";
+import { attentionKindLabel } from "../lib/attention";
 import { type JumpBackEntry, pushBackstack } from "../lib/backstack";
 import { hasInlineSerializedQuotes, parseUserMessageParts } from "../lib/composer-pills";
 import { isDocumentFindOpen } from "../lib/document-find";
@@ -97,7 +98,7 @@ import {
 import { type ApprovalRecord, normalizeRequest, type ThreadRecord, type Topic } from "../lib/types";
 import { countVisualDirectiveOccurrences } from "../lib/visual-directive";
 import { formatShortWikiName, resolveWikiCullApproval, stripCullBatchIds } from "../lib/wiki-cull";
-import { ActionButton, StatusDot } from "../ui";
+import { StatusDot } from "../ui";
 import { DiffBox } from "./DiffBox";
 import { InlineFindBar } from "./transcript/InlineFindBar";
 import { LiveTurnRow } from "./transcript/LiveTurnRow";
@@ -230,8 +231,8 @@ function estimateHeight(item: DisplayItem, widthBucket: number): number {
       return 34;
     case "quiet_update":
       return 36;
-    case "monologue_notice":
-      return 118;
+    case "attention_anchor":
+      return 40;
     case "activity_group":
       return 32;
     case "user": {
@@ -1289,153 +1290,39 @@ const QuietUpdateRow = memo(function QuietUpdateRow({
   );
 });
 
-const MonologueNoticeCard = memo(function MonologueNoticeCard({
+const AttentionAnchorRow = memo(function AttentionAnchorRow({
   item,
   timeText,
   isPulsing,
 }: {
-  item: Extract<DisplayItem, { type: "monologue_notice" }>;
+  item: Extract<DisplayItem, { type: "attention_anchor" }>;
   timeText: string;
   isPulsing: boolean;
 }) {
-  const { notice } = item;
-  const dismissedMap = useStore(data, (s) => s.dismissedNoticeIds);
-  const resumedMap = useStore(data, (s) => s.resumedNoticeIds);
-  const [busy, setBusy] = useState(false);
-
-  const isResumed = Boolean(resumedMap[notice.noticeId]);
-  const isDismissed = isResumed || Boolean(dismissedMap[notice.noticeId]);
-  const isTier3 = notice.tier === 3 || notice.severity === "urgent";
-
-  const handleDismiss = async () => {
-    setBusy(true);
-    try {
-      data.set((s) => ({
-        dismissedNoticeIds: { ...s.dismissedNoticeIds, [notice.noticeId]: true },
-      }));
-      await api().dismissMonologueNotice(notice.noticeId);
-    } catch (err) {
-      data.set((s) => {
-        const next = { ...s.dismissedNoticeIds };
-        delete next[notice.noticeId];
-        return { dismissedNoticeIds: next };
-      });
-      notify(err instanceof Error ? err.message : "Could not dismiss notice", "error");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleResume = async () => {
-    const loopKey = notice.loopKey;
-    if (!loopKey) return;
-    setBusy(true);
-    try {
-      await api().resumeMonologueLoop(loopKey);
-      data.set((s) => ({
-        resumedNoticeIds: { ...s.resumedNoticeIds, [notice.noticeId]: true },
-        dismissedNoticeIds: { ...s.dismissedNoticeIds, [notice.noticeId]: true },
-      }));
-      notify(`Resumed ${loopKey}`);
-    } catch (err) {
-      notify(err instanceof Error ? err.message : `Could not resume ${loopKey}`, "error");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  if (isDismissed) {
-    return (
-      <div
-        data-monologue-notice={notice.noticeId}
-        data-notice-tier={String(notice.tier)}
-        data-notice-state={isResumed ? "resumed" : "dismissed"}
-        className={cn(
-          "my-1.5 flex items-center gap-2 rounded-[10px] border border-border-hairline bg-surface-recessed/40 px-3 py-1.5 text-[12px] text-subtle-foreground transition-colors",
-          isPulsing && "bg-surface-attention/30",
-        )}
-      >
-        <StatusDot tone="muted" />
-        <span className="shrink-0 font-medium text-muted-foreground">Monologue</span>
-        <span className="text-subtle-foreground" aria-hidden="true">
-          ·
-        </span>
-        <span className="min-w-0 flex-1 truncate">{notice.title}</span>
-        <span className="shrink-0 text-[11px]">{isResumed ? "Resumed" : "Dismissed"}</span>
-        <span className="shrink-0 text-[11px] tabular-nums">{timeText}</span>
-      </div>
-    );
-  }
-
+  const open = item.status === "opened";
   return (
-    <section
-      aria-label={`Monologue notice: ${notice.title}`}
-      data-monologue-notice={notice.noticeId}
-      data-notice-tier={String(notice.tier)}
-      data-notice-state="active"
+    <div
+      data-item-key={item.key}
+      data-attention-anchor={item.attentionId}
+      data-anchor-state={open ? "open" : "resolved"}
       className={cn(
-        "my-2 rounded-[10px] border border-border-seam bg-surface-recessed px-3.5 py-3 transition-colors",
-        isPulsing && "bg-surface-attention/35",
+        "my-1.5 flex min-w-0 items-center gap-2 rounded-[10px] border border-border-hairline bg-surface-recessed/40 px-3 py-1.5 text-[12px] text-subtle-foreground transition-colors",
+        isPulsing && "bb-search-flash bg-surface-attention/35",
       )}
     >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-1.5 text-[11.5px] text-muted-foreground">
-          <StatusDot tone={isTier3 ? "danger" : "warning"} />
-          <span className="font-medium">Monologue</span>
-          {item.topicTitle && (
-            <>
-              <span className="text-subtle-foreground">·</span>
-              <span className="truncate text-subtle-foreground">{item.topicTitle}</span>
-            </>
-          )}
-          {isTier3 && (
-            <>
-              <span className="text-subtle-foreground">·</span>
-              <span className="text-[var(--sem-danger)]">Urgent</span>
-            </>
-          )}
-        </div>
-        <span className="shrink-0 text-[11px] text-subtle-foreground tabular-nums">{timeText}</span>
-      </div>
-      <div className="mt-1 text-[13.5px] font-semibold tracking-tight text-heading-ink">
-        {notice.title}
-      </div>
-      <p className="mt-0.5 line-clamp-2 text-[12.5px] leading-relaxed text-muted-foreground">
-        {notice.body}
-      </p>
-      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-        {notice.kind === "loop_halted" && notice.loopKey ? (
-          <ActionButton
-            variant="secondary"
-            size="xs"
-            disabled={busy}
-            data-monologue-notice-resume=""
-            onClick={() => void handleResume()}
-          >
-            <span>{busy ? "Resuming…" : "Resume"}</span>
-          </ActionButton>
-        ) : notice.nextAction ? (
-          <ActionButton
-            variant="secondary"
-            size="xs"
-            disabled={busy}
-            data-monologue-notice-action=""
-            onClick={() => draftComposerText(notice.nextAction!)}
-          >
-            <span>{notice.nextAction}</span>
-          </ActionButton>
-        ) : null}
-        <ActionButton
-          variant="ghost"
-          size="xs"
-          disabled={busy}
-          data-monologue-notice-dismiss=""
-          onClick={() => void handleDismiss()}
-        >
-          <span>Dismiss</span>
-        </ActionButton>
-      </div>
-    </section>
+      <StatusDot tone={open ? (item.urgent ? "danger" : "warning") : "muted"} />
+      <span className="shrink-0 font-medium text-muted-foreground">
+        {attentionKindLabel(item.attentionKind)}
+      </span>
+      <span className="shrink-0 text-subtle-foreground" aria-hidden="true">
+        ·
+      </span>
+      <span className="min-w-0 flex-1 truncate">{item.summary}</span>
+      <span className="shrink-0 whitespace-nowrap">
+        {open ? "Waiting in queue above" : (item.resolution ?? "Resolved")}
+      </span>
+      <span className="shrink-0 text-[11px] tabular-nums">{timeText}</span>
+    </div>
   );
 });
 
@@ -2377,8 +2264,8 @@ const TranscriptRow = memo(function TranscriptRow({
     case "quiet_update":
       return <QuietUpdateRow item={item} timeText={timeText} isPulsing={isPulsing} />;
 
-    case "monologue_notice":
-      return <MonologueNoticeCard item={item} timeText={timeText} isPulsing={isPulsing} />;
+    case "attention_anchor":
+      return <AttentionAnchorRow item={item} timeText={timeText} isPulsing={isPulsing} />;
 
     case "activity_group":
       return <ActivityGroupRow item={item} isPulsing={isPulsing} />;

@@ -472,11 +472,13 @@ export type TimelineItem =
       topicTitle?: string;
     })
   | (Base & {
-      type: "monologue_notice";
-      entryId: string;
-      notice: MonologueNoticeMeta;
-      topicId?: string;
-      topicTitle?: string;
+      type: "attention_anchor";
+      attentionId: string;
+      attentionKind: "decision" | "notice" | "approval" | "secret";
+      status: "opened" | "resolved" | "expired" | "cancelled";
+      urgent?: boolean;
+      summary: string;
+      resolution?: string;
     })
   | (Base & {
       type: "seam";
@@ -1219,9 +1221,12 @@ export function buildMainTimeline(input: MainTimelineInput): TimelineItem[] {
       if (tag.undone || !tag.topicId) return false;
       return filterIdSet.has(tag.topicId);
     }
-    // Direct Project topicId (e.g. Monologue notices, scoped sends, and quiet updates) is authoritative.
+    // Direct Project topicId (e.g. Monologue notices, scoped sends, attention anchors, and quiet updates) is authoritative.
     if (entry.kind === "message" && entry.monologueNotice?.topicId) {
       return filterIdSet.has(entry.monologueNotice.topicId);
+    }
+    if (entry.kind === "attention" && entry.topicId) {
+      return filterIdSet.has(entry.topicId);
     }
     if (entry.kind === "message" && entry.topicId) {
       return filterIdSet.has(entry.topicId);
@@ -1231,9 +1236,10 @@ export function buildMainTimeline(input: MainTimelineInput): TimelineItem[] {
       if (filterThreadSet.has(tid)) return true;
       if (threadToTopic.has(tid)) return false;
     }
-    // Never leak untagged Monologue notices, quiet updates, approvals, or wiki commits via coarse seq windows.
+    // Never leak untagged Monologue notices, quiet updates, attention anchors, approvals, or wiki commits via coarse seq windows.
     if (
       entry.kind === "approval" ||
+      entry.kind === "attention" ||
       entry.kind === "wiki_commit" ||
       (entry.kind === "message" &&
         (entry.visibility === "quiet" || entry.quiet === true || Boolean(entry.monologueNotice)))
@@ -1317,7 +1323,15 @@ export function buildMainTimeline(input: MainTimelineInput): TimelineItem[] {
     .sort((a, b) => (a.ledgerSeq ?? 0) - (b.ledgerSeq ?? 0));
   let chapterIdx = 0;
 
-  // Collapse approval request/resolve pairs into one item at the request.
+  // Collapse attention/approval lifecycle pairs into one row at their original creation event.
+  const attentionFirst = new Map<string, Extract<LedgerEntry, { kind: "attention" }>>();
+  const attentionFinal = new Map<string, Extract<LedgerEntry, { kind: "attention" }>>();
+  for (const entry of ordered) {
+    if (entry.kind === "attention") {
+      if (!attentionFirst.has(entry.attentionId)) attentionFirst.set(entry.attentionId, entry);
+      attentionFinal.set(entry.attentionId, entry);
+    }
+  }
   const approvalFinal = new Map<string, Extract<LedgerEntry, { kind: "approval" }>>();
   for (const entry of ordered) {
     if (entry.kind === "approval") approvalFinal.set(entry.approvalId, entry);
@@ -1500,17 +1514,22 @@ export function buildMainTimeline(input: MainTimelineInput): TimelineItem[] {
         const tag = ledgerTags[entry.seq];
         const topic = resolveTopic(entry);
         if (entry.monologueNotice) {
-          const noticeTopicId = entry.monologueNotice.topicId ?? topic?.id ?? entry.topicId;
           items.push({
             ...base,
-            type: "monologue_notice",
-            entryId: entry.id,
-            notice: entry.monologueNotice,
-            ...(topic
-              ? { topicId: topic.id, topicTitle: topic.title }
-              : noticeTopicId
-                ? { topicId: noticeTopicId }
-                : {}),
+            type: "attention_anchor",
+            attentionId: entry.monologueNotice.noticeId,
+            attentionKind: "notice",
+            status: "resolved",
+            ...(entry.monologueNotice.tier === 3 || entry.monologueNotice.severity === "urgent"
+              ? { urgent: true }
+              : {}),
+            summary: entry.monologueNotice.title,
+            resolution:
+              entry.monologueNotice.kind === "loop_halted"
+                ? "Halted"
+                : entry.monologueNotice.kind === "deadline"
+                  ? "Deadline"
+                  : "Logged",
           });
           break;
         }
@@ -1682,6 +1701,22 @@ export function buildMainTimeline(input: MainTimelineInput): TimelineItem[] {
           summary: entry.summary,
           status: final.status,
           ...(final.decision ? { decision: final.decision } : {}),
+        });
+        break;
+      }
+      case "attention": {
+        const first = attentionFirst.get(entry.attentionId);
+        if (!first || first.seq !== entry.seq) break; // one anchor per item, at original creation event
+        const final = attentionFinal.get(entry.attentionId) ?? entry;
+        items.push({
+          ...base,
+          type: "attention_anchor",
+          attentionId: entry.attentionId,
+          attentionKind: first.attentionKind,
+          status: final.status,
+          ...((final.urgent ?? first.urgent) ? { urgent: true } : {}),
+          summary: final.summary || first.summary,
+          ...(final.resolution ? { resolution: final.resolution } : {}),
         });
         break;
       }

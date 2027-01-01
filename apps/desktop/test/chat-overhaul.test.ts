@@ -6,12 +6,7 @@ import { WorkerCard } from "../src/components/Transcript";
 import transcriptSrc from "../src/components/Transcript.tsx?raw";
 import { AssistantMessageContent } from "../src/components/transcript/shared";
 import { data } from "../src/lib/app";
-import {
-  resolveActiveDecisionTray,
-  resolveActiveDecisionTrayFromLedger,
-  resolveLatestBtwKey,
-  resolveTranscriptMessageMeta,
-} from "../src/lib/next-tray";
+import { resolveLatestBtwKey, resolveTranscriptMessageMeta } from "../src/lib/next-tray";
 import { buildMainTimeline, buildThreadTimeline, searchTimelineItems } from "../src/lib/timeline";
 import type { LedgerEntry, ThreadEvent } from "../src/lib/types";
 import shellCss from "../src/styles/shell.css?raw";
@@ -26,93 +21,6 @@ afterEach(() => {
 });
 
 describe("conversational Desktop chat overhaul", () => {
-  it("pins unanswered ::next decision chips above composer and clears on reply, dismiss, or newer chips", () => {
-    const ledger: LedgerEntry[] = [
-      {
-        seq: 1,
-        id: "m1",
-        actor: "human",
-        createdAt: T0,
-        refs: [],
-        kind: "message",
-        role: "human",
-        text: "How should we ship?",
-      },
-      {
-        seq: 2,
-        id: "m2",
-        actor: "main",
-        createdAt: T1,
-        refs: [],
-        kind: "message",
-        role: "assistant",
-        text: 'Ready to ship.\n::next{reply="Ship now | Hold" do="Add notes"}',
-      },
-    ];
-
-    const tray = resolveActiveDecisionTrayFromLedger(ledger);
-    expect(tray?.key).toBe("e-2");
-    expect(tray?.replies.map((c) => c.label)).toEqual(["Ship now", "Hold"]);
-    expect(tray?.asks.map((c) => c.label)).toEqual(["Add notes"]);
-
-    // Dismissing hides the active tray.
-    expect(resolveActiveDecisionTrayFromLedger(ledger, "e-2")).toBeNull();
-
-    // Quiet assistant follow-up with no fresh chips keeps the unanswered tray visible.
-    const withQuietFollowUp: LedgerEntry[] = [
-      ...ledger,
-      {
-        seq: 3,
-        id: "m3",
-        actor: "main",
-        createdAt: T2,
-        refs: [],
-        kind: "message",
-        role: "assistant",
-        text: "Checking status quietly.",
-      },
-    ];
-    expect(resolveActiveDecisionTrayFromLedger(withQuietFollowUp)?.key).toBe("e-2");
-
-    // Newer assistant turn with fresh chips replaces the dismissed older tray.
-    const withFreshChips: LedgerEntry[] = [
-      ...withQuietFollowUp,
-      {
-        seq: 4,
-        id: "m4",
-        actor: "main",
-        createdAt: T2,
-        refs: [],
-        kind: "message",
-        role: "assistant",
-        text: 'Updated options.\n::next{reply="Deploy A | Deploy B"}',
-      },
-    ];
-    expect(resolveActiveDecisionTrayFromLedger(withFreshChips, "e-2")?.key).toBe("e-4");
-    expect(
-      resolveActiveDecisionTrayFromLedger(withFreshChips, "e-2")?.replies.map((c) => c.label),
-    ).toEqual(["Deploy A", "Deploy B"]);
-
-    // Replying as the user clears the tray completely.
-    const answered: LedgerEntry[] = [
-      ...withFreshChips,
-      {
-        seq: 5,
-        id: "m5",
-        actor: "human",
-        createdAt: T2,
-        refs: [],
-        kind: "message",
-        role: "human",
-        text: "Deploy A",
-      },
-    ];
-    expect(resolveActiveDecisionTrayFromLedger(answered)).toBeNull();
-    expect(
-      resolveActiveDecisionTray(buildMainTimeline({ ledger: answered, threads: {} })),
-    ).toBeNull();
-  });
-
   it("hides superseded btw notes once a newer btw turn or human reply follows", () => {
     const ledger: LedgerEntry[] = [
       {
@@ -365,7 +273,7 @@ describe("conversational Desktop chat overhaul", () => {
     expect([...meta.modelChangedKeys]).toEqual(["e-3"]);
     expect([...meta.timeGapKeys]).toEqual(["e-3"]);
 
-    expect(composerSrc).toContain("<NextDecisionTray");
+    expect(composerSrc).toContain("<AttentionDock");
     expect(composerSrc).toContain("<SendSplitButton");
     expect(composerSrc).not.toContain("data-send-mode-toggle");
     expect(composerSrc).not.toContain("setSendMode");
@@ -431,47 +339,7 @@ describe("conversational Desktop chat overhaul", () => {
       },
     };
 
-    // Unfiltered Main sees answered (null) after seq 3.
-    expect(resolveActiveDecisionTrayFromLedger(ledger, null)).toBeNull();
-
-    // Job search still sees its own unanswered tray; docs.site turn/reply does not bleed or clear it.
-    const jobTray = resolveActiveDecisionTrayFromLedger(ledger, null, {
-      topicFilters: ["top_job"],
-      ledgerTags,
-    });
-    expect(jobTray?.key).toBe("e-1");
-    expect(jobTray?.replies.map((c) => c.label)).toEqual(["Apply", "Wait"]);
-
-    // Topic with no matching tray sees null even when another topic has fresh chips.
-    expect(
-      resolveActiveDecisionTrayFromLedger(ledger.slice(0, 2), null, {
-        topicFilters: ["top_other"],
-        ledgerTags,
-      }),
-    ).toBeNull();
-
-    // Undone tag hides the tray instead of falling back to entry.topicId.
-    const undoneTags = {
-      1: { ...ledgerTags[1], undone: true },
-    };
-    const withDirectTopic: LedgerEntry = {
-      seq: 1,
-      id: "a1",
-      actor: "main",
-      createdAt: T0,
-      refs: [],
-      kind: "message",
-      role: "assistant",
-      topicId: "top_job",
-      text: 'Job search options.\n::next{reply="Apply | Wait"}',
-    };
-    expect(
-      resolveActiveDecisionTrayFromLedger([withDirectTopic], null, {
-        topicFilters: ["top_job"],
-        ledgerTags: undoneTags,
-      }),
-    ).toBeNull();
-    // Composer clears queuedFeedback and guards post-await tray dismissal on owner/topic scope changes.
+    // Composer clears queuedFeedback/discuss tether and guards post-await clearing on owner/topic scope changes.
     expect(composerSrc).toContain("}, [owner, topicFiltersKey]);");
     expect(composerSrc).toContain(
       'effectiveTopicFilters(ui.get()).join("\\0") === submitTopicFiltersKey',

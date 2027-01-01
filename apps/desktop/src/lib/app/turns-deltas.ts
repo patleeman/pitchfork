@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { applyAttentionEvent } from "../attention";
 import { isTauri } from "../transport";
 import type { ServerEvent, StatusSnapshot } from "../types";
 import { handleDesktopBundleUpdated } from "../ui-bundle";
@@ -8,10 +9,20 @@ import {
   refreshThreads,
   refreshTopics,
   refreshWikiCullBatches,
-  scheduleInboxRefresh,
+  scheduleAttentionRefresh,
   scheduleStatusBoardRefresh,
 } from "./connection";
-import { type DataState, data, type LiveTurn, mergeThreadMeta, notify, turnsStore } from "./state";
+import {
+  clearAttentionDiscuss,
+  connRef,
+  type DataState,
+  data,
+  type LiveTurn,
+  mergeThreadMeta,
+  notify,
+  turnsStore,
+  ui,
+} from "./state";
 
 const pendingText = new Map<string, string>();
 const pendingThinking = new Map<string, string>();
@@ -408,25 +419,38 @@ export function handleEvent(event: ServerEvent): void {
       data.set((s) => ({
         approvals: [...s.approvals.filter((a) => a.id !== event.approval.id), event.approval],
       }));
-      scheduleInboxRefresh();
+      scheduleAttentionRefresh();
       break;
     case "approval_resolved":
       data.set((s) => ({ approvals: s.approvals.filter((a) => a.id !== event.approval.id) }));
-      scheduleInboxRefresh();
+      scheduleAttentionRefresh();
       break;
     case "wiki_proposal_created":
       data.set((s) => ({
         proposals: [...s.proposals.filter((p) => p.id !== event.proposal.id), event.proposal],
       }));
-      scheduleInboxRefresh();
+      scheduleAttentionRefresh();
       break;
     case "wiki_proposal_resolved":
       data.set((s) => ({ proposals: s.proposals.filter((p) => p.id !== event.proposal.id) }));
-      scheduleInboxRefresh();
+      scheduleAttentionRefresh();
       break;
     case "inbox_updated":
-      scheduleInboxRefresh();
+      scheduleAttentionRefresh();
       break;
+    case "attention_created":
+    case "attention_updated":
+    case "attention_resolved": {
+      connRef.attentionMutationEpoch += 1;
+      data.set((s) => ({ attention: applyAttentionEvent(s.attention, event) }));
+      if (
+        (event.type === "attention_resolved" || event.item.status !== "open") &&
+        ui.get().attentionDiscuss?.id === event.item.id
+      ) {
+        clearAttentionDiscuss();
+      }
+      break;
+    }
     case "pages_updated":
     case "designs_updated":
       data.set((s) => ({ artifactsRev: s.artifactsRev + 1 }));

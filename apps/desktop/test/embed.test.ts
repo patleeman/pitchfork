@@ -315,9 +315,9 @@ describe("interactive demo replies", () => {
     expect(created?.type === "wiki_proposal_created" && created.proposal.diffText).toContain(
       "Keep interactive demos",
     );
-    const inbox = await client.inbox();
-    expect(inbox.proposals).toHaveLength(2);
-    expect(inbox.proposals[0]?.status).toBe("pending");
+    const proposals = await client.proposals();
+    expect(proposals).toHaveLength(2);
+    expect(proposals[0]?.status).toBe("pending");
     subscription.close();
   });
 
@@ -547,7 +547,7 @@ describe("interactive demo replies", () => {
 
     const snap = await client.ledger({ limit: 500 });
     const maxSeededSeq = snap.entries.reduce((max, entry) => Math.max(max, entry.seq), 0);
-    expect(maxSeededSeq).toBe(19082);
+    expect(maxSeededSeq).toBe(19083);
     expect(snap.latestSeq).toBe(maxSeededSeq);
 
     await client.forkBranch({

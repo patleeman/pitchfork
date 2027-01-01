@@ -5,9 +5,12 @@ import type { MonologueStatusResponse } from "../src/lib/types";
 import {
   buildMonologueConfigPatch,
   buildMonologueRosterSummary,
+  buildPushNotificationsPatch,
   extractMonologueConfig,
+  extractPushNotificationsConfig,
   mergeMonologueFormPreservingDirty,
   validateMonologueForm,
+  validatePushNotificationsForm,
 } from "../src/tabs/SettingsTab";
 
 function sampleStatus(overrides: Partial<MonologueStatusResponse> = {}): MonologueStatusResponse {
@@ -560,5 +563,74 @@ describe("FkdClient monologue & attention endpoints", () => {
     expect(calls).toEqual([
       { method: "POST", path: "/api/v1/monologue/loops/wiki-to-core/resume" },
     ]);
+  });
+});
+
+describe("Unified Push Notifications settings helpers", () => {
+  it("extracts defaults and settings.extensions['push-notifications']", () => {
+    expect(extractPushNotificationsConfig(undefined)).toEqual({
+      minSeverity: "info",
+      quietStart: "",
+      quietEnd: "",
+      cooldownSec: "30",
+      bell: true,
+      webhookUrl: "",
+      command: "",
+    });
+    expect(
+      extractPushNotificationsConfig({
+        extensions: {
+          "push-notifications": {
+            minSeverity: "urgent",
+            quietStart: "22:30",
+            quietEnd: "07:00",
+            cooldownSec: 120,
+            bell: false,
+            webhookUrl: "https://hooks.example/alert",
+            command: "notify-send",
+          },
+        },
+      }),
+    ).toEqual({
+      minSeverity: "urgent",
+      quietStart: "22:30",
+      quietEnd: "07:00",
+      cooldownSec: "120",
+      bell: false,
+      webhookUrl: "https://hooks.example/alert",
+      command: "notify-send",
+    });
+  });
+
+  it("validates quiet hours, cooldown, and webhook URL and builds patch", () => {
+    const valid = extractPushNotificationsConfig(undefined);
+    expect(validatePushNotificationsForm(valid)).toBeNull();
+    expect(validatePushNotificationsForm({ ...valid, quietStart: "22:00" })).toMatch(/both quiet/);
+    expect(
+      validatePushNotificationsForm({ ...valid, quietStart: "25:00", quietEnd: "08:00" }),
+    ).toMatch(/HH:MM/);
+    expect(validatePushNotificationsForm({ ...valid, cooldownSec: "-1" })).toMatch(/whole number/);
+    expect(validatePushNotificationsForm({ ...valid, webhookUrl: "ftp://bad" })).toMatch(
+      /http:\/\/ or https:\/\//,
+    );
+    expect(
+      buildPushNotificationsPatch({
+        minSeverity: "warn",
+        quietStart: " 22:00 ",
+        quietEnd: " 08:00 ",
+        cooldownSec: "45",
+        bell: false,
+        webhookUrl: " https://hooks.example/x ",
+        command: " echo ok ",
+      }),
+    ).toEqual({
+      minSeverity: "warn",
+      quietStart: "22:00",
+      quietEnd: "08:00",
+      cooldownSec: 45,
+      bell: false,
+      webhookUrl: "https://hooks.example/x",
+      command: "echo ok",
+    });
   });
 });

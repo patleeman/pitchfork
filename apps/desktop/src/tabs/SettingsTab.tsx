@@ -258,6 +258,84 @@ function validateJsonc(raw: string): string | null {
   }
 }
 
+export interface PushNotificationsFormState {
+  minSeverity: "info" | "warn" | "urgent";
+  quietStart: string;
+  quietEnd: string;
+  cooldownSec: string;
+  bell: boolean;
+  webhookUrl: string;
+  command: string;
+}
+
+/** Extracts unified push notification config from `settings.extensions["push-notifications"]`. */
+export function extractPushNotificationsConfig(
+  settings: Record<string, unknown> | null | undefined,
+): PushNotificationsFormState {
+  const exts = (settings?.extensions as Record<string, unknown> | undefined) ?? {};
+  const raw = (exts["push-notifications"] as Record<string, unknown> | undefined) ?? {};
+  const rawSeverity = raw.minSeverity;
+  const minSeverity =
+    rawSeverity === "urgent" || rawSeverity === "warn" || rawSeverity === "info"
+      ? rawSeverity
+      : "info";
+  return {
+    minSeverity,
+    quietStart: typeof raw.quietStart === "string" ? raw.quietStart.trim() : "",
+    quietEnd: typeof raw.quietEnd === "string" ? raw.quietEnd.trim() : "",
+    cooldownSec: String(clampSettingInt(raw.cooldownSec, 30, 0, 86_400)),
+    bell: raw.bell !== false,
+    webhookUrl: typeof raw.webhookUrl === "string" ? raw.webhookUrl.trim() : "",
+    command: typeof raw.command === "string" ? raw.command.trim() : "",
+  };
+}
+
+/** Validates unified push notification form fields. Returns an error string or null. */
+export function validatePushNotificationsForm(form: PushNotificationsFormState): string | null {
+  const qStart = form.quietStart.trim();
+  const qEnd = form.quietEnd.trim();
+  if ((qStart && !qEnd) || (!qStart && qEnd)) {
+    return "Set both quiet hours start and end, or leave both blank.";
+  }
+  if (qStart && !isValidHourMinute(qStart)) {
+    return "Quiet hours start must use HH:MM (24-hour format).";
+  }
+  if (qEnd && !isValidHourMinute(qEnd)) {
+    return "Quiet hours end must use HH:MM (24-hour format).";
+  }
+  const cooldown = parseStrictNonNegativeInt(form.cooldownSec);
+  if (cooldown === null || cooldown < 0 || cooldown > 86_400) {
+    return "Cooldown must be a whole number between 0 and 86400 seconds.";
+  }
+  const url = form.webhookUrl.trim();
+  if (url) {
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        return "Webhook URL must start with http:// or https://.";
+      }
+    } catch {
+      return "Webhook URL must be a valid HTTP(S) address.";
+    }
+  }
+  return null;
+}
+
+/** Builds the validated patch for `settings.extensions["push-notifications"]`. */
+export function buildPushNotificationsPatch(form: PushNotificationsFormState) {
+  const err = validatePushNotificationsForm(form);
+  if (err) throw new Error(err);
+  return {
+    minSeverity: form.minSeverity,
+    quietStart: form.quietStart.trim(),
+    quietEnd: form.quietEnd.trim(),
+    cooldownSec: parseStrictNonNegativeInt(form.cooldownSec) ?? 30,
+    bell: form.bell,
+    webhookUrl: form.webhookUrl.trim(),
+    command: form.command.trim(),
+  };
+}
+
 export interface MonologueFormState {
   enabled: boolean;
   dayIntervalMinutes: string;
@@ -780,6 +858,14 @@ export function SettingsTab(_props: TabProps) {
   const [resumingLoopKey, setResumingLoopKey] = useState<string | null>(null);
   const [monologueMsg, setMonologueMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
+  // Unified Push Notifications editable state
+  const [pushForm, setPushForm] = useState<PushNotificationsFormState>(() =>
+    extractPushNotificationsConfig(settings),
+  );
+  const pushDirtyRef = useRef(false);
+  const [savingPush, setSavingPush] = useState(false);
+  const [pushMsg, setPushMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
   // Agent Replies editable state
   const [nextRowEnabled, setNextRowEnabled] = useState(() => extractNextRowEnabled(settings));
   const [savingNextRow, setSavingNextRow] = useState(false);
@@ -865,6 +951,9 @@ export function SettingsTab(_props: TabProps) {
           setDefProvider(res.settings.defaultProvider);
         }
         setNextRowEnabled(extractNextRowEnabled(res.settings));
+        if (!pushDirtyRef.current) {
+          setPushForm(extractPushNotificationsConfig(res.settings));
+        }
         if (typeof res.settings.defaultModel === "string") {
           setDefModel(res.settings.defaultModel);
         }
@@ -1056,6 +1145,40 @@ export function SettingsTab(_props: TabProps) {
       }
     } finally {
       setSavingMonologue(false);
+    }
+  };
+
+  const updatePushField = <K extends keyof PushNotificationsFormState>(
+    key: K,
+    value: PushNotificationsFormState[K],
+  ) => {
+    pushDirtyRef.current = true;
+    setPushForm((prev) => ({ ...prev, [key]: value }));
+    setPushMsg(null);
+  };
+
+  const savePushNotificationsConfig = async () => {
+    const validationError = validatePushNotificationsForm(pushForm);
+    if (validationError) {
+      setPushMsg({ ok: false, text: validationError });
+      return;
+    }
+    setSavingPush(true);
+    setPushMsg(null);
+    try {
+      const patch = buildPushNotificationsPatch(pushForm);
+      const out = await attempt("Save notifications failed", () =>
+        api().updatePushNotificationsConfig(patch),
+      );
+      if (out?.settings) {
+        pushDirtyRef.current = false;
+        data.set({ settings: out.settings });
+        setPushForm(extractPushNotificationsConfig(out.settings));
+        void loadRawSettings();
+        setPushMsg({ ok: true, text: "Saved" });
+      }
+    } finally {
+      setSavingPush(false);
     }
   };
 
@@ -1493,9 +1616,8 @@ export function SettingsTab(_props: TabProps) {
                     Internal Monologue
                   </Text>
                   <Text variant="muted" tone="subtle" className="text-xs">
-                    Dynamic day/night background supervisor maintaining /monologue/, checking
-                    delegated projects, capping autonomous loops, and posting inline notices and
-                    urgent alerts.
+                    Day and night background supervisor maintaining /monologue/, checking delegated
+                    projects, and capping autonomous loops.
                   </Text>
                 </Stack>
                 <Row gap="sm" align="center" className="shrink-0">
@@ -1656,30 +1778,6 @@ export function SettingsTab(_props: TabProps) {
                     value={monologueForm.dayEndHour}
                     onChange={(e) => updateMonologueField("dayEndHour", e.target.value)}
                     className="h-8 rounded-md border border-border bg-background px-2.5 text-xs text-foreground tabular-nums focus:border-input focus:outline-none"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-1 text-xs">
-                  <span className="text-muted-foreground">Quiet hours start (HH:MM)</span>
-                  <input
-                    type="text"
-                    aria-label="Quiet hours start"
-                    placeholder="Off"
-                    value={monologueForm.quietHoursStart}
-                    onChange={(e) => updateMonologueField("quietHoursStart", e.target.value)}
-                    className="h-8 rounded-md border border-border bg-background px-2.5 text-xs text-foreground placeholder:text-subtle-foreground tabular-nums focus:border-input focus:outline-none"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-1 text-xs">
-                  <span className="text-muted-foreground">Quiet hours end (HH:MM)</span>
-                  <input
-                    type="text"
-                    aria-label="Quiet hours end"
-                    placeholder="Off"
-                    value={monologueForm.quietHoursEnd}
-                    onChange={(e) => updateMonologueField("quietHoursEnd", e.target.value)}
-                    className="h-8 rounded-md border border-border bg-background px-2.5 text-xs text-foreground placeholder:text-subtle-foreground tabular-nums focus:border-input focus:outline-none"
                   />
                 </label>
 
@@ -1852,6 +1950,164 @@ export function SettingsTab(_props: TabProps) {
                   </Text>
                 )}
               </Stack>
+            </Stack>
+          </Surface>
+
+          {/* 3a. Notifications — single unified section (push-notifications extension) */}
+          <Surface
+            level="raised"
+            bordered="all"
+            radius="lg"
+            padding="md"
+            data-notifications-settings=""
+          >
+            <Stack gap="md">
+              <Stack gap="xs">
+                <Text as="h3" variant="heading" tone="heading" className="text-sm font-medium">
+                  Notifications
+                </Text>
+                <Text variant="muted" tone="subtle" className="text-xs">
+                  Decisions, approvals, secrets, and notices appear above the composer. Push
+                  channels (APNs, webhooks, and commands) follow these rules.
+                </Text>
+              </Stack>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="flex flex-col gap-1 text-xs">
+                  <span className="text-muted-foreground">Minimum push level</span>
+                  <select
+                    aria-label="Minimum push level"
+                    value={pushForm.minSeverity}
+                    onChange={(e) =>
+                      updatePushField(
+                        "minSeverity",
+                        e.target.value as PushNotificationsFormState["minSeverity"],
+                      )
+                    }
+                    className="h-8 rounded-md border border-border bg-background px-2.5 text-xs text-foreground focus:border-input focus:outline-none"
+                  >
+                    <option value="info">All notices (info)</option>
+                    <option value="warn">Warnings &amp; urgent</option>
+                    <option value="urgent">Urgent only</option>
+                  </select>
+                </label>
+
+                <label className="flex flex-col gap-1 text-xs">
+                  <span className="text-muted-foreground">Cooldown (seconds)</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    aria-label="Notification cooldown seconds"
+                    value={pushForm.cooldownSec}
+                    onChange={(e) => updatePushField("cooldownSec", e.target.value)}
+                    className="h-8 rounded-md border border-border bg-background px-2.5 text-xs text-foreground tabular-nums focus:border-input focus:outline-none"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-1 text-xs">
+                  <span className="text-muted-foreground">Quiet hours start</span>
+                  <input
+                    type="time"
+                    aria-label="Quiet hours start"
+                    value={pushForm.quietStart}
+                    onChange={(e) => updatePushField("quietStart", e.target.value)}
+                    className="h-8 rounded-md border border-border bg-background px-2.5 text-xs text-foreground tabular-nums focus:border-input focus:outline-none"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-1 text-xs">
+                  <span className="text-muted-foreground">Quiet hours end</span>
+                  <input
+                    type="time"
+                    aria-label="Quiet hours end"
+                    value={pushForm.quietEnd}
+                    onChange={(e) => updatePushField("quietEnd", e.target.value)}
+                    className="h-8 rounded-md border border-border bg-background px-2.5 text-xs text-foreground tabular-nums focus:border-input focus:outline-none"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-1 text-xs">
+                  <span className="text-muted-foreground">Webhook URL (optional)</span>
+                  <input
+                    type="url"
+                    aria-label="Notification webhook URL"
+                    placeholder="https://..."
+                    value={pushForm.webhookUrl}
+                    onChange={(e) => updatePushField("webhookUrl", e.target.value)}
+                    className="h-8 rounded-md border border-border bg-background px-2.5 text-xs text-foreground placeholder:text-subtle-foreground focus:border-input focus:outline-none"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-1 text-xs">
+                  <span className="text-muted-foreground">Alert command (optional)</span>
+                  <input
+                    type="text"
+                    aria-label="Notification alert command"
+                    placeholder="notify-send"
+                    value={pushForm.command}
+                    onChange={(e) => updatePushField("command", e.target.value)}
+                    className="h-8 rounded-md border border-border bg-background px-2.5 font-mono text-xs text-foreground placeholder:text-subtle-foreground focus:border-input focus:outline-none"
+                  />
+                </label>
+              </div>
+
+              <Row justify="between" align="center" gap="md">
+                <Stack gap="none" className="min-w-0 flex-1">
+                  <Text variant="secondary" tone="heading" className="text-xs font-medium">
+                    Terminal bell
+                  </Text>
+                  <Text variant="micro" tone="subtle">
+                    Ring the terminal bell when an urgent item arrives.
+                  </Text>
+                </Stack>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={pushForm.bell}
+                  aria-label="Ring terminal bell on urgent notifications"
+                  onClick={() => updatePushField("bell", !pushForm.bell)}
+                  className={cn(
+                    "relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors",
+                    pushForm.bell
+                      ? "border-foreground/30 bg-foreground"
+                      : "border-border bg-surface-recessed",
+                  )}
+                >
+                  <span
+                    className={cn(
+                      "inline-block size-3.5 rounded-full transition-transform",
+                      pushForm.bell
+                        ? "translate-x-4 bg-background"
+                        : "translate-x-0.5 bg-muted-foreground",
+                    )}
+                  />
+                </button>
+              </Row>
+
+              <Text variant="micro" tone="subtle">
+                Quiet hours pause non-urgent pushes. Approvals always come through.
+              </Text>
+
+              <Row gap="xs" wrap align="center">
+                <Button
+                  variant="default"
+                  size="sm"
+                  disabled={savingPush}
+                  onClick={() => void savePushNotificationsConfig()}
+                >
+                  <Save className="size-3" />
+                  <span>{savingPush ? "Saving…" : "Save"}</span>
+                </Button>
+                {pushMsg && (
+                  <Text
+                    variant="micro"
+                    tone={pushMsg.ok ? "muted" : "danger"}
+                    role={pushMsg.ok ? "status" : "alert"}
+                  >
+                    {pushMsg.text}
+                  </Text>
+                )}
+              </Row>
             </Stack>
           </Surface>
 

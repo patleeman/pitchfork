@@ -10,6 +10,8 @@ import { createAutoTransport } from "../transport";
 import type {
   ActiveTurnTool,
   ApprovalRecord,
+  AttentionItem,
+  AttentionKind,
   InboxSnapshot,
   InstalledSkill,
   LedgerEntry,
@@ -90,6 +92,8 @@ export interface DataState {
   approvals: ApprovalRecord[];
   proposals: WikiProposalRecord[];
   inbox: InboxSnapshot | null;
+  /** Open unified attention items (GET /api/v1/attention, kept live by SSE). */
+  attention: AttentionItem[];
   providers: ProviderStatus[];
   models: Record<string, ModelInfo[]>;
   autoAdvance: boolean;
@@ -167,6 +171,8 @@ export interface UiState {
   palette: boolean;
   findOpen: boolean;
   replyTo: ReplyTarget | null;
+  /** Discuss tether: one item pinned above the composer until sent or cleared. */
+  attentionDiscuss: { id: string; title: string; kind: AttentionKind } | null;
   overlayCount: number;
   jump: { key: string; nonce: number; originLabel?: string } | null;
   drafts: ReviewNote[];
@@ -215,6 +221,7 @@ export const data = createStore<DataState>({
   approvals: [],
   proposals: [],
   inbox: null,
+  attention: [],
   providers: [],
   models: {},
   autoAdvance: true,
@@ -252,6 +259,7 @@ export const ui = createStore<UiState>({
   palette: false,
   findOpen: false,
   replyTo: null,
+  attentionDiscuss: null,
   overlayCount: 0,
   jump: null,
   drafts: [],
@@ -267,6 +275,13 @@ const openOverlays = new Set<string>();
 // ----- back/forward navigation history ------------------------------------------------
 
 /** Reactive mirror of `navHistory` so the Titlebar re-renders on every move. */
+
+export function setAttentionDiscuss(tether: UiState["attentionDiscuss"]): void {
+  ui.set({ attentionDiscuss: tether });
+}
+export function clearAttentionDiscuss(): void {
+  ui.set({ attentionDiscuss: null });
+}
 
 export function setOverlayOpen(key: string, open: boolean): void {
   const before = openOverlays.size;
@@ -295,6 +310,8 @@ export const connRef = {
   statusBoardTimer: null as ReturnType<typeof setTimeout> | null,
   connectGeneration: 0,
   branchReqGen: 0,
+  attentionReqGen: 0,
+  attentionMutationEpoch: 0,
   noticeId: 0,
 };
 
@@ -405,4 +422,6 @@ export interface SendMessageOptions {
   topicId?: string | null;
   replyToEntryId?: string;
   quotedText?: string;
+  /** Discuss tether: only sent on immediate main sends. */
+  replyToAttentionId?: string;
 }

@@ -10,6 +10,7 @@ import { setCachedDesigns, setCachedPages } from "./caches";
 import { loadBranch } from "./mutations";
 import {
   api,
+  clearAttentionDiscuss,
   connRef,
   type DataState,
   data,
@@ -21,6 +22,7 @@ import {
   notify,
   setClient,
   turnsStore,
+  ui,
 } from "./state";
 import {
   clearPendingDeltas,
@@ -43,6 +45,7 @@ export function stopConnection() {
   connRef.socket?.close();
   connRef.socket = null;
   if (connRef.retryTimer) clearTimeout(connRef.retryTimer);
+  if (connRef.inboxTimer) clearTimeout(connRef.inboxTimer);
   if (connRef.healthTimer) clearInterval(connRef.healthTimer);
   connRef.retryTimer = null;
   connRef.healthTimer = null;
@@ -296,9 +299,12 @@ export async function resyncAfterReconnect(generation: number) {
         threadMeta: nextMeta,
       };
     });
-    if (data.get().branchId) {
-      await loadBranch(data.get().branchId as string, ++connRef.branchReqGen);
-    }
+    await Promise.all([
+      refreshAttention(generation),
+      data.get().branchId
+        ? loadBranch(data.get().branchId as string, ++connRef.branchReqGen)
+        : Promise.resolve(),
+    ]);
   } catch {
     // Fallback to full hydrate if incremental sync fails.
     if (generation === connRef.connectGeneration) await hydrate(generation);
@@ -342,7 +348,7 @@ async function hydrate(generation = connRef.connectGeneration) {
     };
   });
   await Promise.all([
-    refreshInbox(),
+    refreshAttention(generation),
     refreshProviders(),
     refreshTasks(),
     refreshTopics(),
@@ -400,18 +406,35 @@ export function scheduleStatusBoardRefresh() {
   connRef.statusBoardTimer = setTimeout(() => void refreshStatusBoard(), 220);
 }
 
-export async function refreshInbox() {
+/** Loads the unified attention queue (replaces the legacy inbox poll). */
+export async function refreshAttention(generation = connRef.connectGeneration) {
+  const reqGen = ++connRef.attentionReqGen;
+  const startEpoch = connRef.attentionMutationEpoch;
   try {
-    data.set({ inbox: await api().inbox() });
+    const snap = await api().attention();
+    if (generation !== connRef.connectGeneration || reqGen !== connRef.attentionReqGen) return;
+    if (connRef.attentionMutationEpoch !== startEpoch) {
+      // A live SSE attention event or local attention mutation ran while this fetch was in flight;
+      // skip overwriting state with the stale snapshot and coalesce one fresh refresh.
+      scheduleAttentionRefresh();
+      return;
+    }
+    const incoming = Array.isArray(snap?.items) ? snap.items : [];
+    const nextOpen = incoming.filter((i) => i.status === "open");
+    data.set({ attention: nextOpen });
+    const discuss = ui.get().attentionDiscuss;
+    if (discuss && !nextOpen.some((i) => i.id === discuss.id)) {
+      clearAttentionDiscuss();
+    }
   } catch {
-    // Older daemons or transient errors leave the previous inbox in place.
+    // Older daemons or transient errors leave the previous queue in place.
   }
 }
 
-export function scheduleInboxRefresh() {
+export function scheduleAttentionRefresh() {
   if (connRef.inboxTimer) clearTimeout(connRef.inboxTimer);
   connRef.inboxTimer = setTimeout(() => {
-    void refreshInbox();
+    void refreshAttention();
     void refreshStatusBoard();
   }, 250);
 }

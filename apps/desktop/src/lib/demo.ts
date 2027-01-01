@@ -1,10 +1,12 @@
 // In-memory demo backend implementing the exact fkd wire contract so ?demo=1
 // (and automatic offline fallback) exercises every UI path without mocks in components.
 
+import { canAck } from "./attention";
 import { deriveStatusBoard } from "./status-board";
 import type { RawRequest, RawResponse, Transport } from "./transport";
 import type {
   ApprovalRecord,
+  AttentionItem,
   DesignDetail,
   ExtensionManifest,
   InboxSnapshot,
@@ -585,6 +587,20 @@ export function createDemoBackend(options?: DemoBackendOptions): DemoBackend {
         dedupeKey: "loop-halted:wiki-to-core",
       },
     },
+    {
+      seq: 19083,
+      id: "ent_19083_attention",
+      actor: "assistant",
+      createdAt: nowIso(-5),
+      refs: [],
+      kind: "attention",
+      attentionId: "att_demo_approval",
+      attentionKind: "approval",
+      threadId: "main",
+      status: "opened",
+      urgent: true,
+      summary: "Run build and visual lint gate?",
+    },
   ];
   latestSeq = ledger.reduce((max, entry) => Math.max(max, entry.seq), 0);
 
@@ -657,6 +673,120 @@ export function createDemoBackend(options?: DemoBackendOptions): DemoBackend {
         reason: "Run final visual lint gate after layout pass",
       },
       createdAt: nowIso(-5),
+    },
+  ];
+
+  let demoAttention: AttentionItem[] = [
+    {
+      id: "att_demo_decision",
+      kind: "decision",
+      source: "ask_directive",
+      threadKey: "main",
+      threadId: null,
+      segmentId: null,
+      topicId: "top_parity",
+      anchorEntryId: "ent_19056",
+      anchorEntrySeq: 19056,
+      title: "Drain GPUs for tonight's eval batch?",
+      body: "Eval batch will take about 40 minutes on both GPUs. Training jobs stay paused.",
+      options: [
+        { id: "drain", label: "Drain GPUs" },
+        { id: "wait", label: "Wait until morning" },
+      ],
+      action: null,
+      secretMeta: null,
+      blocking: false,
+      urgent: false,
+      dedupeKey: null,
+      cooldownUntil: null,
+      occurrenceCount: 1,
+      status: "open",
+      resolution: null,
+      legacyRef: null,
+      createdAt: nowIso(-24),
+      updatedAt: nowIso(-24),
+      resolvedAt: null,
+    },
+    {
+      id: "att_demo_approval",
+      kind: "approval",
+      source: "ask_human",
+      threadKey: "main",
+      threadId: null,
+      segmentId: null,
+      topicId: null,
+      anchorEntryId: "ent_19083_attention",
+      anchorEntrySeq: 19083,
+      title: "Run build and visual lint gate?",
+      body: "pnpm --dir apps/desktop build && verve lint on the preview server.",
+      options: null,
+      action: null,
+      secretMeta: null,
+      blocking: true,
+      urgent: true,
+      dedupeKey: null,
+      cooldownUntil: null,
+      occurrenceCount: 1,
+      status: "open",
+      resolution: null,
+      legacyRef: null,
+      createdAt: nowIso(-5),
+      updatedAt: nowIso(-5),
+      resolvedAt: null,
+    },
+    {
+      id: "att_demo_notice",
+      kind: "notice",
+      source: "monologue",
+      threadKey: "main",
+      threadId: null,
+      segmentId: null,
+      topicId: "top_workbench",
+      anchorEntryId: null,
+      anchorEntrySeq: null,
+      title: "Monologue loop paused",
+      body: "Nightly sweep finished early. Resume when you are ready.",
+      options: null,
+      action: { label: "Resume", kind: "resume_monologue", target: "monologue" },
+      secretMeta: null,
+      blocking: false,
+      urgent: false,
+      dedupeKey: "demo-monologue",
+      cooldownUntil: null,
+      occurrenceCount: 1,
+      status: "open",
+      resolution: null,
+      legacyRef: null,
+      createdAt: nowIso(-12),
+      updatedAt: nowIso(-12),
+      resolvedAt: null,
+    },
+    {
+      id: "att_demo_secret",
+      kind: "secret",
+      source: "ask_human",
+      threadKey: "main",
+      threadId: null,
+      segmentId: null,
+      topicId: null,
+      anchorEntryId: null,
+      anchorEntrySeq: null,
+      title: "Add STRIPE_API_KEY",
+      body: "Saved directly to the vault. The value never enters chat.",
+      options: null,
+      action: null,
+      secretMeta: { name: "STRIPE_API_KEY", injectThreads: false },
+      blocking: false,
+      urgent: false,
+      dedupeKey: null,
+      cooldownUntil: null,
+      occurrenceCount: 1,
+      status: "open",
+      resolution: null,
+      legacyRef: null,
+      createdAt: nowIso(-3),
+      updatedAt: nowIso(-3),
+      resolvedAt: null,
     },
   ];
 
@@ -1154,6 +1284,15 @@ Select any sentence in this document to trigger the **floating selection bubble 
     },
     http: { host: "127.0.0.1", port: 4790, cors: true },
     extensions: {
+      "push-notifications": {
+        minSeverity: "info",
+        quietStart: "22:00",
+        quietEnd: "08:00",
+        cooldownSec: 30,
+        bell: true,
+        webhookUrl: "",
+        command: "",
+      },
       monologue: {
         enabled: true,
         dayIntervalMinutes: 20,
@@ -2366,7 +2505,75 @@ Select any sentence in this document to trigger the **floating selection bubble 
         return json({ entries: ledger, latestSeq });
       }
 
-      if (p === "/api/v1/inbox") return json(buildInbox());
+      const attentionCounts = () => {
+        const openItems = demoAttention.filter((i) => i.status === "open");
+        const perTopic: Record<string, number> = {};
+        for (const item of openItems) {
+          if (item.topicId) perTopic[item.topicId] = (perTopic[item.topicId] ?? 0) + 1;
+        }
+        return { total: openItems.length, perTopic };
+      };
+
+      if (p === "/api/v1/attention") {
+        const statusFilter = url.searchParams.get("status") ?? "open";
+        const topicId = url.searchParams.get("topic_id");
+        const items =
+          statusFilter === "all"
+            ? demoAttention
+            : statusFilter === "resolved"
+              ? demoAttention.filter((i) => i.status !== "open")
+              : demoAttention.filter((i) => i.status === "open");
+        const counts = attentionCounts();
+        return json({
+          items: topicId ? items.filter((i) => i.topicId === topicId) : items,
+          total: counts.total,
+          perTopic: counts.perTopic,
+        });
+      }
+
+      const demoAttMatch =
+        /^\/api\/v1\/attention\/([^/]+)\/(answer|approve|ack|action|secret)$/.exec(p);
+      if (demoAttMatch && req.method === "POST") {
+        const id = decodeURIComponent(demoAttMatch[1] ?? "");
+        const op = demoAttMatch[2] ?? "";
+        const idx = demoAttention.findIndex((i) => i.id === id && i.status === "open");
+        if (idx < 0) return json({ error: "attention item not found" }, 404);
+        const target = demoAttention[idx]!;
+        if (op === "answer" && target.kind !== "decision") {
+          return json({ error: "answer is only valid for decision items" }, 409);
+        }
+        if (op === "approve" && target.kind !== "approval") {
+          return json({ error: "approve is only valid for approval items" }, 409);
+        }
+        if (op === "secret" && target.kind !== "secret") {
+          return json({ error: "secret is only valid for secret items" }, 409);
+        }
+        if (op === "action" && !target.action) {
+          return json({ error: "item has no action" }, 409);
+        }
+        if (op === "ack" && !canAck(target)) {
+          return json({ error: "cannot ack" }, 409);
+        }
+        if ((op === "secret" && typeof body.value !== "string") || (op === "secret" && !body.value))
+          return json({ error: "value is required" }, 400);
+        const statusMap: Record<string, AttentionItem["status"]> = {
+          answer: "answered",
+          approve: body.decision === "deny" ? "denied" : "approved",
+          ack: "acknowledged",
+          action: "acknowledged",
+          secret: "fulfilled",
+        };
+        const resolved: AttentionItem = {
+          ...target,
+          status: statusMap[op] ?? "acknowledged",
+          resolvedAt: nowIso(0),
+          updatedAt: nowIso(0),
+        };
+        demoAttention = demoAttention.map((i) => (i.id === id ? resolved : i));
+        const counts = attentionCounts();
+        emit({ type: "attention_resolved", item: resolved, counts });
+        return json({ item: resolved, counts });
+      }
 
       if (p === "/api/v1/status/dismiss") {
         const approvalId = typeof body.approvalId === "string" ? body.approvalId : undefined;
@@ -2395,16 +2602,6 @@ Select any sentence in this document to trigger the **floating selection bubble 
         emit({ type: "inbox_updated" });
         emit({ type: "status_board_updated" });
         return json({ ok: true, settled });
-      }
-
-      if (p.startsWith("/api/v1/inbox/")) {
-        const parts = p.split("/");
-        const id = decodeURIComponent(parts[4] ?? "");
-        const sourceId = id.replace(/^inb_/, "");
-        approvals = approvals.filter((a) => a.id !== sourceId);
-        proposals = proposals.filter((pr) => pr.id !== sourceId);
-        emit({ type: "inbox_updated" });
-        return json({ ok: true });
       }
 
       if (p === "/api/v1/providers") return json({ providers });
@@ -2649,6 +2846,32 @@ Select any sentence in this document to trigger the **floating selection bubble 
         const topicId =
           typeof body.topicId === "string" && body.topicId.trim() ? body.topicId.trim() : undefined;
         const mode = body.mode === "immediate" || body.mode === "queue" ? body.mode : undefined;
+        const replyToAttentionId =
+          typeof body.replyToAttentionId === "string" && body.replyToAttentionId.trim()
+            ? body.replyToAttentionId.trim()
+            : undefined;
+        if (replyToAttentionId && mode !== "queue") {
+          const idx = demoAttention.findIndex(
+            (i) => i.id === replyToAttentionId && i.status === "open",
+          );
+          if (
+            idx >= 0 &&
+            (demoAttention[idx]!.kind === "decision" || demoAttention[idx]!.kind === "notice")
+          ) {
+            const resolved: AttentionItem = {
+              ...demoAttention[idx]!,
+              status: demoAttention[idx]!.kind === "decision" ? "answered" : "acknowledged",
+              resolvedAt: nowIso(0),
+              updatedAt: nowIso(0),
+            };
+            demoAttention = demoAttention.map((i) => (i.id === replyToAttentionId ? resolved : i));
+            emit({
+              type: "attention_resolved",
+              item: resolved,
+              counts: attentionCounts(),
+            });
+          }
+        }
         if (mode === "queue" || demoActiveTurns.has("main") || (demoQueues.main?.length ?? 0) > 0) {
           const item = enqueueDemoMessage("main", text, {
             ...(reasoningLevel ? { reasoningLevel } : {}),

@@ -524,7 +524,7 @@ describe("Monologue visibility in Main Chat vs Ledger", () => {
     expect(items.find((i) => i.type === "worker")?.title).toBe("Internal monologue");
   });
 
-  it("renders structured monologue_notice inline, never collapses into Activity Drawer, and filters strictly by Project", () => {
+  it("routes historical monologueNotice entries through attention_anchor, never collapsing into Activity Drawer, and filters strictly by Project", () => {
     const projectA: Topic = {
       id: "top_a",
       title: "Project A",
@@ -606,7 +606,7 @@ describe("Monologue visibility in Main Chat vs Ledger", () => {
       topics: [projectA, projectB],
       now: new Date(BASE_TIME),
     });
-    expect(unfiltered.filter((i) => i.type === "monologue_notice")).toHaveLength(2);
+    expect(unfiltered.filter((i) => i.type === "attention_anchor")).toHaveLength(2);
     expect(unfiltered.filter((i) => i.type === "activity_group")).toHaveLength(0);
 
     const filteredA = buildMainTimeline({
@@ -617,7 +617,7 @@ describe("Monologue visibility in Main Chat vs Ledger", () => {
       now: new Date(BASE_TIME),
     });
     expect(
-      filteredA.filter((i) => i.type === "monologue_notice").map((i) => i.notice.noticeId),
+      filteredA.filter((i) => i.type === "attention_anchor").map((i) => i.attentionId),
     ).toEqual(["mnt_a"]);
 
     const filteredB = buildMainTimeline({
@@ -627,6 +627,6 @@ describe("Monologue visibility in Main Chat vs Ledger", () => {
       topicFilter: "top_b",
       now: new Date(BASE_TIME),
     });
-    expect(filteredB.filter((i) => i.type === "monologue_notice")).toHaveLength(0);
+    expect(filteredB.filter((i) => i.type === "attention_anchor")).toHaveLength(0);
   });
 });

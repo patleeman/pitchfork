@@ -647,7 +647,7 @@ describe("Feature 4: 1-tap Dismiss on every Needs you card", () => {
       new FkdError("Unknown API route", 404, "POST /api/v1/status/dismiss"),
     );
     const resolveSpy = vi.spyOn(api(), "resolveApproval").mockResolvedValue({} as never);
-    const inboxSpy = vi.spyOn(api(), "inboxAction").mockResolvedValue({} as never);
+    const inboxSpy = vi.spyOn(api(), "attentionAck").mockResolvedValue({} as never);
 
     const item = data.get().statusBoard!.needsYou[0]!;
     const ok = await dismissStatusItem(item, "inb_ask_1");
@@ -657,7 +657,8 @@ describe("Feature 4: 1-tap Dismiss on every Needs you card", () => {
       answers: ["Dismissed"],
       freeText: "Dismissed",
     });
-    expect(inboxSpy).toHaveBeenCalledWith("inb_ask_1", "dismiss");
+    // Legacy inbox IDs must never be sent to /api/v1/attention/:id/ack.
+    expect(inboxSpy).not.toHaveBeenCalled();
     expect(data.get().statusBoard?.needsYou.map((i) => i.id)).toEqual(["thread:thr_auto_1"]);
   });
 });
