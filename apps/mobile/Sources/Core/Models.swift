@@ -1,0 +1,5361 @@
+import Foundation
+
+// MARK: - Dynamic JSON helper (Sendable + Codable)
+
+public enum JSONValue: Codable, Sendable, Equatable {
+    case string(String)
+    case number(Double)
+    case bool(Bool)
+    case object([String: JSONValue])
+    case array([JSONValue])
+    case null
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            self = .null
+        } else if let bool = try? container.decode(Bool.self) {
+            self = .bool(bool)
+        } else if let number = try? container.decode(Double.self) {
+            self = .number(number)
+        } else if let string = try? container.decode(String.self) {
+            self = .string(string)
+        } else if let array = try? container.decode([JSONValue].self) {
+            self = .array(array)
+        } else if let object = try? container.decode([String: JSONValue].self) {
+            self = .object(object)
+        } else {
+            self = .null
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .string(let s): try container.encode(s)
+        case .number(let n): try container.encode(n)
+        case .bool(let b): try container.encode(b)
+        case .object(let o): try container.encode(o)
+        case .array(let a): try container.encode(a)
+        case .null: try container.encodeNil()
+        }
+    }
+
+    public var stringValue: String? {
+        if case .string(let s) = self { return s }
+        return nil
+    }
+
+    public var boolValue: Bool? {
+        if case .bool(let b) = self { return b }
+        return nil
+    }
+
+    public var doubleValue: Double? {
+        if case .number(let n) = self { return n }
+        return nil
+    }
+
+    public var objectValue: [String: JSONValue]? {
+        if case .object(let o) = self { return o }
+        return nil
+    }
+
+    public var arrayValue: [JSONValue]? {
+        if case .array(let a) = self { return a }
+        return nil
+    }
+
+    public subscript(key: String) -> JSONValue? {
+        objectValue?[key]
+    }
+
+    public var prettyString: String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? encoder.encode(self),
+              let text = String(data: data, encoding: .utf8)
+        else { return "" }
+        return text
+    }
+}
+
+// MARK: - Core Thread, Segment & Ledger Models
+
+public enum ThreadStatus: String, Codable, Sendable, CaseIterable {
+    case active
+    case waitingApproval = "waiting_approval"
+    case waitingHuman = "waiting_human"
+    case waitingChildren = "waiting_children"
+    case readyToLand = "ready_to_land"
+    case landed
+    case discarded
+    case interrupted
+    case failed
+
+    public var isActive: Bool {
+        switch self {
+        case .active, .waitingApproval, .waitingHuman, .waitingChildren, .readyToLand:
+            return true
+        case .landed, .discarded, .interrupted, .failed:
+            return false
+        }
+    }
+
+    public var label: String {
+        switch self {
+        case .active: return "Running"
+        case .waitingApproval: return "Needs approval"
+        case .waitingHuman: return "Needs reply"
+        case .waitingChildren: return "Waiting on workers"
+        case .readyToLand: return "Ready to land"
+        case .landed: return "Landed"
+        case .discarded: return "Discarded"
+        case .interrupted: return "Interrupted"
+        case .failed: return "Failed"
+        }
+    }
+}
+
+public enum MergeMode: String, Codable, Sendable, CaseIterable, Identifiable {
+    case ffOnly = "ff-only"
+    case squash = "squash"
+    case none = "none"
+
+    public var id: String { rawValue }
+    public var label: String {
+        switch self {
+        case .ffOnly: return "Fast-forward"
+        case .squash: return "Squash"
+        case .none: return "Archive only"
+        }
+    }
+}
+
+public struct ThreadSummary: Codable, Sendable, Identifiable, Equatable {
+    public let id: String
+    public let parentId: String
+    public let rootAncestorId: String
+    public let depth: Int
+    public let forkRef: String
+    public let title: String
+    public let goal: String
+    public let role: String
+    public let status: String
+    public let interactive: Bool?
+    public let origin: String?
+    public let cwd: String?
+    public let host: String
+    public let wikiCommit: String
+    public let wikiPaths: [String]
+    public let landSummary: String?
+    public let createdAt: String
+    public let updatedAt: String
+    public let sealedAt: String?
+
+    public var typedStatus: ThreadStatus {
+        ThreadStatus(rawValue: status) ?? .active
+    }
+
+    /// Returns `true` strictly for human-created interactive Branches
+    /// (`interactive == true` or `origin` is `"branch"` / `"interactive"`).
+    /// Autonomous Workers, Supervisors, Reviewers, and automations return `false`.
+    public var isInteractiveBranch: Bool {
+        if interactive == true { return true }
+        guard let normalized = origin?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
+            return false
+        }
+        return normalized == "branch" || normalized == "interactive"
+    }
+
+    public var isBranch: Bool { isInteractiveBranch }
+    public var forkSeq: Int? { parseForkRefSeq(forkRef) }
+
+    /// Direct children of `parentId`, sorted ascending by creation time (with `id` tiebreaker).
+    public static func directChildren(of parentId: String, in threads: [ThreadSummary]) -> [ThreadSummary] {
+        threads
+            .filter { $0.parentId == parentId }
+            .sorted { lhs, rhs in
+                if let a = PitchforkTime.parse(lhs.createdAt),
+                   let b = PitchforkTime.parse(rhs.createdAt),
+                   a != b {
+                    return a < b
+                }
+                if lhs.createdAt != rhs.createdAt {
+                    return lhs.createdAt < rhs.createdAt
+                }
+                return lhs.id < rhs.id
+            }
+    }
+
+    /// Direct non-reviewer children of `parentId` (for Main Chat parent strips and sub-worker counts).
+    public static func directNonReviewerChildren(
+        of parentId: String,
+        in threads: [ThreadSummary],
+        reviewerThreadIds: Set<String> = []
+    ) -> [ThreadSummary] {
+        directChildren(of: parentId, in: threads).filter {
+            !ReviewerProvenance.isReviewerThread($0) && !reviewerThreadIds.contains($0.id)
+        }
+    }
+
+    public init(
+        id: String,
+        parentId: String = "main",
+        rootAncestorId: String = "main",
+        depth: Int = 1,
+        forkRef: String = "seq:0",
+        title: String,
+        goal: String = "",
+        role: String = "worker",
+        status: String = "active",
+        interactive: Bool? = false,
+        origin: String? = nil,
+        cwd: String? = nil,
+        host: String = "local",
+        wikiCommit: String = "HEAD",
+        wikiPaths: [String] = [],
+        landSummary: String? = nil,
+        createdAt: String,
+        updatedAt: String,
+        sealedAt: String? = nil
+    ) {
+        self.id = id
+        self.parentId = parentId
+        self.rootAncestorId = rootAncestorId
+        self.depth = depth
+        self.forkRef = forkRef
+        self.title = title
+        self.goal = goal
+        self.role = role
+        self.status = status
+        self.interactive = interactive
+        self.origin = origin
+        self.cwd = cwd
+        self.host = host
+        self.wikiCommit = wikiCommit
+        self.wikiPaths = wikiPaths
+        self.landSummary = landSummary
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.sealedAt = sealedAt
+    }
+}
+
+/// Pure UI control state separating human-created interactive Branches (full chat)
+/// from Main-spawned autonomous Workers, Supervisors, and Reviewers (read-only live inspector).
+public struct ThreadInspectorControlsState: Equatable, Sendable {
+    public let isInteractiveBranch: Bool
+    public let showsComposer: Bool
+    public let showsStopButton: Bool
+    public let showsTellMain: Bool
+    public let showsLandControls: Bool
+
+    public static func compute(for thread: ThreadSummary?) -> ThreadInspectorControlsState {
+        guard let thread else {
+            return ThreadInspectorControlsState(
+                isInteractiveBranch: false,
+                showsComposer: false,
+                showsStopButton: false,
+                showsTellMain: false,
+                showsLandControls: false
+            )
+        }
+        if thread.isInteractiveBranch {
+            return ThreadInspectorControlsState(
+                isInteractiveBranch: true,
+                showsComposer: true,
+                showsStopButton: thread.typedStatus == .active,
+                showsTellMain: false,
+                showsLandControls: thread.typedStatus == .readyToLand
+            )
+        }
+        return ThreadInspectorControlsState(
+            isInteractiveBranch: false,
+            showsComposer: false,
+            showsStopButton: thread.typedStatus == .active,
+            showsTellMain: true,
+            showsLandControls: false
+        )
+    }
+
+    public static func tellMainDraft(for title: String) -> String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let label = trimmed.isEmpty ? "worker" : trimmed
+        return "About worker \"\(label)\": "
+    }
+}
+
+public func parseForkRefSeq(_ forkRef: String?) -> Int? {
+    guard let raw = forkRef?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+        return nil
+    }
+    if raw.hasPrefix("seq:") {
+        return Int(raw.dropFirst(4))
+    }
+    if raw.hasPrefix("#") {
+        return Int(raw.dropFirst(1))
+    }
+    return nil
+}
+
+public struct SegmentRecord: Codable, Sendable, Identifiable, Equatable {
+    public let id: String
+    public let ownerId: String
+    public let ordinal: Int
+    public let provider: String
+    public let model: String?
+    public let host: String
+    public let cwd: String?
+    public let status: String
+    public let startedAt: String
+    public let endedAt: String?
+
+    public init(
+        id: String,
+        ownerId: String,
+        ordinal: Int = 0,
+        provider: String,
+        model: String? = nil,
+        host: String = "local",
+        cwd: String? = nil,
+        status: String = "active",
+        startedAt: String = "",
+        endedAt: String? = nil
+    ) {
+        self.id = id
+        self.ownerId = ownerId
+        self.ordinal = ordinal
+        self.provider = provider
+        self.model = model
+        self.host = host
+        self.cwd = cwd
+        self.status = status
+        self.startedAt = startedAt
+        self.endedAt = endedAt
+    }
+}
+
+public struct LedgerRef: Codable, Sendable, Equatable {
+    public let target: String
+    public let relation: String
+
+    public init(target: String, relation: String) {
+        self.target = target
+        self.relation = relation
+    }
+}
+
+public struct CompactToolCall: Codable, Sendable, Equatable {
+    public let name: String
+    public let label: String?
+    public let summary: String?
+    public let ok: Bool
+    public let durationMs: Double?
+
+    public init(name: String, label: String? = nil, summary: String? = nil, ok: Bool = true, durationMs: Double? = nil) {
+        self.name = name
+        self.label = label
+        self.summary = summary
+        self.ok = ok
+        self.durationMs = durationMs
+    }
+}
+
+public struct LedgerEntry: Codable, Sendable, Identifiable, Equatable {
+    public let seq: Int
+    public let id: String
+    public let kind: String
+    public let actor: String
+    public let createdAt: String
+    public let refs: [LedgerRef]
+
+    // message
+    public let role: String?
+    public let text: String?
+    public let quotedText: String?
+    public let provider: String?
+    public let model: String?
+    public let attachmentBlobs: [String]?
+    public let toolCalls: [CompactToolCall]?
+    public let traceRef: String?
+    public let visibility: String?
+    public let quiet: Bool?
+    public let topicId: String?
+
+    public var isQuietUpdate: Bool {
+        visibility == "quiet" || quiet == true
+    }
+
+    // thread_fork / land / discard
+    public let origin: String?
+    public let threadId: String?
+    public let title: String?
+    public let goal: String?
+    public let threadRole: String?
+    public let host: String?
+    public let cwd: String?
+    public let summary: String?
+    public let landedBy: String?
+    public let reason: String?
+    public let discardedBy: String?
+
+    // approval
+    public let approvalId: String?
+    public let source: String?
+    public let status: String?
+    public let decision: String?
+
+    // wiki_commit
+    public let gitCommit: String?
+    public let paths: [String]?
+    public let sourceEntries: [String]?
+    public let proposalId: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case seq, id, kind, actor, createdAt, refs
+        case role, text, quotedText, provider, model, attachmentBlobs, toolCalls, traceRef
+        case visibility, quiet, topicId
+        case origin, threadId, title, goal, host, cwd, summary, landedBy, reason, discardedBy
+        case approvalId, source, status, decision
+        case gitCommit, paths, sourceEntries, proposalId
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.seq = try c.decode(Int.self, forKey: .seq)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.kind = try c.decode(String.self, forKey: .kind)
+        self.actor = try c.decodeIfPresent(String.self, forKey: .actor) ?? "system"
+        self.createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+        self.refs = try c.decodeIfPresent([LedgerRef].self, forKey: .refs) ?? []
+        self.role = try c.decodeIfPresent(String.self, forKey: .role)
+        self.text = try c.decodeIfPresent(String.self, forKey: .text)
+        self.quotedText = try c.decodeIfPresent(String.self, forKey: .quotedText)
+        self.provider = try c.decodeIfPresent(String.self, forKey: .provider)
+        self.model = try c.decodeIfPresent(String.self, forKey: .model)
+        self.attachmentBlobs = try c.decodeIfPresent([String].self, forKey: .attachmentBlobs)
+        self.toolCalls = try c.decodeIfPresent([CompactToolCall].self, forKey: .toolCalls)
+        self.traceRef = try c.decodeIfPresent(String.self, forKey: .traceRef)
+        self.visibility = try c.decodeIfPresent(String.self, forKey: .visibility)
+        self.quiet = try c.decodeIfPresent(Bool.self, forKey: .quiet)
+        self.topicId = try c.decodeIfPresent(String.self, forKey: .topicId)
+        self.origin = try c.decodeIfPresent(String.self, forKey: .origin)
+        self.threadId = try c.decodeIfPresent(String.self, forKey: .threadId)
+        self.title = try c.decodeIfPresent(String.self, forKey: .title)
+        self.goal = try c.decodeIfPresent(String.self, forKey: .goal)
+        self.threadRole = self.kind == "thread_fork" ? self.role : nil
+        self.host = try c.decodeIfPresent(String.self, forKey: .host)
+        self.cwd = try c.decodeIfPresent(String.self, forKey: .cwd)
+        self.summary = try c.decodeIfPresent(String.self, forKey: .summary)
+        self.landedBy = try c.decodeIfPresent(String.self, forKey: .landedBy)
+        self.reason = try c.decodeIfPresent(String.self, forKey: .reason)
+        self.discardedBy = try c.decodeIfPresent(String.self, forKey: .discardedBy)
+        self.approvalId = try c.decodeIfPresent(String.self, forKey: .approvalId)
+        self.source = try c.decodeIfPresent(String.self, forKey: .source)
+        self.status = try c.decodeIfPresent(String.self, forKey: .status)
+        self.decision = try c.decodeIfPresent(String.self, forKey: .decision)
+        self.gitCommit = try c.decodeIfPresent(String.self, forKey: .gitCommit)
+        self.paths = try c.decodeIfPresent([String].self, forKey: .paths)
+        self.sourceEntries = try c.decodeIfPresent([String].self, forKey: .sourceEntries)
+        self.proposalId = try c.decodeIfPresent(String.self, forKey: .proposalId)
+    }
+
+    public init(
+        seq: Int,
+        id: String,
+        kind: String,
+        actor: String = "human",
+        createdAt: String,
+        refs: [LedgerRef] = [],
+        role: String? = nil,
+        text: String? = nil,
+        quotedText: String? = nil,
+        provider: String? = nil,
+        model: String? = nil,
+        attachmentBlobs: [String]? = nil,
+        toolCalls: [CompactToolCall]? = nil,
+        traceRef: String? = nil,
+        visibility: String? = nil,
+        quiet: Bool? = nil,
+        topicId: String? = nil,
+        origin: String? = nil,
+        threadId: String? = nil,
+        title: String? = nil,
+        goal: String? = nil,
+        threadRole: String? = nil,
+        host: String? = nil,
+        cwd: String? = nil,
+        summary: String? = nil,
+        landedBy: String? = nil,
+        reason: String? = nil,
+        discardedBy: String? = nil,
+        approvalId: String? = nil,
+        source: String? = nil,
+        status: String? = nil,
+        decision: String? = nil,
+        gitCommit: String? = nil,
+        paths: [String]? = nil,
+        sourceEntries: [String]? = nil,
+        proposalId: String? = nil
+    ) {
+        self.seq = seq
+        self.id = id
+        self.kind = kind
+        self.actor = actor
+        self.createdAt = createdAt
+        self.refs = refs
+        self.role = role
+        self.text = text
+        self.quotedText = quotedText
+        self.provider = provider
+        self.model = model
+        self.attachmentBlobs = attachmentBlobs
+        self.toolCalls = toolCalls
+        self.traceRef = traceRef
+        self.visibility = visibility
+        self.quiet = quiet
+        self.topicId = topicId
+        self.origin = origin
+        self.threadId = threadId
+        self.title = title
+        self.goal = goal
+        self.threadRole = threadRole
+        self.host = host
+        self.cwd = cwd
+        self.summary = summary
+        self.landedBy = landedBy
+        self.reason = reason
+        self.discardedBy = discardedBy
+        self.approvalId = approvalId
+        self.source = source
+        self.status = status
+        self.decision = decision
+        self.gitCommit = gitCommit
+        self.paths = paths
+        self.sourceEntries = sourceEntries
+        self.proposalId = proposalId
+    }
+}
+
+public enum ReviewerProvenance {
+    public static func isReviewerRole(_ role: String?) -> Bool {
+        role?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "reviewer"
+    }
+
+    public static func isReviewerThread(_ thread: ThreadSummary?) -> Bool {
+        isReviewerRole(thread?.role)
+    }
+
+    public static func isReviewerFork(entry: LedgerEntry, thread: ThreadSummary?) -> Bool {
+        guard entry.kind == "thread_fork" else { return false }
+        let entryRole = entry.threadRole ?? entry.role
+        if let trimmed = entryRole?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+            return trimmed.lowercased() == "reviewer"
+        }
+        return isReviewerThread(thread)
+    }
+
+    public static func reviewerThreadIds(threads: [String: ThreadSummary], entries: [LedgerEntry]) -> Set<String> {
+        var ids = Set<String>()
+        for (id, thread) in threads where isReviewerThread(thread) {
+            ids.insert(id)
+        }
+        for entry in entries where entry.kind == "thread_fork" {
+            guard let tid = entry.threadId, !tid.isEmpty else { continue }
+            if isReviewerFork(entry: entry, thread: threads[tid]) {
+                ids.insert(tid)
+            }
+        }
+        return ids
+    }
+
+    public static func isReviewerEntry(_ entry: LedgerEntry, reviewerThreadIds: Set<String>) -> Bool {
+        switch entry.kind {
+        case "thread_fork", "thread_land", "thread_discard", "thread_steer", "thread_wake", "thread_failed":
+            if let tid = entry.threadId, reviewerThreadIds.contains(tid) {
+                return true
+            }
+            if entry.kind == "thread_fork" {
+                return isReviewerRole(entry.threadRole ?? entry.role)
+            }
+            return false
+        default:
+            return false
+        }
+    }
+}
+
+public enum MonologueProvenance {
+    public static func isMonologueOrigin(_ origin: String?) -> Bool {
+        origin == "monologue" || origin == "monologue_job"
+    }
+
+    public static func isMonologueWikiPath(_ wikiPath: String) -> Bool {
+        let trimmed = wikiPath.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\\", with: "/")
+        guard !trimmed.isEmpty else { return false }
+        let normalized = trimmed.hasPrefix("/") ? trimmed : "/\(trimmed)"
+        return normalized == "/monologue" || normalized.hasPrefix("/monologue/")
+    }
+
+    public static func isMonologueTitleFallback(_ title: String?) -> Bool {
+        guard let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else { return false }
+        return title.range(of: #"^internal\s+monologue$"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    public static func isMonologueThread(_ thread: ThreadSummary?) -> Bool {
+        guard let thread else { return false }
+        if let origin = thread.origin?.trimmingCharacters(in: .whitespacesAndNewlines), !origin.isEmpty {
+            return isMonologueOrigin(origin)
+        }
+        return isMonologueTitleFallback(thread.title)
+    }
+
+    public static func isMonologueFork(entry: LedgerEntry, thread: ThreadSummary?) -> Bool {
+        if let entryOrigin = entry.origin?.trimmingCharacters(in: .whitespacesAndNewlines), !entryOrigin.isEmpty {
+            return isMonologueOrigin(entryOrigin)
+        }
+        if let thrOrigin = thread?.origin?.trimmingCharacters(in: .whitespacesAndNewlines), !thrOrigin.isEmpty {
+            return isMonologueOrigin(thrOrigin)
+        }
+        return isMonologueTitleFallback(entry.title ?? thread?.title)
+    }
+
+    public static func monologueThreadIds(threads: [String: ThreadSummary], entries: [LedgerEntry]) -> Set<String> {
+        var forkOriginByThreadId: [String: String] = [:]
+        for entry in entries where entry.kind == "thread_fork" {
+            guard let tid = entry.threadId,
+                  let entryOrigin = entry.origin?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !entryOrigin.isEmpty,
+                  forkOriginByThreadId[tid] == nil
+            else { continue }
+            forkOriginByThreadId[tid] = entryOrigin
+        }
+        var ids = Set<String>()
+        for (id, thread) in threads {
+            let thrOrigin = thread.origin?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let effectiveOrigin = (thrOrigin?.isEmpty == false ? thrOrigin : nil) ?? forkOriginByThreadId[id]
+            let isMono = effectiveOrigin.map(isMonologueOrigin) ?? isMonologueTitleFallback(thread.title)
+            if isMono {
+                ids.insert(id)
+            }
+        }
+        for entry in entries where entry.kind == "thread_fork" {
+            guard let tid = entry.threadId else { continue }
+            if isMonologueFork(entry: entry, thread: threads[tid]) {
+                ids.insert(tid)
+            }
+        }
+        return ids
+    }
+
+    public static func isMonologueWikiCommit(_ entry: LedgerEntry, monologueThreadIds: Set<String>, strict: Bool) -> Bool {
+        let paths = entry.paths ?? []
+        if !paths.isEmpty && paths.allSatisfy(isMonologueWikiPath) { return true }
+        if strict { return false }
+        if paths.contains(where: isMonologueWikiPath) { return true }
+        if entry.sourceEntries?.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines) == "extension:monologue" }) == true {
+            return true
+        }
+        return monologueThreadIds.contains(entry.actor)
+    }
+}
+
+public struct LedgerTag: Codable, Sendable, Equatable {
+    public let ledgerSeq: Int
+    public let topicId: String?
+    public let threadId: String?
+    public let routing: String
+    public let confidence: Double
+    public let reason: String?
+    public let source: String
+    public let undone: Bool?
+    public let shadowRouting: String?
+    public let shadowForkTitle: String?
+    public let updatedAt: String
+}
+
+public typealias TopicSummary = Topic
+
+public enum TopicOwnershipMode: String, Codable, CaseIterable, Sendable, Identifiable {
+    case pairing
+    case delegated
+
+    public var id: String { rawValue }
+
+    public var shortLabel: String {
+        switch self {
+        case .pairing: return "Collab"
+        case .delegated: return "Delegated"
+        }
+    }
+
+    public var label: String {
+        switch self {
+        case .pairing: return "Collaborative"
+        case .delegated: return "Delegated"
+        }
+    }
+
+    /// Migrates legacy 3-way modes safely: `act_and_notify` / `cruise_control` -> `.delegated`.
+    public static func fromLegacyRaw(_ raw: String?) -> TopicOwnershipMode {
+        guard let normalized = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !normalized.isEmpty
+        else { return .pairing }
+        switch normalized {
+        case "delegated", "act_and_notify", "cruise_control":
+            return .delegated
+        default:
+            return .pairing
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try? decoder.singleValueContainer().decode(String.self)
+        self = Self.fromLegacyRaw(raw)
+    }
+}
+
+public enum TopicDelegationState: String, Codable, Sendable, Equatable {
+    case moving
+    case waitingOnYou = "waiting_on_you"
+    case healthy
+    case stalled
+    case done
+}
+
+public struct Topic: Codable, Sendable, Identifiable, Equatable {
+    public let id: String
+    public let title: String
+    public let status: String
+    public let priority: Int?
+    public let summary: String
+    public let nextAction: String?
+    public let ledgerSeq: Int?
+    public let threadIds: [String]
+    public let pageIds: [String]
+    public let designIds: [String]
+    public let messageCount: Int?
+    public let unreadQuietCount: Int?
+    public let lastQuietReadAt: String?
+    public let updatedAt: String?
+    public let lastTouchedAt: String?
+    public let ownershipMode: String?
+    public let delegationState: String?
+    public let standingBar: String?
+    public let checkIntervalMinutes: Int?
+    public let lastReconciledAt: String?
+
+    public var effectiveOwnershipMode: TopicOwnershipMode {
+        TopicOwnershipMode.fromLegacyRaw(ownershipMode)
+    }
+
+    public var isDelegated: Bool {
+        let s = status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if s == "done" || s == "dropped" || s == "parked" || s == "archived" { return false }
+        return effectiveOwnershipMode == .delegated
+    }
+
+    public var effectiveDelegationState: TopicDelegationState {
+        if let raw = delegationState?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           let parsed = TopicDelegationState(rawValue: raw) {
+            return parsed
+        }
+        switch status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "done", "dropped":
+            return .done
+        case "parked":
+            return .stalled
+        default:
+            return effectiveOwnershipMode == .delegated ? .healthy : .moving
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, status, priority, summary, nextAction, ledgerSeq
+        case threadIds, pageIds, designIds, messageCount, unreadQuietCount, lastQuietReadAt, updatedAt, lastTouchedAt
+        case ownershipMode, delegationState, standingBar, checkIntervalMinutes, lastReconciledAt
+        case ownership_mode, delegation_state, standing_bar, check_interval_minutes, last_reconciled_at
+        case unread_quiet_count, last_quiet_read_at
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.title = try c.decode(String.self, forKey: .title)
+        self.status = try c.decodeIfPresent(String.self, forKey: .status) ?? "active"
+        self.priority = try c.decodeIfPresent(Int.self, forKey: .priority)
+        self.summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
+        self.nextAction = try c.decodeIfPresent(String.self, forKey: .nextAction)
+        self.ledgerSeq = try c.decodeIfPresent(Int.self, forKey: .ledgerSeq)
+        self.threadIds = try c.decodeIfPresent([String].self, forKey: .threadIds) ?? []
+        self.pageIds = try c.decodeIfPresent([String].self, forKey: .pageIds) ?? []
+        self.designIds = try c.decodeIfPresent([String].self, forKey: .designIds) ?? []
+        self.messageCount = try c.decodeIfPresent(Int.self, forKey: .messageCount)
+        self.unreadQuietCount = try c.decodeIfPresent(Int.self, forKey: .unreadQuietCount)
+            ?? c.decodeIfPresent(Int.self, forKey: .unread_quiet_count)
+        self.lastQuietReadAt = try c.decodeIfPresent(String.self, forKey: .lastQuietReadAt)
+            ?? c.decodeIfPresent(String.self, forKey: .last_quiet_read_at)
+        self.updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
+        self.lastTouchedAt = try c.decodeIfPresent(String.self, forKey: .lastTouchedAt)
+        self.ownershipMode = try c.decodeIfPresent(String.self, forKey: .ownershipMode)
+            ?? c.decodeIfPresent(String.self, forKey: .ownership_mode)
+        self.delegationState = try c.decodeIfPresent(String.self, forKey: .delegationState)
+            ?? c.decodeIfPresent(String.self, forKey: .delegation_state)
+        self.standingBar = try c.decodeIfPresent(String.self, forKey: .standingBar)
+            ?? c.decodeIfPresent(String.self, forKey: .standing_bar)
+        self.checkIntervalMinutes = try c.decodeIfPresent(Int.self, forKey: .checkIntervalMinutes)
+            ?? c.decodeIfPresent(Int.self, forKey: .check_interval_minutes)
+        self.lastReconciledAt = try c.decodeIfPresent(String.self, forKey: .lastReconciledAt)
+            ?? c.decodeIfPresent(String.self, forKey: .last_reconciled_at)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(title, forKey: .title)
+        try c.encode(status, forKey: .status)
+        try c.encodeIfPresent(priority, forKey: .priority)
+        try c.encode(summary, forKey: .summary)
+        try c.encodeIfPresent(nextAction, forKey: .nextAction)
+        try c.encodeIfPresent(ledgerSeq, forKey: .ledgerSeq)
+        try c.encode(threadIds, forKey: .threadIds)
+        try c.encode(pageIds, forKey: .pageIds)
+        try c.encode(designIds, forKey: .designIds)
+        try c.encodeIfPresent(messageCount, forKey: .messageCount)
+        try c.encodeIfPresent(unreadQuietCount, forKey: .unreadQuietCount)
+        try c.encodeIfPresent(lastQuietReadAt, forKey: .lastQuietReadAt)
+        try c.encodeIfPresent(updatedAt, forKey: .updatedAt)
+        try c.encodeIfPresent(lastTouchedAt, forKey: .lastTouchedAt)
+        try c.encodeIfPresent(ownershipMode, forKey: .ownershipMode)
+        try c.encodeIfPresent(delegationState, forKey: .delegationState)
+        try c.encodeIfPresent(standingBar, forKey: .standingBar)
+        try c.encodeIfPresent(checkIntervalMinutes, forKey: .checkIntervalMinutes)
+        try c.encodeIfPresent(lastReconciledAt, forKey: .lastReconciledAt)
+    }
+
+    public init(
+        id: String,
+        title: String,
+        status: String = "active",
+        priority: Int? = nil,
+        summary: String = "",
+        nextAction: String? = nil,
+        ledgerSeq: Int? = nil,
+        threadIds: [String] = [],
+        pageIds: [String] = [],
+        designIds: [String] = [],
+        messageCount: Int? = nil,
+        unreadQuietCount: Int? = nil,
+        lastQuietReadAt: String? = nil,
+        updatedAt: String? = nil,
+        lastTouchedAt: String? = nil,
+        ownershipMode: String? = nil,
+        delegationState: String? = nil,
+        standingBar: String? = nil,
+        checkIntervalMinutes: Int? = nil,
+        lastReconciledAt: String? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.status = status
+        self.priority = priority
+        self.summary = summary
+        self.nextAction = nextAction
+        self.ledgerSeq = ledgerSeq
+        self.threadIds = threadIds
+        self.pageIds = pageIds
+        self.designIds = designIds
+        self.messageCount = messageCount
+        self.unreadQuietCount = unreadQuietCount
+        self.lastQuietReadAt = lastQuietReadAt
+        self.updatedAt = updatedAt
+        self.lastTouchedAt = lastTouchedAt
+        self.ownershipMode = ownershipMode
+        self.delegationState = delegationState
+        self.standingBar = standingBar
+        self.checkIntervalMinutes = checkIntervalMinutes
+        self.lastReconciledAt = lastReconciledAt
+    }
+
+    /// Returns a copy with an updated ownership mode and adjusted quiet state dot.
+    public func withOwnershipMode(_ mode: TopicOwnershipMode) -> Topic {
+        let nextState: String = mode == .delegated
+            ? TopicDelegationState.healthy.rawValue
+            : TopicDelegationState.moving.rawValue
+        return Topic(
+            id: id,
+            title: title,
+            status: status,
+            priority: priority,
+            summary: summary,
+            nextAction: nextAction,
+            ledgerSeq: ledgerSeq,
+            threadIds: threadIds,
+            pageIds: pageIds,
+            designIds: designIds,
+            messageCount: messageCount,
+            unreadQuietCount: unreadQuietCount,
+            lastQuietReadAt: lastQuietReadAt,
+            updatedAt: updatedAt,
+            lastTouchedAt: lastTouchedAt,
+            ownershipMode: mode.rawValue,
+            delegationState: nextState,
+            standingBar: standingBar,
+            checkIntervalMinutes: checkIntervalMinutes,
+            lastReconciledAt: lastReconciledAt
+        )
+    }
+
+    public func withUnreadQuietCount(_ count: Int) -> Topic {
+        Topic(
+            id: id, title: title, status: status, priority: priority, summary: summary,
+            nextAction: nextAction, ledgerSeq: ledgerSeq, threadIds: threadIds,
+            pageIds: pageIds, designIds: designIds, messageCount: messageCount,
+            unreadQuietCount: max(0, count), lastQuietReadAt: count == 0 ? PitchforkTime.isoString() : lastQuietReadAt,
+            updatedAt: updatedAt, lastTouchedAt: lastTouchedAt, ownershipMode: ownershipMode,
+            delegationState: delegationState, standingBar: standingBar,
+            checkIntervalMinutes: checkIntervalMinutes, lastReconciledAt: lastReconciledAt
+        )
+    }
+
+    public func withPatch(
+        status: String? = nil,
+        priority: Int? = nil,
+        ownershipMode: TopicOwnershipMode? = nil,
+        standingBar: String?? = nil,
+        checkIntervalMinutes: Int?? = nil
+    ) -> Topic {
+        let resolvedStanding: String? = {
+            if let wrapped = standingBar { return wrapped }
+            return self.standingBar
+        }()
+        let resolvedCadence: Int? = {
+            if let wrapped = checkIntervalMinutes { return wrapped }
+            return self.checkIntervalMinutes
+        }()
+        return Topic(
+            id: id,
+            title: title,
+            status: status ?? self.status,
+            priority: priority ?? self.priority,
+            summary: summary,
+            nextAction: nextAction,
+            ledgerSeq: ledgerSeq,
+            threadIds: threadIds,
+            pageIds: pageIds,
+            designIds: designIds,
+            messageCount: messageCount,
+            unreadQuietCount: unreadQuietCount,
+            lastQuietReadAt: lastQuietReadAt,
+            updatedAt: PitchforkTime.isoString(),
+            lastTouchedAt: lastTouchedAt,
+            ownershipMode: ownershipMode?.rawValue ?? self.ownershipMode,
+            delegationState: delegationState,
+            standingBar: resolvedStanding,
+            checkIntervalMinutes: resolvedCadence,
+            lastReconciledAt: lastReconciledAt
+        )
+    }
+
+    /// Returns a copy with an asset ID attached or detached locally (used for demo mode & 404 fallback).
+    public func updatingAsset(kind: TopicAssetKind, assetId: String, action: TopicAssetAction) -> Topic {
+        func apply(_ list: [String]) -> [String] {
+            switch action {
+            case .attach:
+                return list.contains(assetId) ? list : list + [assetId]
+            case .detach:
+                return list.filter { $0 != assetId }
+            }
+        }
+        return Topic(
+            id: id,
+            title: title,
+            status: status,
+            priority: priority,
+            summary: summary,
+            nextAction: nextAction,
+            ledgerSeq: ledgerSeq,
+            threadIds: kind == .thread ? apply(threadIds) : threadIds,
+            pageIds: kind == .page ? apply(pageIds) : pageIds,
+            designIds: kind == .design ? apply(designIds) : designIds,
+            messageCount: messageCount,
+            unreadQuietCount: unreadQuietCount,
+            lastQuietReadAt: lastQuietReadAt,
+            updatedAt: PitchforkTime.isoString(),
+            lastTouchedAt: PitchforkTime.isoString(),
+            ownershipMode: ownershipMode,
+            delegationState: delegationState,
+            standingBar: standingBar,
+            checkIntervalMinutes: checkIntervalMinutes,
+            lastReconciledAt: lastReconciledAt
+        )
+    }
+}
+
+public enum TopicAssetKind: String, Codable, Sendable {
+    case page
+    case design
+    case thread
+}
+
+public enum TopicAssetAction: String, Codable, Sendable {
+    case attach
+    case detach
+}
+
+public struct TopicHubAttachment: Codable, Sendable, Identifiable, Equatable {
+    public var id: String { "\(blobHash)-\(seq)" }
+    public let blobHash: String
+    public let seq: Int
+    public let ts: String
+    public let messagePreview: String
+
+    private enum CodingKeys: String, CodingKey {
+        case blobHash, seq, ts, messagePreview
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.blobHash = try c.decode(String.self, forKey: .blobHash)
+        self.seq = try c.decodeIfPresent(Int.self, forKey: .seq) ?? 0
+        self.ts = try c.decodeIfPresent(String.self, forKey: .ts) ?? ""
+        self.messagePreview = try c.decodeIfPresent(String.self, forKey: .messagePreview) ?? ""
+    }
+
+    public init(blobHash: String, seq: Int, ts: String, messagePreview: String = "") {
+        self.blobHash = blobHash
+        self.seq = seq
+        self.ts = ts
+        self.messagePreview = messagePreview
+    }
+}
+
+public struct TopicHubResponse: Codable, Sendable, Equatable {
+    public let topic: Topic
+    public let pages: [PageSummary]
+    public let designs: [DesignSummary]
+    public let threads: [ThreadSummary]
+    public let messages: [LedgerEntry]
+    public let attachments: [TopicHubAttachment]
+    public let wikiPaths: [String]?
+
+    /// Deduplicated, sorted Wiki paths referenced by this Topic's linked Pages and Threads
+    /// (or explicit server `wikiPaths` when provided). Drops bare `"/root.md"` whenever
+    /// more specific project/domain paths exist.
+    public var relatedWikiPaths: [String] {
+        Self.computeRelatedWikiPaths(explicit: wikiPaths, pages: pages, threads: threads)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case topic, pages, designs, threads, messages, attachments, wikiPaths
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.topic = try c.decode(Topic.self, forKey: .topic)
+        self.pages = try c.decodeIfPresent([PageSummary].self, forKey: .pages) ?? []
+        self.designs = try c.decodeIfPresent([DesignSummary].self, forKey: .designs) ?? []
+        self.threads = try c.decodeIfPresent([ThreadSummary].self, forKey: .threads) ?? []
+        self.messages = try c.decodeIfPresent([LedgerEntry].self, forKey: .messages) ?? []
+        self.attachments = try c.decodeIfPresent([TopicHubAttachment].self, forKey: .attachments) ?? []
+        self.wikiPaths = try c.decodeIfPresent([String].self, forKey: .wikiPaths)
+    }
+
+    public init(
+        topic: Topic,
+        pages: [PageSummary] = [],
+        designs: [DesignSummary] = [],
+        threads: [ThreadSummary] = [],
+        messages: [LedgerEntry] = [],
+        attachments: [TopicHubAttachment] = [],
+        wikiPaths: [String]? = nil
+    ) {
+        self.topic = topic
+        self.pages = pages
+        self.designs = designs
+        self.threads = threads
+        self.messages = messages
+        self.attachments = attachments
+        self.wikiPaths = wikiPaths
+    }
+
+    /// Computes deduplicated, sorted Wiki paths using server-provided paths when present
+    /// or falling back to local synthesis from linked Pages and Threads.
+    public static func computeRelatedWikiPaths(
+        explicit: [String]? = nil,
+        pages: [PageSummary],
+        threads: [ThreadSummary]
+    ) -> [String] {
+        let source: [String]
+        if let explicit, !explicit.isEmpty {
+            source = explicit
+        } else {
+            source = pages.flatMap(\.wikiPaths) + threads.flatMap(\.wikiPaths)
+        }
+        return normalizeRelatedWikiPaths(source)
+    }
+
+    /// Normalizes, deduplicates, and sorts Wiki paths, omitting bare `"/root.md"` when
+    /// more specific project/domain paths exist.
+    public static func normalizeRelatedWikiPaths(_ rawPaths: [String]) -> [String] {
+        var unique = Set<String>()
+        for raw in rawPaths {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let normalized = trimmed.hasPrefix("/") ? trimmed : "/\(trimmed)"
+            unique.insert(normalized)
+        }
+        if unique.count > 1 {
+            unique.remove("/root.md")
+        }
+        return unique.sorted()
+    }
+
+    /// Locally constructs a `TopicHubResponse` from store caches when `GET /api/v1/topics/:id/hub`
+    /// returns 404 (older daemon) or in demo mode.
+    public static func synthesize(
+        topic: Topic,
+        pages: [PageSummary],
+        designs: [DesignSummary],
+        threads: [ThreadSummary],
+        entries: [LedgerEntry],
+        ledgerTags: [Int: LedgerTag]
+    ) -> TopicHubResponse {
+        let topicThreadIds = Set(topic.threadIds)
+        let topicPageIds = Set(topic.pageIds)
+        let topicDesignIds = Set(topic.designIds)
+
+        let matchedPages = pages.filter { page in
+            topicPageIds.contains(page.id)
+                || (page.threadId.map { topicThreadIds.contains($0) } ?? false)
+        }
+        .sorted { $0.updatedAt > $1.updatedAt }
+
+        let matchedDesigns = designs.filter { design in
+            topicDesignIds.contains(design.id)
+        }
+        .sorted { $0.updatedAt > $1.updatedAt }
+
+        let matchedEntries = entries
+            .filter { entry in
+                if let tag = ledgerTags[entry.seq], tag.undone != true, tag.topicId == topic.id {
+                    return true
+                }
+                if let tid = entry.threadId, topicThreadIds.contains(tid) {
+                    return true
+                }
+                return false
+            }
+            .sorted { $0.seq < $1.seq }
+
+        let taggedThreadIds = Set(matchedEntries.compactMap { entry -> String? in
+            if let tag = ledgerTags[entry.seq], tag.undone != true, tag.topicId == topic.id, let tid = tag.threadId {
+                return tid
+            }
+            return entry.threadId
+        })
+        let allThreadIds = topicThreadIds.union(taggedThreadIds)
+
+        let matchedThreads = threads
+            .filter { allThreadIds.contains($0.id) }
+            .sorted { $0.updatedAt > $1.updatedAt }
+
+        let messages = matchedEntries.filter { $0.kind == "message" }
+
+        var attachments: [TopicHubAttachment] = []
+        var seenBlobSeq = Set<String>()
+        for entry in matchedEntries {
+            guard let blobs = entry.attachmentBlobs, !blobs.isEmpty else { continue }
+            let preview = PitchforkMarkdownPlainText.preview(for: entry.text, maxLength: 80)
+            for hash in blobs {
+                let key = "\(hash)-\(entry.seq)"
+                guard !seenBlobSeq.contains(key) else { continue }
+                seenBlobSeq.insert(key)
+                attachments.append(TopicHubAttachment(
+                    blobHash: hash,
+                    seq: entry.seq,
+                    ts: entry.createdAt,
+                    messagePreview: preview
+                ))
+            }
+        }
+
+        let relatedWiki = Self.computeRelatedWikiPaths(pages: matchedPages, threads: matchedThreads)
+
+        return TopicHubResponse(
+            topic: topic,
+            pages: matchedPages,
+            designs: matchedDesigns,
+            threads: matchedThreads,
+            messages: messages,
+            attachments: attachments,
+            wikiPaths: relatedWiki
+        )
+    }
+}
+
+public enum TopicsHubFilter: String, CaseIterable, Identifiable, Sendable {
+    case active
+    case all
+    case queued
+    case parked
+    case done
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .active: return "Active"
+        case .all: return "All"
+        case .queued: return "Queued"
+        case .parked: return "Parked"
+        case .done: return "Done"
+        }
+    }
+
+    public func matches(_ topic: Topic) -> Bool {
+        let s = topic.status.lowercased()
+        switch self {
+        case .active: return s == "active"
+        case .all: return true
+        case .queued: return s == "queued"
+        case .parked: return s == "parked"
+        case .done: return s == "done" || s == "dropped"
+        }
+    }
+
+    public static func filter(_ topics: [Topic], by statusFilter: TopicsHubFilter, query: String = "") -> [Topic] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let filtered = topics.filter { topic in
+            guard statusFilter.matches(topic) else { return false }
+            guard !q.isEmpty else { return true }
+            return topic.title.lowercased().contains(q)
+                || topic.summary.lowercased().contains(q)
+                || (topic.nextAction?.lowercased().contains(q) ?? false)
+        }
+        return filtered.sorted { lhs, rhs in
+            let lRank = statusSortRank(lhs.status)
+            let rRank = statusSortRank(rhs.status)
+            if lRank != rRank { return lRank < rRank }
+            let lTime = lhs.lastTouchedAt ?? lhs.updatedAt ?? ""
+            let rTime = rhs.lastTouchedAt ?? rhs.updatedAt ?? ""
+            if lTime != rTime { return lTime > rTime }
+            return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+        }
+    }
+
+    private static func statusSortRank(_ status: String) -> Int {
+        switch status.lowercased() {
+        case "active": return 0
+        case "queued": return 1
+        case "parked": return 2
+        case "done": return 3
+        case "dropped": return 4
+        default: return 5
+        }
+    }
+}
+
+public enum TopicScopeFilter {
+    /// Quiet summary line for a Topic row (e.g. `"10 pages · 1 design · 12 workers"`).
+    public static func countsLabel(pages: Int, designs: Int, workers: Int) -> String {
+        var parts: [String] = []
+        if pages > 0 { parts.append(pages == 1 ? "1 page" : "\(pages) pages") }
+        if designs > 0 { parts.append(designs == 1 ? "1 design" : "\(designs) designs") }
+        if workers > 0 { parts.append(workers == 1 ? "1 worker" : "\(workers) workers") }
+        return parts.joined(separator: " · ")
+    }
+
+    public static func topic(forPageId pageId: String, pageThreadId: String? = nil, in topics: [Topic]) -> Topic? {
+        if let direct = topics.first(where: { $0.pageIds.contains(pageId) }) {
+            return direct
+        }
+        if let tid = pageThreadId, !tid.isEmpty,
+           let byThread = topics.first(where: { $0.threadIds.contains(tid) }) {
+            return byThread
+        }
+        return nil
+    }
+
+    public static func topic(forDesignId designId: String, in topics: [Topic]) -> Topic? {
+        topics.first(where: { $0.designIds.contains(designId) })
+    }
+
+    public static func filterPages(
+        _ pages: [PageSummary],
+        topicId: String?,
+        topics: [Topic],
+        query: String = ""
+    ) -> [PageSummary] {
+        let ids: Set<String> = {
+            guard let tid = topicId?.trimmingCharacters(in: .whitespacesAndNewlines), !tid.isEmpty else {
+                return []
+            }
+            return [tid]
+        }()
+        return filterPages(pages, topicIds: ids, topics: topics, query: query)
+    }
+
+    public static func filterPages(
+        _ pages: [PageSummary],
+        topicIds: Set<String>,
+        topics: [Topic],
+        query: String = ""
+    ) -> [PageSummary] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let cleanedIds = Set(topicIds.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+        let activeTopics = cleanedIds.isEmpty ? [] : topics.filter { cleanedIds.contains($0.id) }
+        let isFiltering = !cleanedIds.isEmpty
+        let topicPageIds = Set(activeTopics.flatMap(\.pageIds))
+        let topicThreadIds = Set(activeTopics.flatMap(\.threadIds))
+        return pages.filter { page in
+            if isFiltering {
+                let linkedByPage = topicPageIds.contains(page.id)
+                let linkedByThread = page.threadId.map { topicThreadIds.contains($0) } ?? false
+                if !linkedByPage && !linkedByThread {
+                    return false
+                }
+            }
+            guard !q.isEmpty else { return true }
+            return page.title.lowercased().contains(q) || page.bodyPreview.lowercased().contains(q)
+        }
+    }
+
+    public static func filterDesigns(
+        _ designs: [DesignSummary],
+        topicId: String?,
+        topics: [Topic],
+        query: String = ""
+    ) -> [DesignSummary] {
+        let ids: Set<String> = {
+            guard let tid = topicId?.trimmingCharacters(in: .whitespacesAndNewlines), !tid.isEmpty else {
+                return []
+            }
+            return [tid]
+        }()
+        return filterDesigns(designs, topicIds: ids, topics: topics, query: query)
+    }
+
+    public static func filterDesigns(
+        _ designs: [DesignSummary],
+        topicIds: Set<String>,
+        topics: [Topic],
+        query: String = ""
+    ) -> [DesignSummary] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let cleanedIds = Set(topicIds.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+        let activeTopics = cleanedIds.isEmpty ? [] : topics.filter { cleanedIds.contains($0.id) }
+        let isFiltering = !cleanedIds.isEmpty
+        let topicDesignIds = Set(activeTopics.flatMap(\.designIds))
+        return designs.filter { design in
+            if isFiltering && !topicDesignIds.contains(design.id) {
+                return false
+            }
+            guard !q.isEmpty else { return true }
+            return design.title.lowercased().contains(q)
+        }
+    }
+}
+
+// MARK: - Status Board & Smart Queue
+
+public enum StatusBoardWorkerPhase: String, Codable, Sendable, CaseIterable {
+    case researching
+    case building
+    case testing
+    case wrappingUp = "wrapping_up"
+
+    public var stepIndex: Int {
+        switch self {
+        case .researching: return 0
+        case .building: return 1
+        case .testing: return 2
+        case .wrappingUp: return 3
+        }
+    }
+
+    public var label: String {
+        switch self {
+        case .researching: return "Researching"
+        case .building: return "Building"
+        case .testing: return "Testing"
+        case .wrappingUp: return "Wrapping up"
+        }
+    }
+}
+
+public struct StatusBoardItem: Codable, Sendable, Identifiable, Equatable {
+    public let id: String
+    public let section: String
+    public let kind: String
+    public let title: String
+    public let subtitle: String?
+    public let status: String
+    public let phase: StatusBoardWorkerPhase?
+    public let currentAction: String?
+    public let topicId: String?
+    public let topicTitle: String?
+    public let threadId: String?
+    public let taskId: String?
+    public let approvalId: String?
+    public let proposalId: String?
+    public let proposalIds: [String]?
+    public let inboxId: String?
+    public let pageId: String?
+    public let designId: String?
+    public let ledgerSeq: Int?
+    public let replyTier: String?
+    public let createdAt: String
+    public let updatedAt: String
+    public let children: [StatusBoardItem]?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, section, kind, title, subtitle, status, phase, currentAction
+        case topicId, topicTitle, threadId, taskId, approvalId, proposalId, proposalIds
+        case inboxId, pageId, designId, ledgerSeq, replyTier, reply_tier
+        case createdAt, updatedAt, children
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.section = try c.decode(String.self, forKey: .section)
+        self.kind = try c.decode(String.self, forKey: .kind)
+        self.title = try c.decode(String.self, forKey: .title)
+        self.subtitle = try c.decodeIfPresent(String.self, forKey: .subtitle)
+        self.status = try c.decode(String.self, forKey: .status)
+        self.phase = try c.decodeIfPresent(StatusBoardWorkerPhase.self, forKey: .phase)
+        self.currentAction = try c.decodeIfPresent(String.self, forKey: .currentAction)
+        self.topicId = try c.decodeIfPresent(String.self, forKey: .topicId)
+        self.topicTitle = try c.decodeIfPresent(String.self, forKey: .topicTitle)
+        self.threadId = try c.decodeIfPresent(String.self, forKey: .threadId)
+        self.taskId = try c.decodeIfPresent(String.self, forKey: .taskId)
+        self.approvalId = try c.decodeIfPresent(String.self, forKey: .approvalId)
+        self.proposalId = try c.decodeIfPresent(String.self, forKey: .proposalId)
+        self.proposalIds = try c.decodeIfPresent([String].self, forKey: .proposalIds)
+        self.inboxId = try c.decodeIfPresent(String.self, forKey: .inboxId)
+        self.pageId = try c.decodeIfPresent(String.self, forKey: .pageId)
+        self.designId = try c.decodeIfPresent(String.self, forKey: .designId)
+        self.ledgerSeq = try c.decodeIfPresent(Int.self, forKey: .ledgerSeq)
+        self.replyTier = try c.decodeIfPresent(String.self, forKey: .replyTier)
+            ?? c.decodeIfPresent(String.self, forKey: .reply_tier)
+        self.createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+        self.updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+        self.children = try c.decodeIfPresent([StatusBoardItem].self, forKey: .children)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(section, forKey: .section)
+        try c.encode(kind, forKey: .kind)
+        try c.encode(title, forKey: .title)
+        try c.encodeIfPresent(subtitle, forKey: .subtitle)
+        try c.encode(status, forKey: .status)
+        try c.encodeIfPresent(phase, forKey: .phase)
+        try c.encodeIfPresent(currentAction, forKey: .currentAction)
+        try c.encodeIfPresent(topicId, forKey: .topicId)
+        try c.encodeIfPresent(topicTitle, forKey: .topicTitle)
+        try c.encodeIfPresent(threadId, forKey: .threadId)
+        try c.encodeIfPresent(taskId, forKey: .taskId)
+        try c.encodeIfPresent(approvalId, forKey: .approvalId)
+        try c.encodeIfPresent(proposalId, forKey: .proposalId)
+        try c.encodeIfPresent(proposalIds, forKey: .proposalIds)
+        try c.encodeIfPresent(inboxId, forKey: .inboxId)
+        try c.encodeIfPresent(pageId, forKey: .pageId)
+        try c.encodeIfPresent(designId, forKey: .designId)
+        try c.encodeIfPresent(ledgerSeq, forKey: .ledgerSeq)
+        try c.encodeIfPresent(replyTier, forKey: .replyTier)
+        try c.encode(createdAt, forKey: .createdAt)
+        try c.encode(updatedAt, forKey: .updatedAt)
+        try c.encodeIfPresent(children, forKey: .children)
+    }
+
+    public var effectiveReplyTier: InboxReplyTier {
+        if let raw = replyTier?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           let parsed = InboxReplyTier(rawValue: raw) {
+            return parsed
+        }
+        switch kind.lowercased() {
+        case "approval", "proposal", "task", "worker", "branch", "ask_human", "user_question":
+            return .needsReply
+        default:
+            if status.lowercased() == "ready_to_land" || status.lowercased() == "waiting_human" || status.lowercased() == "waiting_approval" || status.lowercased() == "failed" {
+                return .needsReply
+            }
+            return .briefUpdate
+        }
+    }
+
+    public var canonicalInboxId: String? {
+        if let inboxId, !inboxId.isEmpty { return inboxId }
+        if id.hasPrefix("alert:") {
+            let trimmed = String(id.dropFirst("alert:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        if id.hasPrefix("inb_") {
+            let trimmed = String(id.dropFirst("inb_".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        return nil
+    }
+
+    public init(
+        id: String,
+        section: String,
+        kind: String,
+        title: String,
+        subtitle: String? = nil,
+        status: String,
+        phase: StatusBoardWorkerPhase? = nil,
+        currentAction: String? = nil,
+        topicId: String? = nil,
+        topicTitle: String? = nil,
+        threadId: String? = nil,
+        taskId: String? = nil,
+        approvalId: String? = nil,
+        proposalId: String? = nil,
+        proposalIds: [String]? = nil,
+        inboxId: String? = nil,
+        pageId: String? = nil,
+        designId: String? = nil,
+        ledgerSeq: Int? = nil,
+        replyTier: String? = nil,
+        createdAt: String,
+        updatedAt: String,
+        children: [StatusBoardItem]? = nil
+    ) {
+        self.id = id
+        self.section = section
+        self.kind = kind
+        self.title = title
+        self.subtitle = subtitle
+        self.status = status
+        self.phase = phase
+        self.currentAction = currentAction
+        self.topicId = topicId
+        self.topicTitle = topicTitle
+        self.threadId = threadId
+        self.taskId = taskId
+        self.approvalId = approvalId
+        self.proposalId = proposalId
+        self.proposalIds = proposalIds
+        self.inboxId = inboxId
+        self.pageId = pageId
+        self.designId = designId
+        self.ledgerSeq = ledgerSeq
+        self.replyTier = replyTier
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.children = children
+    }
+}
+
+public struct StatusBoardResponse: Codable, Sendable, Equatable {
+    public var needsYou: [StatusBoardItem]
+    public var running: [StatusBoardItem]
+    public var queued: [StatusBoardItem]
+    public var recentlyDone: [StatusBoardItem]
+    public var sinceYouLeftAt: String?
+    public var sinceYouLeftSeq: Int?
+    public var sinceYouLeft: [StatusBoardItem]?
+    public var topics: [Topic]
+    public var ledgerTags: [String: LedgerTag]
+    public var triageMode: String
+
+    private enum CodingKeys: String, CodingKey {
+        case needsYou, running, queued, recentlyDone
+        case sinceYouLeftAt, sinceYouLeftSeq, sinceYouLeft
+        case topics, ledgerTags, triageMode
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.needsYou = try c.decodeIfPresent([StatusBoardItem].self, forKey: .needsYou) ?? []
+        self.running = try c.decodeIfPresent([StatusBoardItem].self, forKey: .running) ?? []
+        self.queued = try c.decodeIfPresent([StatusBoardItem].self, forKey: .queued) ?? []
+        self.recentlyDone = try c.decodeIfPresent([StatusBoardItem].self, forKey: .recentlyDone) ?? []
+        self.sinceYouLeftAt = try c.decodeIfPresent(String.self, forKey: .sinceYouLeftAt)
+        self.sinceYouLeftSeq = try c.decodeIfPresent(Int.self, forKey: .sinceYouLeftSeq)
+        self.sinceYouLeft = try c.decodeIfPresent([StatusBoardItem].self, forKey: .sinceYouLeft)
+        self.topics = try c.decodeIfPresent([Topic].self, forKey: .topics) ?? []
+        self.ledgerTags = try c.decodeIfPresent([String: LedgerTag].self, forKey: .ledgerTags) ?? [:]
+        self.triageMode = try c.decodeIfPresent(String.self, forKey: .triageMode) ?? "tag_only"
+    }
+
+    public init(
+        needsYou: [StatusBoardItem] = [],
+        running: [StatusBoardItem] = [],
+        queued: [StatusBoardItem] = [],
+        recentlyDone: [StatusBoardItem] = [],
+        sinceYouLeftAt: String? = nil,
+        sinceYouLeftSeq: Int? = nil,
+        sinceYouLeft: [StatusBoardItem]? = nil,
+        topics: [Topic] = [],
+        ledgerTags: [String: LedgerTag] = [:],
+        triageMode: String = "tag_only"
+    ) {
+        self.needsYou = needsYou
+        self.running = running
+        self.queued = queued
+        self.recentlyDone = recentlyDone
+        self.sinceYouLeftAt = sinceYouLeftAt
+        self.sinceYouLeftSeq = sinceYouLeftSeq
+        self.sinceYouLeft = sinceYouLeft
+        self.topics = topics
+        self.ledgerTags = ledgerTags
+        self.triageMode = triageMode
+    }
+}
+
+/// Pure helper splitting `recentlyDone` into true `sinceYouLeft` items vs folded `earlier` history.
+public struct StatusBoardPartition: Sendable, Equatable {
+    public let sinceYouLeft: [StatusBoardItem]
+    public let earlier: [StatusBoardItem]
+
+    public static func split(
+        recentlyDone: [StatusBoardItem],
+        sinceYouLeft explicitSinceYouLeft: [StatusBoardItem]? = nil,
+        sinceYouLeftAt: String? = nil
+    ) -> StatusBoardPartition {
+        let trimmedAt = sinceYouLeftAt?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let watermarkAt = (trimmedAt?.isEmpty == false) ? trimmedAt : nil
+
+        let newItems: [StatusBoardItem]
+        if let explicitSinceYouLeft {
+            newItems = explicitSinceYouLeft
+        } else if let watermarkAt {
+            let watermarkDate = PitchforkTime.parse(watermarkAt)
+            newItems = recentlyDone.filter { item in
+                if let wDate = watermarkDate, let itemDate = PitchforkTime.parse(item.updatedAt) {
+                    return itemDate > wDate
+                }
+                return item.updatedAt > watermarkAt
+            }
+        } else {
+            newItems = []
+        }
+
+        let newIds = Set(newItems.map(\.id))
+        let olderItems = recentlyDone.filter { !newIds.contains($0.id) }
+        return StatusBoardPartition(sinceYouLeft: newItems, earlier: olderItems)
+    }
+
+    public static func split(_ board: StatusBoardResponse) -> StatusBoardPartition {
+        split(
+            recentlyDone: board.recentlyDone,
+            sinceYouLeft: board.sinceYouLeft,
+            sinceYouLeftAt: board.sinceYouLeftAt
+        )
+    }
+}
+
+public protocol LedgerSeqIdentifiable {
+    var id: String { get }
+    var seq: Int { get }
+}
+
+extension LedgerEntry: LedgerSeqIdentifiable {}
+extension TimelineItem: LedgerSeqIdentifiable {}
+
+/// Returns the first visible entry ID strictly newer than `sinceYouLeftSeq`, or `nil` when caught up.
+public func firstUnreadEntryId<T: LedgerSeqIdentifiable>(entries: [T], sinceYouLeftSeq: Int?) -> String? {
+    guard let watermark = sinceYouLeftSeq, watermark >= 0 else { return nil }
+    return entries.first(where: { $0.seq > watermark })?.id
+}
+
+public struct StatusTopicGroup: Identifiable, Sendable, Equatable {
+    public let id: String
+    public let topicId: String?
+    public let topicTitle: String?
+    public let isGrouped: Bool
+    public let isUntagged: Bool
+    public let items: [StatusBoardItem]
+
+    public init(
+        id: String,
+        topicId: String?,
+        topicTitle: String?,
+        items: [StatusBoardItem],
+        isGrouped: Bool? = nil,
+        isUntagged: Bool = false
+    ) {
+        self.id = id
+        self.topicId = topicId
+        self.topicTitle = topicTitle
+        self.items = items
+        self.isGrouped = isGrouped ?? (topicId != nil && items.count >= 2)
+        self.isUntagged = isUntagged
+    }
+
+    /// Groups running items by Topic whenever 2+ share the same Topic ID.
+    public static func group(_ items: [StatusBoardItem]) -> [StatusTopicGroup] {
+        var counts: [String: Int] = [:]
+        for item in items {
+            if let tid = item.topicId, !tid.isEmpty {
+                counts[tid, default: 0] += 1
+            }
+        }
+        var emittedTopics = Set<String>()
+        var result: [StatusTopicGroup] = []
+        for item in items {
+            if let tid = item.topicId, (counts[tid] ?? 0) >= 2 {
+                guard !emittedTopics.contains(tid) else { continue }
+                emittedTopics.insert(tid)
+                let matching = items.filter { $0.topicId == tid }
+                result.append(StatusTopicGroup(
+                    id: "topic:\(tid)",
+                    topicId: tid,
+                    topicTitle: item.topicTitle ?? tid,
+                    items: matching,
+                    isGrouped: true
+                ))
+            } else {
+                result.append(StatusTopicGroup(
+                    id: "item:\(item.id)",
+                    topicId: item.topicId,
+                    topicTitle: item.topicTitle,
+                    items: [item],
+                    isGrouped: false
+                ))
+            }
+        }
+        return result
+    }
+
+    /// Mirrors Desktop's `groupStatusItemsByTopic`: when `showHeaders` is true and at least one
+    /// item carries a `topicId`, every named topic gets its own heading (even for 1 item) and
+    /// untagged items collect into a trailing `General` group.
+    public static func groupByTopic(
+        _ items: [StatusBoardItem],
+        topics: [Topic] = [],
+        showHeaders: Bool = true
+    ) -> [StatusTopicGroup] {
+        let named = items.filter { ($0.topicId?.isEmpty == false) }
+        let untagged = items.filter { $0.topicId?.isEmpty != false }
+
+        if !showHeaders || named.isEmpty {
+            return items.map { item in
+                StatusTopicGroup(
+                    id: "item:\(item.id)",
+                    topicId: item.topicId,
+                    topicTitle: item.topicTitle,
+                    items: [item],
+                    isGrouped: false,
+                    isUntagged: false
+                )
+            }
+        }
+
+        let topicTitles = Dictionary(topics.map { ($0.id, $0.title) }, uniquingKeysWith: { _, latest in latest })
+        var groups: [StatusTopicGroup] = []
+        var emitted = Set<String>()
+        for item in named {
+            guard let tid = item.topicId, !tid.isEmpty, !emitted.contains(tid) else { continue }
+            emitted.insert(tid)
+            let matching = named.filter { $0.topicId == tid }
+            let title = item.topicTitle ?? topicTitles[tid] ?? tid
+            groups.append(StatusTopicGroup(
+                id: "topic:\(tid)",
+                topicId: tid,
+                topicTitle: title,
+                items: matching,
+                isGrouped: true,
+                isUntagged: false
+            ))
+        }
+        if !untagged.isEmpty {
+            groups.append(StatusTopicGroup(
+                id: "untagged",
+                topicId: nil,
+                topicTitle: "General",
+                items: untagged,
+                isGrouped: false,
+                isUntagged: true
+            ))
+        }
+        return groups
+    }
+
+    public static func countByTopic(
+        needsYou: [StatusBoardItem],
+        running: [StatusBoardItem],
+        queued: [StatusBoardItem],
+        recentlyDone: [StatusBoardItem]
+    ) -> [String: Int] {
+        var counts: [String: Int] = [:]
+        for item in needsYou + running + queued + recentlyDone {
+            var ids = Set<String>()
+            if let tid = item.topicId, !tid.isEmpty { ids.insert(tid) }
+            for child in item.children ?? [] {
+                if let ctid = child.topicId, !ctid.isEmpty { ids.insert(ctid) }
+            }
+            for id in ids {
+                counts[id, default: 0] += 1
+            }
+        }
+        return counts
+    }
+}
+
+public enum StatusBoardDeduplicator {
+    private static let wikiBundleTitlePattern = #"^\s*(?:(\d+)\s+)?wiki\s+changes?\b(?:\s*\(([^)]+)\))?"#
+
+    /// Returns true if `item` looks like a bundled wiki summary alert (e.g. "2 wiki changes (domains)").
+    public static func isWikiBundleAlert(_ item: StatusBoardItem, canonical: CanonicalInboxItem? = nil) -> Bool {
+        if item.kind == "proposal" { return false }
+        if let canonical, canonical.sourceKind == "wiki" || canonical.sourceKind == "wiki_proposal" {
+            return true
+        }
+        return item.title.range(of: wikiBundleTitlePattern, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    /// Extracts an optional wiki scope like `"domains"` from `"2 wiki changes (domains)"`.
+    public static func wikiBundleScope(from title: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: wikiBundleTitlePattern, options: [.caseInsensitive]),
+              let match = regex.firstMatch(in: title, range: NSRange(title.startIndex..., in: title)),
+              match.numberOfRanges >= 3,
+              let range = Range(match.range(at: 2), in: title)
+        else { return nil }
+        let scope = title[range].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return scope.isEmpty ? nil : scope
+    }
+
+    /// Maps a StatusBoardItem back to its canonical Inbox item ID so Resolve/Snooze/Dismiss persist cleanly.
+    public static func resolveCanonicalInboxId(
+        for item: StatusBoardItem,
+        in canonicalItems: [CanonicalInboxItem]
+    ) -> String? {
+        if let direct = item.canonicalInboxId {
+            return direct
+        }
+        let refs = Set([item.approvalId, item.proposalId, item.taskId, item.threadId].compactMap { value -> String? in
+            guard let value, !value.isEmpty else { return nil }
+            return value
+        })
+        if !refs.isEmpty {
+            if let hit = canonicalItems.first(where: { refs.contains($0.sourceId) || refs.contains($0.id) }) {
+                return hit.id
+            }
+            if let hit = canonicalItems.first(where: { !$0.proposalIds.isEmpty && !refs.isDisjoint(with: $0.proposalIds) }) {
+                return hit.id
+            }
+        }
+        return nil
+    }
+
+    /// Deduplicates `inbox` / `alert` wiki bundle wrappers against individual `proposal` cards
+    /// so `Needs you` count and cards are never doubled. Also removes duplicate `proposalId` cards.
+    public static func deduplicateNeedsYou(
+        _ items: [StatusBoardItem],
+        proposals: [WikiProposalRecord] = [],
+        canonicalInbox: [CanonicalInboxItem] = []
+    ) -> [StatusBoardItem] {
+        let proposalItems = items.filter { $0.kind == "proposal" && ($0.proposalId?.isEmpty == false) }
+        let individualProposalIds = Set(proposalItems.compactMap(\.proposalId))
+        let pendingProposalById = Dictionary(
+            proposals.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let inboxById = Dictionary(
+            canonicalInbox.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+
+        var seenProposalIds = Set<String>()
+        var result: [StatusBoardItem] = []
+
+        for item in items {
+            // Avoid duplicate individual proposal cards with the same proposalId.
+            if item.kind == "proposal", let pid = item.proposalId, !pid.isEmpty {
+                guard !seenProposalIds.contains(pid) else { continue }
+                seenProposalIds.insert(pid)
+                result.append(item)
+                continue
+            }
+
+            // Look up matching canonical inbox item when available.
+            let canonical: CanonicalInboxItem? = {
+                if let cid = item.canonicalInboxId, let hit = inboxById[cid] { return hit }
+                if let resolved = resolveCanonicalInboxId(for: item, in: canonicalInbox), let hit = inboxById[resolved] {
+                    return hit
+                }
+                return nil
+            }()
+
+            if isWikiBundleAlert(item, canonical: canonical) {
+                var wrappedIds = Set<String>(item.proposalIds ?? [])
+                if let canonical {
+                    wrappedIds.formUnion(canonical.proposalIds)
+                }
+                // Case 1: Explicit proposal IDs are already represented by individual proposal cards.
+                if !wrappedIds.isEmpty && wrappedIds.isSubset(of: individualProposalIds) {
+                    continue
+                }
+                // Case 2: No canonical metadata (e.g. offline/cached snapshot), but individual
+                // proposal cards matching the bundle title scope are already shown.
+                if wrappedIds.isEmpty && !proposalItems.isEmpty {
+                    if let scope = wikiBundleScope(from: item.title) {
+                        let matchingScope = proposalItems.filter { propItem in
+                            let path = (pendingProposalById[propItem.proposalId ?? ""]?.path ?? propItem.title).lowercased()
+                            return path.hasPrefix("/\(scope)/") || path.contains("/\(scope)/")
+                        }
+                        if !matchingScope.isEmpty {
+                            continue
+                        }
+                    } else {
+                        continue
+                    }
+                }
+                // Case 3: Bundle references a single proposal that is already shown.
+                if !wrappedIds.isEmpty && !wrappedIds.isDisjoint(with: individualProposalIds) && wrappedIds.count == individualProposalIds.count {
+                    continue
+                }
+            }
+
+            result.append(item)
+        }
+        return result
+    }
+
+    /// Returns proposal IDs associated with a wiki bundle item (from item, canonical inbox, or matching scope).
+    public static func proposalIds(
+        for item: StatusBoardItem,
+        proposals: [WikiProposalRecord],
+        canonicalInbox: [CanonicalInboxItem]
+    ) -> [String] {
+        var ids = item.proposalIds ?? []
+        if ids.isEmpty {
+            let canonical = item.canonicalInboxId.flatMap { cid in canonicalInbox.first { $0.id == cid } }
+                ?? resolveCanonicalInboxId(for: item, in: canonicalInbox).flatMap { cid in canonicalInbox.first { $0.id == cid } }
+            if let canonical {
+                ids = canonical.proposalIds
+            }
+        }
+        if ids.isEmpty, isWikiBundleAlert(item) {
+            let pending = proposals.filter { $0.status == "pending" }
+            if let scope = wikiBundleScope(from: item.title) {
+                ids = pending.filter { $0.path.lowercased().hasPrefix("/\(scope)/") || $0.path.lowercased().contains("/\(scope)/") }.map(\.id)
+            } else {
+                ids = pending.map(\.id)
+            }
+        }
+        return ids
+    }
+}
+
+public struct QueuedTriageDecision: Codable, Sendable, Equatable {
+    public let action: String // "sequence" | "auto_fork" | "would_fork" | "steer" | "none"
+    public let reason: String?
+    public let confidence: Double?
+    public let topicId: String?
+    public let topicTitle: String?
+    public let forkedThreadId: String?
+    public let decidedAt: String
+
+    public init(
+        action: String,
+        reason: String? = nil,
+        confidence: Double? = nil,
+        topicId: String? = nil,
+        topicTitle: String? = nil,
+        forkedThreadId: String? = nil,
+        decidedAt: String = PitchforkTime.isoString()
+    ) {
+        self.action = action
+        self.reason = reason
+        self.confidence = confidence
+        self.topicId = topicId
+        self.topicTitle = topicTitle
+        self.forkedThreadId = forkedThreadId
+        self.decidedAt = decidedAt
+    }
+
+    public var badgeLabel: String? {
+        switch action {
+        case "would_fork": return "Would fork"
+        case "auto_fork": return "Auto-forked"
+        case "sequence": return "Sequenced"
+        case "steer": return "Steered"
+        default: return nil
+        }
+    }
+}
+
+public struct QueuedMessageItem: Codable, Sendable, Identifiable, Equatable {
+    public let id: String
+    public var text: String
+    public let createdAt: String
+    public let reasoningLevel: String?
+    public let attachments: [String]?
+    public let replyToEntryId: String?
+    public let quotedText: String?
+    public let held: Bool?
+    public var groupId: String?
+    public let topicId: String?
+    public let triageDecision: QueuedTriageDecision?
+
+    public init(
+        id: String,
+        text: String,
+        createdAt: String,
+        reasoningLevel: String? = nil,
+        attachments: [String]? = nil,
+        replyToEntryId: String? = nil,
+        quotedText: String? = nil,
+        held: Bool? = nil,
+        groupId: String? = nil,
+        topicId: String? = nil,
+        triageDecision: QueuedTriageDecision? = nil
+    ) {
+        self.id = id
+        self.text = text
+        self.createdAt = createdAt
+        self.reasoningLevel = reasoningLevel
+        self.attachments = attachments
+        self.replyToEntryId = replyToEntryId
+        self.quotedText = quotedText
+        self.held = held
+        self.groupId = groupId
+        self.topicId = topicId
+        self.triageDecision = triageDecision
+    }
+}
+
+public struct QueueDisplayGroup: Identifiable, Sendable, Equatable {
+    public var id: String { key }
+    public let key: String
+    public let groupId: String?
+    public var items: [QueuedMessageItem]
+    public var isBatch: Bool { items.count > 1 }
+
+    public var primaryDecision: QueuedTriageDecision? {
+        func rank(_ action: String) -> Int {
+            switch action {
+            case "would_fork": return 3
+            case "auto_fork": return 2
+            case "sequence": return 1
+            default: return 0
+            }
+        }
+        return items
+            .compactMap(\.triageDecision)
+            .filter { rank($0.action) > 0 }
+            .max { rank($0.action) < rank($1.action) }
+    }
+
+    public static func build(from items: [QueuedMessageItem]) -> [QueueDisplayGroup] {
+        var groups: [QueueDisplayGroup] = []
+        var indexByGroupId: [String: Int] = [:]
+        for item in items {
+            let gid = item.groupId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if gid.isEmpty {
+                groups.append(QueueDisplayGroup(key: item.id, groupId: nil, items: [item]))
+            } else if let idx = indexByGroupId[gid] {
+                groups[idx].items.append(item)
+            } else {
+                indexByGroupId[gid] = groups.count
+                groups.append(QueueDisplayGroup(key: "group:\(gid)", groupId: gid, items: [item]))
+            }
+        }
+        return groups
+    }
+}
+
+// MARK: - Approvals, Proposals, Active Turns & Usage
+
+public struct ApprovalItem: Codable, Sendable, Identifiable, Equatable {
+    public let id: String
+    public let threadId: String
+    public let source: String
+    public let status: String
+    public let request: [String: JSONValue]
+    public let decision: [String: JSONValue]?
+    public let createdAt: String
+    public let resolvedAt: String?
+
+    public var isQuestion: Bool {
+        let kind = request["kind"]?.stringValue
+        return kind == "user_question" || (kind == nil && (source == "ask_human" || request["question"] != nil))
+    }
+
+    public var isBlocking: Bool {
+        request["blocking"]?.boolValue ?? true
+    }
+
+    public var metadata: [String: JSONValue]? {
+        request["metadata"]?.objectValue
+    }
+
+    public var displayTitle: String {
+        request["question"]?.stringValue
+            ?? request["title"]?.stringValue
+            ?? request["tool"]?.stringValue.map { "Approve \($0)" }
+            ?? "Approval requested"
+    }
+
+    public var detailText: String? {
+        request["detail"]?.stringValue ?? request["command"]?.stringValue ?? request["subject"]?.stringValue
+    }
+
+    public var questionOptions: [String] {
+        guard let arr = request["options"]?.arrayValue else { return [] }
+        return arr.compactMap { item in
+            if let s = item.stringValue { return s }
+            return item["label"]?.stringValue ?? item["title"]?.stringValue ?? item["id"]?.stringValue
+        }
+    }
+
+    public var rawCullBatchId: String? {
+        guard source == "ask_human", request["kind"]?.stringValue == "user_question" else {
+            return nil
+        }
+        if metadata?["kind"]?.stringValue == "wiki_cull_review",
+           let metaId = metadata?["cullBatchId"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+           WikiCullApprovalMatcher.isExactBatchId(metaId) {
+            return metaId
+        }
+        if let question = request["question"]?.stringValue {
+            return WikiCullApprovalMatcher.extractLegacyPrefixBatchId(from: question)
+        }
+        return nil
+    }
+
+    private static func validateCullWikiPath(_ rawPath: String, allowRoot: Bool) -> String? {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.contains("\\"),
+              !trimmed.contains("//")
+        else { return nil }
+        let normalized = trimmed.hasPrefix("/") ? trimmed : "/\(trimmed)"
+        guard normalized.hasSuffix(".md") else { return nil }
+        if normalized == "/root.md" && !allowRoot { return nil }
+        let parts = normalized.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
+        if parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) {
+            return nil
+        }
+        return normalized
+    }
+
+    public var embeddedWikiCullProposals: [WikiCullProposal] {
+        guard let raw = metadata?["proposals"]?.arrayValue else { return [] }
+        return raw.compactMap { item in
+            guard let obj = item.objectValue,
+                  let rawPath = obj["path"]?.stringValue,
+                  let action = obj["action"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  ["delete", "merge", "trim", "promote"].contains(action),
+                  let reason = obj["reason"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !reason.isEmpty
+            else { return nil }
+            let rawTargetValue = obj["targetPath"]
+            let rawTarget: String?
+            if let rawTargetValue {
+                guard let str = rawTargetValue.stringValue else { return nil }
+                let trimmedTarget = str.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmedTarget.isEmpty else { return nil }
+                rawTarget = trimmedTarget
+            } else {
+                rawTarget = nil
+            }
+            if action == "promote" && rawTarget == nil { return nil }
+            guard let normalizedPath = Self.validateCullWikiPath(rawPath, allowRoot: action == "trim") else {
+                return nil
+            }
+            var normalizedTarget: String? = nil
+            if let rawTarget {
+                guard let validTarget = Self.validateCullWikiPath(rawTarget, allowRoot: action == "merge" || action == "promote"),
+                      validTarget != normalizedPath
+                else { return nil }
+                normalizedTarget = validTarget
+            }
+            return WikiCullProposal(
+                path: normalizedPath,
+                action: action,
+                reason: WikiCullApprovalMatcher.stripBatchIds(from: reason),
+                targetPath: normalizedTarget
+            )
+        }
+    }
+
+    public var isWikiCullReview: Bool {
+        guard source == "ask_human", request["kind"]?.stringValue == "user_question" else {
+            return false
+        }
+        return metadata?["kind"]?.stringValue == "wiki_cull_review" || rawCullBatchId != nil
+    }
+}
+
+public enum InboxReplyTier: String, Codable, Sendable, Equatable {
+    case needsReply = "needs_reply"
+    case briefUpdate = "brief_update"
+}
+
+public enum InboxReplyAction: String, Codable, Sendable, Equatable {
+    case reply
+    case approve
+    case deny
+    case done
+}
+
+public struct CanonicalInboxItem: Codable, Sendable, Identifiable, Equatable {
+    public let id: String
+    public let sourceKind: String
+    public let sourceId: String
+    public let ownerId: String
+    public let priority: Int
+    public let title: String
+    public let body: String
+    public let payload: [String: JSONValue]
+    public let status: String
+    public let createdAt: String
+    public let updatedAt: String
+    public let deferredUntil: String?
+    public let replyTier: String?
+    public let repliedAt: String?
+    public let repliedEntrySeq: Int?
+    public let topicId: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, sourceKind, sourceId, ownerId, priority, title, body, payload, status, createdAt, updatedAt, deferredUntil
+        case replyTier, repliedAt, repliedEntrySeq, topicId
+        case reply_tier, replied_at, replied_entry_seq, topic_id
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.sourceKind = try c.decodeIfPresent(String.self, forKey: .sourceKind) ?? "alert"
+        self.sourceId = try c.decodeIfPresent(String.self, forKey: .sourceId) ?? ""
+        self.ownerId = try c.decodeIfPresent(String.self, forKey: .ownerId) ?? "main"
+        self.priority = try c.decodeIfPresent(Int.self, forKey: .priority) ?? 40
+        self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.body = try c.decodeIfPresent(String.self, forKey: .body) ?? ""
+        self.payload = try c.decodeIfPresent([String: JSONValue].self, forKey: .payload) ?? [:]
+        self.status = try c.decodeIfPresent(String.self, forKey: .status) ?? "open"
+        self.createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+        self.updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+        self.deferredUntil = try c.decodeIfPresent(String.self, forKey: .deferredUntil)
+        self.replyTier = try c.decodeIfPresent(String.self, forKey: .replyTier)
+            ?? c.decodeIfPresent(String.self, forKey: .reply_tier)
+        self.repliedAt = try c.decodeIfPresent(String.self, forKey: .repliedAt)
+            ?? c.decodeIfPresent(String.self, forKey: .replied_at)
+        self.repliedEntrySeq = try c.decodeIfPresent(Int.self, forKey: .repliedEntrySeq)
+            ?? c.decodeIfPresent(Int.self, forKey: .replied_entry_seq)
+        self.topicId = try c.decodeIfPresent(String.self, forKey: .topicId)
+            ?? c.decodeIfPresent(String.self, forKey: .topic_id)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(sourceKind, forKey: .sourceKind)
+        try c.encode(sourceId, forKey: .sourceId)
+        try c.encode(ownerId, forKey: .ownerId)
+        try c.encode(priority, forKey: .priority)
+        try c.encode(title, forKey: .title)
+        try c.encode(body, forKey: .body)
+        try c.encode(payload, forKey: .payload)
+        try c.encode(status, forKey: .status)
+        try c.encode(createdAt, forKey: .createdAt)
+        try c.encode(updatedAt, forKey: .updatedAt)
+        try c.encodeIfPresent(deferredUntil, forKey: .deferredUntil)
+        try c.encodeIfPresent(replyTier, forKey: .replyTier)
+        try c.encodeIfPresent(repliedAt, forKey: .repliedAt)
+        try c.encodeIfPresent(repliedEntrySeq, forKey: .repliedEntrySeq)
+        try c.encodeIfPresent(topicId, forKey: .topicId)
+    }
+
+    public init(
+        id: String,
+        sourceKind: String,
+        sourceId: String,
+        ownerId: String = "main",
+        priority: Int = 30,
+        title: String,
+        body: String = "",
+        payload: [String: JSONValue] = [:],
+        status: String = "open",
+        createdAt: String = "",
+        updatedAt: String = "",
+        deferredUntil: String? = nil,
+        replyTier: String? = nil,
+        repliedAt: String? = nil,
+        repliedEntrySeq: Int? = nil,
+        topicId: String? = nil
+    ) {
+        self.id = id
+        self.sourceKind = sourceKind
+        self.sourceId = sourceId
+        self.ownerId = ownerId
+        self.priority = priority
+        self.title = title
+        self.body = body
+        self.payload = payload
+        self.status = status
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.deferredUntil = deferredUntil
+        self.replyTier = replyTier
+        self.repliedAt = repliedAt
+        self.repliedEntrySeq = repliedEntrySeq
+        self.topicId = topicId
+    }
+
+    public var isOpen: Bool {
+        let lower = status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower == "open" || lower == "claimed" || lower == "pending"
+    }
+
+    public var effectiveReplyTier: InboxReplyTier {
+        if let raw = replyTier?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           let parsed = InboxReplyTier(rawValue: raw) {
+            return parsed
+        }
+        let kind = sourceKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch kind {
+        case "approval", "ask_human", "user_question", "proposal", "wiki_proposal", "ready_to_land", "breaker", "failure", "auth_failure", "stalled", "waiting_on_you":
+            return .needsReply
+        case "brief_update", "feed", "wiki_auto_commit", "digest", "reflection_auto", "milestone", "note":
+            return .briefUpdate
+        default:
+            return priority <= 20 ? .needsReply : .briefUpdate
+        }
+    }
+
+    public var isApprovalItem: Bool {
+        let kind = sourceKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return kind == "approval" || kind == "proposal" || kind == "wiki_proposal"
+    }
+
+    public var resolvedTopicId: String? {
+        if let tid = topicId?.trimmingCharacters(in: .whitespacesAndNewlines), !tid.isEmpty {
+            return tid
+        }
+        if let tid = payload["topicId"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !tid.isEmpty {
+            return tid
+        }
+        if let tid = payload["topic_id"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !tid.isEmpty {
+            return tid
+        }
+        return nil
+    }
+
+    public var diffText: String? {
+        payload["diff"]?.stringValue ?? payload["diffText"]?.stringValue
+    }
+
+    public var proposalIds: [String] {
+        guard let arr = payload["proposalIds"]?.arrayValue else { return [] }
+        return arr.compactMap(\.stringValue)
+    }
+
+    public var threadId: String? {
+        payload["threadId"]?.stringValue
+    }
+}
+
+public struct InboxSnapshot: Codable, Sendable, Equatable {
+    public let approvals: [ApprovalItem]
+    public let proposals: [WikiProposalRecord]
+    public let canonicalItems: [CanonicalInboxItem]
+
+    private enum CodingKeys: String, CodingKey {
+        case approvals, proposals, canonicalItems
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.approvals = try c.decodeIfPresent([ApprovalItem].self, forKey: .approvals) ?? []
+        self.proposals = try c.decodeIfPresent([WikiProposalRecord].self, forKey: .proposals) ?? []
+        self.canonicalItems = try c.decodeIfPresent([CanonicalInboxItem].self, forKey: .canonicalItems) ?? []
+    }
+
+    public init(
+        approvals: [ApprovalItem] = [],
+        proposals: [WikiProposalRecord] = [],
+        canonicalItems: [CanonicalInboxItem] = []
+    ) {
+        self.approvals = approvals
+        self.proposals = proposals
+        self.canonicalItems = canonicalItems
+    }
+}
+
+public struct WikiProposalRecord: Codable, Sendable, Identifiable, Equatable {
+    public let id: String
+    public let threadId: String
+    public let path: String
+    public let action: String
+    public let diffText: String
+    public let contentText: String?
+    public let reason: String
+    public let status: String
+    public let createdAt: String
+
+    private enum CodingKeys: String, CodingKey {
+        case id, threadId, path, action, diffText, contentText, reason, status, createdAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.threadId = try c.decodeIfPresent(String.self, forKey: .threadId) ?? "main"
+        self.path = try c.decodeIfPresent(String.self, forKey: .path) ?? ""
+        self.action = try c.decodeIfPresent(String.self, forKey: .action) ?? "upsert"
+        self.diffText = try c.decodeIfPresent(String.self, forKey: .diffText) ?? ""
+        self.contentText = try c.decodeIfPresent(String.self, forKey: .contentText)
+        self.reason = try c.decodeIfPresent(String.self, forKey: .reason) ?? ""
+        self.status = try c.decodeIfPresent(String.self, forKey: .status) ?? "pending"
+        self.createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+    }
+
+    public init(
+        id: String,
+        threadId: String = "main",
+        path: String,
+        action: String = "upsert",
+        diffText: String = "",
+        contentText: String? = nil,
+        reason: String = "",
+        status: String = "pending",
+        createdAt: String = ""
+    ) {
+        self.id = id
+        self.threadId = threadId
+        self.path = path
+        self.action = action
+        self.diffText = diffText
+        self.contentText = contentText
+        self.reason = reason
+        self.status = status
+        self.createdAt = createdAt
+    }
+}
+
+public struct ActiveTurnTool: Codable, Sendable, Identifiable, Equatable {
+    public var id: String { callId }
+    public let callId: String
+    public let tool: String
+    public var status: String // "pending" | "success" | "error"
+    public var summary: String?
+    public var output: String?
+}
+
+public struct ActiveTurn: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { turnKey }
+    public let ownerId: String
+    public let turnId: String?
+    public let replyToEntryId: String?
+    public let concurrentFork: Bool?
+    public let topicIds: [String]?
+    public let provider: String
+    public let model: String?
+    public let startedAt: String
+    public var streamingText: String
+    public var thinkingText: String
+    public var tools: [ActiveTurnTool]
+
+    private enum CodingKeys: String, CodingKey {
+        case ownerId
+        case turnId
+        case replyToEntryId
+        case concurrentFork
+        case topicIds
+        case provider
+        case model
+        case startedAt
+        case streamingText
+        case thinkingText
+        case tools
+    }
+
+    public var turnKey: String {
+        Self.makeTurnKey(ownerId: ownerId, turnId: turnId)
+    }
+
+    public static func makeTurnKey(ownerId: String, turnId: String?) -> String {
+        if let trimmed = turnId?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+            return trimmed
+        }
+        return ownerId
+    }
+
+    public static func normalizeTopicIds(_ raw: [String]?) -> [String]? {
+        guard let raw, !raw.isEmpty else { return nil }
+        var seen = Set<String>()
+        var out: [String] = []
+        for candidate in raw {
+            let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            out.append(trimmed)
+        }
+        return out.isEmpty ? nil : out
+    }
+
+    public init(
+        ownerId: String,
+        turnId: String? = nil,
+        replyToEntryId: String? = nil,
+        concurrentFork: Bool? = nil,
+        topicIds: [String]? = nil,
+        provider: String,
+        model: String? = nil,
+        startedAt: String,
+        streamingText: String = "",
+        thinkingText: String = "",
+        tools: [ActiveTurnTool] = []
+    ) {
+        self.ownerId = ownerId
+        self.turnId = turnId
+        self.replyToEntryId = replyToEntryId
+        self.concurrentFork = concurrentFork
+        self.topicIds = Self.normalizeTopicIds(topicIds)
+        self.provider = provider
+        self.model = model
+        self.startedAt = startedAt
+        self.streamingText = streamingText
+        self.thinkingText = thinkingText
+        self.tools = tools
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.ownerId = try c.decode(String.self, forKey: .ownerId)
+        self.turnId = try c.decodeIfPresent(String.self, forKey: .turnId)
+        self.replyToEntryId = try c.decodeIfPresent(String.self, forKey: .replyToEntryId)
+        self.concurrentFork = try c.decodeIfPresent(Bool.self, forKey: .concurrentFork)
+        let rawTopicIds = try c.decodeIfPresent([String].self, forKey: .topicIds)
+        self.topicIds = Self.normalizeTopicIds(rawTopicIds)
+        self.provider = try c.decode(String.self, forKey: .provider)
+        self.model = try c.decodeIfPresent(String.self, forKey: .model)
+        self.startedAt = try c.decode(String.self, forKey: .startedAt)
+        self.streamingText = try c.decodeIfPresent(String.self, forKey: .streamingText) ?? ""
+        self.thinkingText = try c.decodeIfPresent(String.self, forKey: .thinkingText) ?? ""
+        self.tools = try c.decodeIfPresent([ActiveTurnTool].self, forKey: .tools) ?? []
+    }
+}
+
+/// Pure Project-filter attribution helpers for live streaming Main turns.
+/// Matches Desktop commit `0f831a94` precedence exactly with zero tool-call inference.
+public enum LiveTurnTopicFilter {
+    public static func normalizeTopicIds(_ raw: [String]) -> [String] {
+        ActiveTurn.normalizeTopicIds(raw) ?? []
+    }
+
+    /// Resolves the Project/Topic IDs attributed to an in-flight Main turn.
+    /// Precedence:
+    /// 1. Explicit `ledgerTags[entry.seq]` for `replyToEntryId` when present:
+    ///    - If `undone == true` or `topicId` is nil/empty, returns `[]` immediately
+    ///      without falling back to stale `entry.topicId` or `turn.topicIds`.
+    ///    - Otherwise returns `[tag.topicId]`.
+    /// 2. Direct `entry.topicId` on `replyToEntryId` when `entry.kind == "message"`.
+    /// 3. Server-emitted `turn.topicIds`.
+    public static func resolveTopicIds(
+        for turn: ActiveTurn,
+        entries: [LedgerEntry],
+        ledgerTags: [Int: LedgerTag]
+    ) -> [String] {
+        if let replyId = turn.replyToEntryId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !replyId.isEmpty,
+           let entry = entries.first(where: { $0.id == replyId }) {
+            if let tag = ledgerTags[entry.seq] {
+                if tag.undone == true { return [] }
+                guard let tagTopicId = tag.topicId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !tagTopicId.isEmpty
+                else { return [] }
+                return [tagTopicId]
+            }
+            if entry.kind == "message",
+               let entryTopicId = entry.topicId?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !entryTopicId.isEmpty {
+                return [entryTopicId]
+            }
+        }
+
+        return ActiveTurn.normalizeTopicIds(turn.topicIds) ?? []
+    }
+
+    /// Filters in-flight Main turns to the active Project/Topic filters.
+    /// Unfiltered Main (`topicIds` empty) returns all turns unchanged.
+    public static func filter(
+        _ turns: [ActiveTurn],
+        topicIds: [String],
+        entries: [LedgerEntry],
+        ledgerTags: [Int: LedgerTag]
+    ) -> [ActiveTurn] {
+        let normalizedFilters = normalizeTopicIds(topicIds)
+        guard !normalizedFilters.isEmpty else { return turns }
+        let filterSet = Set(normalizedFilters)
+        return turns.filter { turn in
+            let resolved = resolveTopicIds(for: turn, entries: entries, ledgerTags: ledgerTags)
+            return resolved.contains { filterSet.contains($0) }
+        }
+    }
+
+    /// Computes the `turnIds` payload for Main Stop/interrupt:
+    /// - Returns `nil` when unfiltered (or when a visible turn is legacy and omits `turnId`).
+    /// - Returns `[]` when filtered and no visible turn is active (Stop hidden / no-op).
+    /// - Returns trimmed, deduplicated `turnId`s when filtered and visible turns are active.
+    public static func interruptTurnIds(
+        visibleTurns: [ActiveTurn],
+        hasTopicFilter: Bool
+    ) -> [String]? {
+        guard hasTopicFilter else { return nil }
+        guard !visibleTurns.isEmpty else { return [] }
+        var ids: [String] = []
+        var seen = Set<String>()
+        for turn in visibleTurns {
+            guard let rawId = turn.turnId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !rawId.isEmpty
+            else {
+                return nil
+            }
+            if seen.insert(rawId).inserted {
+                ids.append(rawId)
+            }
+        }
+        return ids
+    }
+}
+
+public enum SendMode: String, Sendable, Equatable, CaseIterable {
+    case immediate
+    case queue
+
+    public var label: String {
+        switch self {
+        case .immediate: return "Now"
+        case .queue: return "Queue"
+        }
+    }
+
+    public var toggled: SendMode {
+        self == .immediate ? .queue : .immediate
+    }
+}
+
+public struct SendMainMessageResponse: Codable, Sendable, Equatable {
+    public let action: String
+    public let turnId: String?
+    public let concurrentForked: Bool?
+    public let queueItemId: String?
+    public let queued: Bool?
+    public let forkedThreadId: String?
+    public let reason: String?
+
+    public var isConcurrentForked: Bool {
+        action == "concurrent_forked" || concurrentForked == true
+    }
+
+    public var isQueued: Bool {
+        !isConcurrentForked && (action == "queued" || queued == true)
+    }
+
+    public init(
+        action: String = "dispatched",
+        turnId: String? = nil,
+        concurrentForked: Bool? = nil,
+        queueItemId: String? = nil,
+        queued: Bool? = nil,
+        forkedThreadId: String? = nil,
+        reason: String? = nil
+    ) {
+        self.action = action
+        self.turnId = turnId
+        self.concurrentForked = concurrentForked
+        self.queueItemId = queueItemId
+        self.queued = queued
+        self.forkedThreadId = forkedThreadId
+        self.reason = reason
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case action, turnId, concurrentForked, queueItemId, queued, forkedThreadId, reason
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.action = try c.decodeIfPresent(String.self, forKey: .action) ?? "dispatched"
+        self.turnId = try c.decodeIfPresent(String.self, forKey: .turnId)
+        self.concurrentForked = try c.decodeIfPresent(Bool.self, forKey: .concurrentForked)
+        self.queueItemId = try c.decodeIfPresent(String.self, forKey: .queueItemId)
+        self.queued = try c.decodeIfPresent(Bool.self, forKey: .queued)
+        self.forkedThreadId = try c.decodeIfPresent(String.self, forKey: .forkedThreadId)
+        self.reason = try c.decodeIfPresent(String.self, forKey: .reason)
+    }
+}
+
+public struct OwnerUsageSnapshot: Codable, Sendable, Equatable {
+    public let segmentId: String?
+    public let contextTokens: Int?
+    public let maxTokens: Int?
+    public let inputTokens: Int
+    public let outputTokens: Int
+    public let cachedInputTokens: Int?
+    public let reasoningTokens: Int?
+    public let updatedAt: String?
+
+    public init(
+        segmentId: String? = nil,
+        contextTokens: Int? = nil,
+        maxTokens: Int? = nil,
+        inputTokens: Int = 0,
+        outputTokens: Int = 0,
+        cachedInputTokens: Int? = nil,
+        reasoningTokens: Int? = nil,
+        updatedAt: String? = nil
+    ) {
+        self.segmentId = segmentId
+        self.contextTokens = contextTokens
+        self.maxTokens = maxTokens
+        self.inputTokens = inputTokens
+        self.outputTokens = outputTokens
+        self.cachedInputTokens = cachedInputTokens
+        self.reasoningTokens = reasoningTokens
+        self.updatedAt = updatedAt
+    }
+
+    /// Resolves a guaranteed-positive context window limit.
+    /// Priority: server-reported positive `maxTokens` -> catalog `catalogContextWindow` -> model-family default -> `128_000`.
+    public static func resolvedLimit(
+        serverMaxTokens: Int?,
+        modelId: String? = nil,
+        catalogContextWindow: Int? = nil
+    ) -> Int {
+        if let max = serverMaxTokens, max > 0 { return max }
+        if let catalog = catalogContextWindow, catalog > 0 { return catalog }
+        return defaultContextWindow(forModel: modelId)
+    }
+
+    /// Sensible positive fallback context windows by model family.
+    public static func defaultContextWindow(forModel modelId: String?) -> Int {
+        let lower = (modelId ?? "").lowercased()
+        if lower.contains("gemini") { return 1_000_000 }
+        if lower.contains("claude") || lower.contains("gpt-5") || lower.contains("codex") {
+            return 200_000
+        }
+        if lower.contains("qwen4") || lower.contains("worker") { return 155_648 }
+        return 128_000
+    }
+
+    public func effectiveMaxTokens(modelId: String? = nil, catalogContextWindow: Int? = nil) -> Int {
+        Self.resolvedLimit(
+            serverMaxTokens: maxTokens,
+            modelId: modelId,
+            catalogContextWindow: catalogContextWindow
+        )
+    }
+
+    public func resolved(modelId: String? = nil, catalogContextWindow: Int? = nil) -> OwnerUsageSnapshot {
+        let limit = effectiveMaxTokens(modelId: modelId, catalogContextWindow: catalogContextWindow)
+        if maxTokens == limit { return self }
+        return OwnerUsageSnapshot(
+            segmentId: segmentId,
+            contextTokens: contextTokens,
+            maxTokens: limit,
+            inputTokens: inputTokens,
+            outputTokens: outputTokens,
+            cachedInputTokens: cachedInputTokens,
+            reasoningTokens: reasoningTokens,
+            updatedAt: updatedAt
+        )
+    }
+
+    public func fillRatio(modelId: String? = nil, catalogContextWindow: Int? = nil) -> Double {
+        let limit = effectiveMaxTokens(modelId: modelId, catalogContextWindow: catalogContextWindow)
+        guard let used = contextTokens, used > 0, limit > 0 else { return 0 }
+        return min(max(Double(used) / Double(limit), 0), 1)
+    }
+
+    public var fraction: Double {
+        fillRatio()
+    }
+
+    public var displayText: String {
+        let fmtMax = Self.formatTokens(effectiveMaxTokens())
+        guard let used = contextTokens, used > 0 else {
+            return "— / \(fmtMax)"
+        }
+        return "\(Self.formatTokens(used)) / \(fmtMax)"
+    }
+
+    public func tooltipText(modelId: String? = nil, catalogContextWindow: Int? = nil) -> String {
+        let limit = effectiveMaxTokens(modelId: modelId, catalogContextWindow: catalogContextWindow)
+        let fmtMax = Self.formatTokens(limit)
+        guard let used = contextTokens, used > 0 else {
+            return "Context: — / \(fmtMax)"
+        }
+        let ratio = min(max(Double(used) / Double(limit), 0), 1)
+        let pct = Int(round(ratio * 100))
+        return "Context: \(Self.formatTokens(used)) / \(fmtMax) (\(pct)%)"
+    }
+
+    public static func formatTokens(_ count: Int) -> String {
+        if count >= 1_000_000 {
+            let m = Double(count) / 1_000_000.0
+            return m.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(m))M" : String(format: "%.1fM", m)
+        }
+        if count >= 1_000 {
+            let k = Double(count) / 1_000.0
+            return k >= 100 ? "\(Int(round(k)))k" : String(format: "%.1fk", k).replacingOccurrences(of: ".0k", with: "k")
+        }
+        return "\(count)"
+    }
+}
+
+public struct ProviderCapabilities: Codable, Sendable, Equatable {
+    public let steerMode: String?
+    public let reasoningLevels: [String]
+    public let permissionModes: [String]?
+
+    public init(steerMode: String? = nil, reasoningLevels: [String] = [], permissionModes: [String]? = nil) {
+        self.steerMode = steerMode
+        self.reasoningLevels = reasoningLevels
+        self.permissionModes = permissionModes
+    }
+}
+
+public struct ProviderHealth: Codable, Sendable, Equatable {
+    public let status: String
+    public let version: String?
+    public let message: String?
+    public let authenticated: Bool?
+}
+
+public struct ProviderInfo: Codable, Sendable, Identifiable, Equatable {
+    public let id: String
+    public let enabled: Bool?
+    public let defaultModel: String?
+    public let loginCommand: String?
+    public let capabilities: ProviderCapabilities
+    public let health: ProviderHealth?
+}
+
+public struct ModelInfo: Codable, Sendable, Identifiable, Equatable {
+    public let id: String
+    public let label: String
+    public let contextWindow: Int?
+    public let reasoningLevels: [String]?
+    public let isDefault: Bool?
+}
+
+/// Pure helper that turns raw model slugs (e.g. `gemini-4-neon-high`, `llmgw/worker`) into
+/// crisp, human-readable names matching Desktop's composer pill.
+public enum ModelDisplayName {
+    private static let knownSlugs: [String: String] = [
+        "gemini-4-neon-high": "Gemini Neon (High)",
+        "gemini-4-neon-xhigh": "Gemini Neon (XHigh)",
+        "gemini-4-neon-medium": "Gemini Neon (Medium)",
+        "gemini-4-neon-low": "Gemini Neon (Low)",
+        "gemini-4-helium-high": "Gemini Helium (High)",
+        "gemini-4-helium-xhigh": "Gemini Helium (XHigh)",
+        "gemini-4-helium-medium": "Gemini Helium (Medium)",
+        "gemini-4-helium-low": "Gemini Helium (Low)",
+        "gemini-helium-high": "Gemini Helium (High)",
+        "gemini-helium-xhigh": "Gemini Helium (XHigh)",
+        "gemini-helium-medium": "Gemini Helium (Medium)",
+        "gemini-helium-low": "Gemini Helium (Low)",
+        "gemini-neon-high": "Gemini Neon (High)",
+        "gemini-neon-xhigh": "Gemini Neon (XHigh)",
+        "gemini-neon-medium": "Gemini Neon (Medium)",
+        "gemini-neon-low": "Gemini Neon (Low)",
+        "llmgw/worker": "Qwen4 Worker",
+        "qwen4-35b-a3b": "Qwen4 35B",
+        "studio-preview": "Studio Preview",
+    ]
+
+    private static let effortLabels: [String: String] = [
+        "low": "Low",
+        "medium": "Medium",
+        "high": "High",
+        "xhigh": "XHigh",
+    ]
+
+    private static let tokenDisplayOverrides: [String: String] = [
+        "gpt": "GPT",
+        "qwen4": "Qwen4",
+        "llm": "LLM",
+        "xhigh": "XHigh",
+        "mini": "Mini",
+        "pro": "Pro",
+        "flash": "Flash",
+    ]
+
+    public static func format(_ rawSlug: String, catalogLabel: String? = nil) -> String {
+        let slug = rawSlug.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Prefer a genuine human-readable catalog label when provided.
+        if let label = catalogLabel?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !label.isEmpty,
+           label.caseInsensitiveCompare(slug) != .orderedSame,
+           !looksLikeRawSlug(label) {
+            return label
+        }
+
+        guard !slug.isEmpty else { return "Model" }
+        let lower = slug.lowercased()
+
+        if let exact = knownSlugs[lower] {
+            return exact
+        }
+
+        // Format Gemini family slugs (e.g. gemini-4-carbon-medium -> Gemini Carbon (Medium)).
+        let geminiParts = lower.split(separator: "-").map(String.init)
+        if geminiParts.first == "gemini", geminiParts.count >= 2 {
+            var idx = 1
+            if geminiParts[idx] == "4" || geminiParts[idx] == "3" || geminiParts[idx] == "2" {
+                idx += 1
+            }
+            if idx < geminiParts.count {
+                let family = geminiParts[idx]
+                let knownFamilies: Set<String> = ["neon", "helium", "carbon", "hydrogen", "argon"]
+                if knownFamilies.contains(family) {
+                    let rest = geminiParts.dropFirst(idx + 1)
+                    if let last = rest.last, let effort = effortLabels[last], rest.count == 1 {
+                        return "Gemini \(family.capitalized) (\(effort))"
+                    }
+                    if rest.isEmpty {
+                        return "Gemini \(family.capitalized)"
+                    }
+                }
+            }
+        }
+
+        // Strip provider prefix (e.g. opencode/gpt-5-nano -> gpt-5-nano) for unknown slugs.
+        let tail = slug.split(separator: "/").last.map(String.init) ?? slug
+        var parts = tail.split(separator: "-").map(String.init)
+        guard !parts.isEmpty else { return slug }
+
+        var effortSuffix: String?
+        if parts.count >= 2, let last = parts.last?.lowercased(), let mapped = effortLabels[last] {
+            effortSuffix = mapped
+            parts.removeLast()
+        }
+
+        let title = parts.map { token -> String in
+            let lowered = token.lowercased()
+            if let override = tokenDisplayOverrides[lowered] {
+                return override
+            }
+            return token.prefix(1).uppercased() + token.dropFirst()
+        }.joined(separator: " ")
+
+        if let effortSuffix {
+            return "\(title) (\(effortSuffix))"
+        }
+        return title
+    }
+
+    private static func looksLikeRawSlug(_ value: String) -> Bool {
+        if value.contains(" ") { return false }
+        return value.contains("-") || value.contains("/")
+    }
+}
+
+public struct SettingsPayload: Codable, Sendable, Equatable {
+    public let settings: [String: JSONValue]?
+    public let filePath: String?
+    public let raw: String?
+}
+
+public struct ExtensionManifest: Codable, Sendable, Identifiable, Equatable {
+    public let id: String
+    public let name: String
+    public let version: String
+    public let description: String
+}
+
+// MARK: - Snapshot & Thread Detail
+
+public struct StatusSnapshot: Codable, Sendable, Equatable {
+    public let latestSeq: Int
+    public let wikiCommit: String
+    public let defaultProvider: String
+    public let activeMainSegment: SegmentRecord?
+    public let activeThreads: [ThreadSummary]
+    public let activeTurns: [ActiveTurn]?
+    public let usage: [String: OwnerUsageSnapshot]?
+    public let pendingApprovalsCount: Int
+    public let pendingWikiProposalsCount: Int
+}
+
+public struct SnapshotLedger: Codable, Sendable, Equatable {
+    public let entries: [LedgerEntry]
+    public let latestSeq: Int
+}
+
+public struct SnapshotWiki: Codable, Sendable, Equatable {
+    public let wikiCommit: String
+    public let entries: [WikiTreeEntry]
+}
+
+public struct LedgerItemSummary: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { key }
+    public let key: String
+    public let kind: String
+    public let sourceHash: String
+    public let headline: String
+    public let summary: String
+    public let bullets: [String]?
+    public let recap: String?
+    public let source: String
+    public let model: String?
+    public let updatedAt: String
+
+    private enum CodingKeys: String, CodingKey {
+        case key, kind, sourceHash, headline, summary, bullets, recap, source, model, updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.key = try c.decode(String.self, forKey: .key)
+        self.kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "thread"
+        self.sourceHash = try c.decodeIfPresent(String.self, forKey: .sourceHash) ?? ""
+        self.headline = try c.decodeIfPresent(String.self, forKey: .headline) ?? ""
+        self.summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
+        if let rawBullets = try c.decodeIfPresent([String].self, forKey: .bullets) {
+            let cleaned = rawBullets.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            self.bullets = cleaned.isEmpty ? nil : cleaned
+        } else {
+            self.bullets = nil
+        }
+        self.recap = try c.decodeIfPresent(String.self, forKey: .recap)
+        self.source = try c.decodeIfPresent(String.self, forKey: .source) ?? "deterministic"
+        self.model = try c.decodeIfPresent(String.self, forKey: .model)
+        self.updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+    }
+
+    public init(
+        key: String,
+        kind: String,
+        sourceHash: String,
+        headline: String,
+        summary: String,
+        bullets: [String]? = nil,
+        recap: String? = nil,
+        source: String = "deterministic",
+        model: String? = nil,
+        updatedAt: String = ""
+    ) {
+        self.key = key
+        self.kind = kind
+        self.sourceHash = sourceHash
+        self.headline = headline
+        self.summary = summary
+        self.bullets = bullets
+        self.recap = recap
+        self.source = source
+        self.model = model
+        self.updatedAt = updatedAt
+    }
+}
+
+public struct LedgerSummariesResponse: Codable, Sendable, Equatable {
+    public let summaries: [String: LedgerItemSummary]
+
+    public init(summaries: [String: LedgerItemSummary]) {
+        self.summaries = summaries
+    }
+}
+
+public struct SnapshotResponse: Codable, Sendable, Equatable {
+    public let status: StatusSnapshot
+    public let settings: [String: JSONValue]?
+    public let ledger: SnapshotLedger
+    public let threads: [ThreadSummary]
+    public let approvals: [ApprovalItem]?
+    public let proposals: [WikiProposalRecord]?
+    public let wiki: SnapshotWiki?
+    public let queuedMessages: [String: [QueuedMessageItem]]?
+    public let statusBoard: StatusBoardResponse?
+    public let ledgerTags: [String: LedgerTag]?
+    public let ledgerSummaries: [String: LedgerItemSummary]?
+    public let usage: [String: OwnerUsageSnapshot]?
+
+    public init(
+        status: StatusSnapshot,
+        settings: [String: JSONValue]? = nil,
+        ledger: SnapshotLedger,
+        threads: [ThreadSummary],
+        approvals: [ApprovalItem]? = nil,
+        proposals: [WikiProposalRecord]? = nil,
+        wiki: SnapshotWiki? = nil,
+        queuedMessages: [String: [QueuedMessageItem]]? = nil,
+        statusBoard: StatusBoardResponse? = nil,
+        ledgerTags: [String: LedgerTag]? = nil,
+        ledgerSummaries: [String: LedgerItemSummary]? = nil,
+        usage: [String: OwnerUsageSnapshot]? = nil
+    ) {
+        self.status = status
+        self.settings = settings
+        self.ledger = ledger
+        self.threads = threads
+        self.approvals = approvals
+        self.proposals = proposals
+        self.wiki = wiki
+        self.queuedMessages = queuedMessages
+        self.statusBoard = statusBoard
+        self.ledgerTags = ledgerTags
+        self.ledgerSummaries = ledgerSummaries
+        self.usage = usage
+    }
+}
+
+public struct HealthResponse: Codable, Sendable, Equatable {
+    public let ok: Bool
+    public let latestSeq: Int
+    public let wikiCommit: String
+    public let activeThreads: Int
+    public let activeTurns: Int
+    public let providers: [String]
+}
+
+public struct ThreadEvent: Codable, Sendable, Identifiable, Equatable {
+    public var id: String { "\(seq)-\(kind)-\(callId ?? "")" }
+    public let seq: Int
+    public let ts: String
+    public let kind: String
+    public let actor: String?
+    public let text: String?
+    public let callId: String?
+    public let tool: String?
+    public let ok: Bool?
+    public let summary: String?
+    public let output: String?
+    public let message: String?
+    public let inputTokens: Int?
+    public let outputTokens: Int?
+    public let totalTokens: Int?
+    public let attachmentBlobs: [String]?
+
+    public init(
+        seq: Int,
+        ts: String,
+        kind: String,
+        actor: String?,
+        text: String?,
+        callId: String?,
+        tool: String?,
+        ok: Bool?,
+        summary: String?,
+        output: String?,
+        message: String?,
+        inputTokens: Int? = nil,
+        outputTokens: Int? = nil,
+        totalTokens: Int? = nil,
+        attachmentBlobs: [String]? = nil
+    ) {
+        self.seq = seq
+        self.ts = ts
+        self.kind = kind
+        self.actor = actor
+        self.text = text
+        self.callId = callId
+        self.tool = tool
+        self.ok = ok
+        self.summary = summary
+        self.output = output
+        self.message = message
+        self.inputTokens = inputTokens
+        self.outputTokens = outputTokens
+        self.totalTokens = totalTokens
+        self.attachmentBlobs = attachmentBlobs
+    }
+}
+
+public struct ThreadWorktreeInfo: Codable, Sendable, Equatable {
+    public let path: String
+    public let headSha: String?
+    public let dirty: Bool
+    public let aheadOfBase: Int
+    public let diffStat: String
+    public let changedFiles: [String]
+}
+
+public struct ThreadDetailResponse: Codable, Sendable, Equatable {
+    public let threadId: String
+    public let thread: ThreadSummary?
+    public let events: [ThreadEvent]
+    public let totalEvents: Int?
+    public let finalMessage: FinalMessage?
+    public let worktree: ThreadWorktreeInfo?
+    public let subtree: [ThreadSummary]
+    public let segments: [SegmentRecord]
+
+    public struct FinalMessage: Codable, Sendable, Equatable {
+        public let text: String
+        public let truncated: Bool
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case threadId, thread, events, totalEvents, finalMessage, worktree, subtree, segments
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.threadId = try c.decode(String.self, forKey: .threadId)
+        self.thread = try c.decodeIfPresent(ThreadSummary.self, forKey: .thread)
+        self.events = try c.decodeIfPresent([ThreadEvent].self, forKey: .events) ?? []
+        self.totalEvents = try c.decodeIfPresent(Int.self, forKey: .totalEvents)
+        self.finalMessage = try c.decodeIfPresent(FinalMessage.self, forKey: .finalMessage)
+        self.worktree = try c.decodeIfPresent(ThreadWorktreeInfo.self, forKey: .worktree)
+        self.subtree = try c.decodeIfPresent([ThreadSummary].self, forKey: .subtree) ?? []
+        self.segments = try c.decodeIfPresent([SegmentRecord].self, forKey: .segments) ?? []
+    }
+
+    public init(
+        threadId: String,
+        thread: ThreadSummary?,
+        events: [ThreadEvent],
+        totalEvents: Int?,
+        finalMessage: FinalMessage?,
+        worktree: ThreadWorktreeInfo?,
+        subtree: [ThreadSummary],
+        segments: [SegmentRecord] = []
+    ) {
+        self.threadId = threadId
+        self.thread = thread
+        self.events = events
+        self.totalEvents = totalEvents
+        self.finalMessage = finalMessage
+        self.worktree = worktree
+        self.subtree = subtree
+        self.segments = segments
+    }
+}
+
+/// Pure, testable execution stats formatter for inline Worker peek and ThreadDetailSheet.
+public struct WorkerStatsSummary: Equatable, Sendable {
+    public let role: String?
+    public let model: String?
+    public let provider: String?
+    public let duration: String?
+    public let durationSeconds: Int?
+    public let toolCount: Int
+    public let toolCountText: String?
+    public let totalTokens: Int?
+    public let tokenText: String?
+    public let host: String?
+    public let line: String
+
+    public static func build(
+        thread: ThreadSummary,
+        segments: [SegmentRecord] = [],
+        events: [ThreadEvent] = [],
+        catalogModels: [String: [ModelInfo]] = [:],
+        usage: OwnerUsageSnapshot? = nil,
+        now: Date = Date()
+    ) -> WorkerStatsSummary {
+        let roleText: String? = {
+            guard !thread.isInteractiveBranch else { return nil }
+            let trimmed = thread.role.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            return trimmed.capitalized
+        }()
+
+        let activeSegment = selectSegment(from: segments)
+        let providerText: String? = {
+            guard let raw = activeSegment?.provider.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty
+            else { return nil }
+            return raw
+        }()
+
+        let modelText: String? = {
+            guard let rawModel = activeSegment?.model?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !rawModel.isEmpty
+            else { return nil }
+            var catalogLabel: String?
+            if let providerText,
+               let match = catalogModels[providerText]?.first(where: { $0.id == rawModel }) {
+                catalogLabel = match.label
+            } else {
+                for list in catalogModels.values {
+                    if let match = list.first(where: { $0.id == rawModel }) {
+                        catalogLabel = match.label
+                        break
+                    }
+                }
+            }
+            let formatted = ModelDisplayName.format(rawModel, catalogLabel: catalogLabel)
+            return formatted.isEmpty ? nil : formatted
+        }()
+
+        let durationSeconds = wallDurationSeconds(for: thread, now: now)
+        let durationText: String? = {
+            guard let seconds = durationSeconds else { return nil }
+            if !thread.typedStatus.isActive && seconds < 1 {
+                return nil
+            }
+            return formatDuration(seconds: seconds)
+        }()
+
+        let toolCount = events.reduce(into: 0) { count, event in
+            if event.kind == "tool_call" { count += 1 }
+        }
+        let toolCountText: String? = {
+            guard toolCount > 0 else { return nil }
+            return toolCount == 1 ? "1 tool" : "\(toolCount) tools"
+        }()
+
+        let eventTokenSum = events.reduce(into: 0) { sum, event in
+            if let total = event.totalTokens, total > 0 {
+                sum += total
+            } else {
+                sum += max(0, event.inputTokens ?? 0) + max(0, event.outputTokens ?? 0)
+            }
+        }
+        let fallbackUsageSum: Int = {
+            guard eventTokenSum == 0, let usage else { return 0 }
+            return max(0, usage.inputTokens) + max(0, usage.outputTokens)
+        }()
+        let resolvedTokens = eventTokenSum > 0 ? eventTokenSum : fallbackUsageSum
+        let totalTokens: Int? = resolvedTokens > 0 ? resolvedTokens : nil
+        let tokenText = totalTokens.map { "\(OwnerUsageSnapshot.formatTokens($0)) tok" }
+
+        let hostText: String? = {
+            let trimmed = thread.host.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, trimmed.lowercased() != "local" else { return nil }
+            return trimmed
+        }()
+
+        let parts: [String?] = [
+            roleText,
+            modelText,
+            providerText,
+            durationText,
+            toolCountText,
+            tokenText,
+            hostText,
+        ]
+        let line = parts.compactMap { $0 }.joined(separator: " · ")
+
+        return WorkerStatsSummary(
+            role: roleText,
+            model: modelText,
+            provider: providerText,
+            duration: durationText,
+            durationSeconds: durationSeconds,
+            toolCount: toolCount,
+            toolCountText: toolCountText,
+            totalTokens: totalTokens,
+            tokenText: tokenText,
+            host: hostText,
+            line: line
+        )
+    }
+
+    public static func finishedDurationLabel(for thread: ThreadSummary) -> String? {
+        guard !thread.typedStatus.isActive,
+              let seconds = wallDurationSeconds(for: thread),
+              seconds >= 1
+        else { return nil }
+        return formatDuration(seconds: seconds)
+    }
+
+    public static func wallDurationSeconds(for thread: ThreadSummary, now: Date = Date()) -> Int? {
+        guard let start = PitchforkTime.parse(thread.createdAt) else { return nil }
+        let end: Date
+        if thread.typedStatus.isActive {
+            end = now
+        } else if let sealed = PitchforkTime.parse(thread.sealedAt) {
+            end = sealed
+        } else if let updated = PitchforkTime.parse(thread.updatedAt) {
+            end = updated
+        } else {
+            return nil
+        }
+        return max(0, Int(end.timeIntervalSince(start)))
+    }
+
+    public static func formatDuration(seconds: Int) -> String {
+        let clamped = max(0, seconds)
+        if clamped < 60 { return "\(clamped)s" }
+        let minutes = clamped / 60
+        let rest = clamped % 60
+        if minutes < 60 { return rest > 0 ? "\(minutes)m \(rest)s" : "\(minutes)m" }
+        let hours = minutes / 60
+        let remMinutes = minutes % 60
+        return remMinutes > 0 ? "\(hours)h \(remMinutes)m" : "\(hours)h"
+    }
+
+    private static func selectSegment(from segments: [SegmentRecord]) -> SegmentRecord? {
+        guard !segments.isEmpty else { return nil }
+        if let active = segments.last(where: { $0.status == "active" }) {
+            return active
+        }
+        return segments.max(by: { $0.ordinal < $1.ordinal })
+    }
+}
+
+public struct LedgerTraceResponse: Codable, Sendable, Equatable {
+    public let seq: Int
+    public let traceRef: String?
+    public let visibility: String?
+    public let quiet: Bool?
+    public let topicId: String?
+
+    public var isQuietUpdate: Bool {
+        visibility == "quiet" || quiet == true
+    }
+    public let tools: [CompactToolCall]
+}
+
+// MARK: - Pages, Designs, Whiteboards & Wiki
+
+public struct PageSummary: Codable, Sendable, Identifiable, Equatable {
+    public let id: String
+    public let relPath: String
+    public let title: String
+    public let kind: String
+    public let status: String
+    public let pinned: Bool
+    public let rev: String
+    public let createdAt: String
+    public let updatedAt: String
+    public let bodyPreview: String
+    public let openCommentCount: Int
+    public let threadId: String?
+    public let rootThreadId: String?
+    public let wikiPaths: [String]
+
+    private enum CodingKeys: String, CodingKey {
+        case id, relPath, title, kind, status, pinned, rev
+        case createdAt, updatedAt, bodyPreview, openCommentCount, threadId, rootThreadId, wikiPaths
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.relPath = try c.decode(String.self, forKey: .relPath)
+        self.title = try c.decode(String.self, forKey: .title)
+        self.kind = try c.decode(String.self, forKey: .kind)
+        self.status = try c.decode(String.self, forKey: .status)
+        self.pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
+        self.rev = try c.decode(String.self, forKey: .rev)
+        self.createdAt = try c.decode(String.self, forKey: .createdAt)
+        self.updatedAt = try c.decode(String.self, forKey: .updatedAt)
+        self.bodyPreview = try c.decodeIfPresent(String.self, forKey: .bodyPreview) ?? ""
+        self.openCommentCount = try c.decodeIfPresent(Int.self, forKey: .openCommentCount) ?? 0
+        self.threadId = try c.decodeIfPresent(String.self, forKey: .threadId)
+        self.rootThreadId = try c.decodeIfPresent(String.self, forKey: .rootThreadId)
+        self.wikiPaths = try c.decodeIfPresent([String].self, forKey: .wikiPaths) ?? []
+    }
+
+    public init(
+        id: String,
+        relPath: String,
+        title: String,
+        kind: String,
+        status: String,
+        pinned: Bool,
+        rev: String,
+        createdAt: String,
+        updatedAt: String,
+        bodyPreview: String,
+        openCommentCount: Int,
+        threadId: String?,
+        rootThreadId: String? = nil,
+        wikiPaths: [String] = []
+    ) {
+        self.id = id
+        self.relPath = relPath
+        self.title = title
+        self.kind = kind
+        self.status = status
+        self.pinned = pinned
+        self.rev = rev
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.bodyPreview = bodyPreview
+        self.openCommentCount = openCommentCount
+        self.threadId = threadId
+        self.rootThreadId = rootThreadId
+        self.wikiPaths = wikiPaths
+    }
+}
+
+public struct PageComment: Codable, Sendable, Identifiable, Equatable {
+    public let id: String
+    public let pageId: String
+    public let body: String
+    public let quote: String?
+    public let sectionHeading: String?
+    public let author: String?
+    public let state: String?
+    public let status: String?
+    public let createdAt: String
+
+    public var effectiveState: String { state ?? status ?? "open" }
+}
+
+public struct PageDetail: Codable, Sendable, Identifiable, Equatable {
+    public let id: String
+    public let relPath: String
+    public let title: String
+    public let kind: String
+    public let status: String
+    public let pinned: Bool
+    public let rev: String
+    public let createdAt: String
+    public let updatedAt: String
+    public let body: String
+    public let comments: [PageComment]
+    public let threadId: String?
+    public let rootThreadId: String?
+
+    public init(
+        id: String,
+        relPath: String,
+        title: String,
+        kind: String,
+        status: String,
+        pinned: Bool,
+        rev: String,
+        createdAt: String,
+        updatedAt: String,
+        body: String,
+        comments: [PageComment],
+        threadId: String?,
+        rootThreadId: String? = nil
+    ) {
+        self.id = id
+        self.relPath = relPath
+        self.title = title
+        self.kind = kind
+        self.status = status
+        self.pinned = pinned
+        self.rev = rev
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.body = body
+        self.comments = comments
+        self.threadId = threadId
+        self.rootThreadId = rootThreadId
+    }
+}
+
+public struct DesignViewport: Codable, Sendable, Equatable {
+    public let width: Double
+    public let height: Double
+    public let preset: String?
+
+    public init(width: Double, height: Double, preset: String? = nil) {
+        self.width = width
+        self.height = height
+        self.preset = preset
+    }
+}
+
+public struct DesignRound: Codable, Sendable, Identifiable, Equatable {
+    public var id: Int { round }
+    public let round: Int
+    public let title: String
+    public let createdAt: String?
+
+    public init(round: Int, title: String, createdAt: String? = nil) {
+        self.round = round
+        self.title = title
+        self.createdAt = createdAt
+    }
+}
+
+public enum DesignDetailMode: String, CaseIterable, Identifiable, Sendable {
+    case board = "Whiteboard"
+    case screen = "Screen"
+    public var id: String { rawValue }
+}
+
+public struct DesignPoint: Codable, Sendable, Equatable {
+    public let x: Double
+    public let y: Double
+
+    public init(x: Double, y: Double) {
+        self.x = x
+        self.y = y
+    }
+}
+
+public struct DesignScreen: Codable, Sendable, Identifiable, Equatable {
+    public let id: String
+    public let round: Int
+    public let title: String
+    public let caption: String?
+    public let viewport: DesignViewport
+    public let version: Int
+    public let htmlRev: String?
+    public let position: DesignPoint?
+    public let updatedAt: String
+
+    /// Compact pill label for the horizontal Round/Screen switcher (e.g. "R1 · Opus 5.6 Desktop").
+    public var compactChipLabel: String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "R\(round) · \(id)" }
+        let shortTitle: String
+        let parts = trimmed.components(separatedBy: " — ")
+        if parts.count == 2 {
+            let left = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
+            var right = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
+            if right.lowercased().hasPrefix("pitchfork ") {
+                right = String(right.dropFirst("pitchfork ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            shortTitle = right.isEmpty ? left : "\(left) \(right)"
+        } else {
+            shortTitle = trimmed
+        }
+        return "R\(round) · \(shortTitle)"
+    }
+}
+
+public struct DesignComment: Codable, Sendable, Identifiable, Equatable {
+    public let id: String
+    public let designId: String
+    public let screenId: String
+    public let body: String
+    public let pin: Int
+    public let state: String
+    public let anchor: DesignPoint?
+    public let createdAt: String
+}
+
+public struct WhiteboardElement: Codable, Sendable, Identifiable, Equatable {
+    public let id: String
+    public let kind: String // "shape" | "text" | "arrow" | "draw" | "image"
+    public let shape: String? // "rect" | "round" | "ellipse" | "diamond" | "sticky"
+    public let x: Double?
+    public let y: Double?
+    public let w: Double?
+    public let h: Double?
+    public let x1: Double?
+    public let y1: Double?
+    public let x2: Double?
+    public let y2: Double?
+    public let label: String?
+    public let text: String?
+    public let caption: String?
+    public let color: String?
+    public let fill: String?
+    public let bg: String?
+    public let fontSize: Double?
+    public let width: Double?
+    public let points: [[Double]]?
+    public let blobHash: String?
+
+    public init(
+        id: String,
+        kind: String,
+        shape: String? = nil,
+        x: Double? = nil,
+        y: Double? = nil,
+        w: Double? = nil,
+        h: Double? = nil,
+        x1: Double? = nil,
+        y1: Double? = nil,
+        x2: Double? = nil,
+        y2: Double? = nil,
+        label: String? = nil,
+        text: String? = nil,
+        caption: String? = nil,
+        color: String? = nil,
+        fill: String? = nil,
+        bg: String? = nil,
+        fontSize: Double? = nil,
+        width: Double? = nil,
+        points: [[Double]]? = nil,
+        blobHash: String? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.shape = shape
+        self.x = x
+        self.y = y
+        self.w = w
+        self.h = h
+        self.x1 = x1
+        self.y1 = y1
+        self.x2 = x2
+        self.y2 = y2
+        self.label = label
+        self.text = text
+        self.caption = caption
+        self.color = color
+        self.fill = fill
+        self.bg = bg
+        self.fontSize = fontSize
+        self.width = width
+        self.points = points
+        self.blobHash = blobHash
+    }
+}
+
+public struct DesignBoard: Codable, Sendable, Equatable {
+    public let version: Int
+    public let updatedAt: String
+    public let updatedBy: String?
+    public var elements: [WhiteboardElement]
+
+    public init(version: Int = 1, updatedAt: String = PitchforkTime.isoString(), updatedBy: String? = nil, elements: [WhiteboardElement]) {
+        self.version = version
+        self.updatedAt = updatedAt
+        self.updatedBy = updatedBy
+        self.elements = elements
+    }
+}
+
+public struct DesignSummary: Codable, Sendable, Identifiable, Equatable {
+    public let id: String
+    public let title: String
+    public let status: String
+    public let rev: String
+    public let updatedAt: String
+    public let rounds: [DesignRound]?
+    public let screens: [DesignScreen]
+    public let openCommentCount: Int
+    public let draftCommentCount: Int
+    public let elementCount: Int?
+    public let board: DesignBoard?
+    public let threadId: String?
+    public let rootThreadId: String?
+
+    public init(
+        id: String,
+        title: String,
+        status: String,
+        rev: String,
+        updatedAt: String,
+        rounds: [DesignRound]? = nil,
+        screens: [DesignScreen],
+        openCommentCount: Int,
+        draftCommentCount: Int,
+        elementCount: Int?,
+        board: DesignBoard?,
+        threadId: String? = nil,
+        rootThreadId: String? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.status = status
+        self.rev = rev
+        self.updatedAt = updatedAt
+        self.rounds = rounds
+        self.screens = screens
+        self.openCommentCount = openCommentCount
+        self.draftCommentCount = draftCommentCount
+        self.elementCount = elementCount
+        self.board = board
+        self.threadId = threadId
+        self.rootThreadId = rootThreadId
+    }
+}
+
+public struct DesignDetail: Codable, Sendable, Identifiable, Equatable {
+    public let id: String
+    public let title: String
+    public let status: String
+    public let rev: String
+    public let updatedAt: String
+    public let rounds: [DesignRound]?
+    public let screens: [DesignScreen]
+    public var comments: [DesignComment]
+    public var board: DesignBoard?
+    public let threadId: String?
+    public let rootThreadId: String?
+
+    public init(
+        id: String,
+        title: String,
+        status: String,
+        rev: String,
+        updatedAt: String,
+        rounds: [DesignRound]? = nil,
+        screens: [DesignScreen],
+        comments: [DesignComment],
+        board: DesignBoard?,
+        threadId: String? = nil,
+        rootThreadId: String? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.status = status
+        self.rev = rev
+        self.updatedAt = updatedAt
+        self.rounds = rounds
+        self.screens = screens
+        self.comments = comments
+        self.board = board
+        self.threadId = threadId
+        self.rootThreadId = rootThreadId
+    }
+
+    /// Screens sorted ascending by `round`, preserving original order within each round.
+    public var sortedScreens: [DesignScreen] {
+        screens.enumerated()
+            .sorted { lhs, rhs in
+                if lhs.element.round != rhs.element.round {
+                    return lhs.element.round < rhs.element.round
+                }
+                return lhs.offset < rhs.offset
+            }
+            .map(\.element)
+    }
+
+    /// Resolves the round title for a given round number, if provided by the daemon.
+    public func roundTitle(for round: Int) -> String? {
+        rounds?.first(where: { $0.round == round })?.title
+    }
+
+    /// Chooses `.screen` whenever an explicit screen was requested OR screens exist and the whiteboard is empty.
+    public func defaultMode(initialScreenId: String?) -> DesignDetailMode {
+        if let initialScreenId, !initialScreenId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return .screen
+        }
+        let hasElements = !(board?.elements.isEmpty ?? true)
+        if !screens.isEmpty && !hasElements {
+            return .screen
+        }
+        return .board
+    }
+
+    /// Picks the requested screen when present, or falls back to the first round-sorted screen.
+    public func defaultScreenId(initialScreenId: String?) -> String? {
+        if let requested = initialScreenId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !requested.isEmpty,
+           screens.contains(where: { $0.id == requested }) {
+            return requested
+        }
+        return sortedScreens.first?.id
+    }
+}
+
+public struct WikiTreeEntry: Codable, Sendable, Identifiable, Equatable, Hashable {
+    public var id: String { path }
+    public let path: String
+    public let title: String
+    public let summary: String
+    public let approvalPolicy: String
+    public let involvement: String
+    public let hasVerification: Bool
+    public let usage: WikiUsageStats?
+
+    private enum CodingKeys: String, CodingKey {
+        case path, title, summary, approvalPolicy, involvement, hasVerification, usage
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.path = try c.decode(String.self, forKey: .path)
+        self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
+        self.approvalPolicy = try c.decodeIfPresent(String.self, forKey: .approvalPolicy) ?? ""
+        self.involvement = try c.decodeIfPresent(String.self, forKey: .involvement) ?? "hands-off"
+        self.hasVerification = try c.decodeIfPresent(Bool.self, forKey: .hasVerification) ?? false
+        self.usage = try c.decodeIfPresent(WikiUsageStats.self, forKey: .usage)
+    }
+
+    public init(
+        path: String,
+        title: String,
+        summary: String,
+        approvalPolicy: String = "",
+        involvement: String = "hands-off",
+        hasVerification: Bool = false,
+        usage: WikiUsageStats? = nil
+    ) {
+        self.path = path
+        self.title = title
+        self.summary = summary
+        self.approvalPolicy = approvalPolicy
+        self.involvement = involvement
+        self.hasVerification = hasVerification
+        self.usage = usage
+    }
+
+    /// Returns a matching entry from the cached Wiki tree, or synthesizes a minimal entry
+    /// so tapping a referenced path always opens `WikiReaderView` cleanly.
+    public static func resolve(path: String, in entries: [WikiTreeEntry]) -> WikiTreeEntry {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = trimmed.hasPrefix("/") ? trimmed : "/\(trimmed)"
+        if let existing = entries.first(where: { $0.path == normalized }) {
+            return existing
+        }
+        let title = WikiDisplayHelpers.displayName(for: normalized)
+        return WikiTreeEntry(
+            path: normalized,
+            title: title.isEmpty ? normalized : title,
+            summary: "",
+            involvement: "hands-off"
+        )
+    }
+}
+
+public struct WikiNode: Codable, Sendable, Equatable {
+    public let path: String
+    public let raw: String
+    public let body: String?
+    public let title: String?
+    public let summary: String?
+    public let involvement: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case path, raw, body, title, summary, involvement, frontmatter
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.path = try c.decode(String.self, forKey: .path)
+        self.raw = try c.decodeIfPresent(String.self, forKey: .raw) ?? ""
+        self.body = try c.decodeIfPresent(String.self, forKey: .body)
+        let fm = try c.decodeIfPresent([String: JSONValue].self, forKey: .frontmatter)
+        self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? fm?["title"]?.stringValue
+        self.summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? fm?["summary"]?.stringValue
+        self.involvement = try c.decodeIfPresent(String.self, forKey: .involvement) ?? fm?["involvement"]?.stringValue
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(path, forKey: .path)
+        try c.encode(raw, forKey: .raw)
+        try c.encodeIfPresent(body, forKey: .body)
+        try c.encodeIfPresent(title, forKey: .title)
+        try c.encodeIfPresent(summary, forKey: .summary)
+        try c.encodeIfPresent(involvement, forKey: .involvement)
+    }
+
+    public init(path: String, raw: String, body: String? = nil, title: String? = nil, summary: String? = nil, involvement: String? = nil) {
+        self.path = path
+        self.raw = raw
+        self.body = body
+        self.title = title
+        self.summary = summary
+        self.involvement = involvement
+    }
+}
+
+// MARK: - Timeline Items, Activity Drawer & Topic Zoom Pairing
+
+public struct ActivityGroupEntry: Identifiable, Sendable, Equatable {
+    public enum Kind: String, Sendable, Equatable {
+        case worker
+        case wikiCommit = "wiki"
+        case monologueWake = "wake"
+        case monologueJob = "job"
+        case monologueWiki = "monologue_wiki"
+    }
+
+    public var id: String { key }
+    public let key: String
+    public let seq: Int
+    public let kind: Kind
+    public let title: String
+    public var detail: String
+    public var at: String
+    public var timeLabel: String
+    public let threadId: String?
+    public let threadGoal: String?
+    public let wikiPath: String?
+    public let wikiPaths: [String]
+    public let topicId: String?
+    public let topicTitle: String?
+    public var workerEventKind: TimelineItem.Kind?
+    public var active: Bool
+    /// All ledger `seq` values folded into this entry (e.g., fork + land/discard).
+    public var memberSeqs: [Int]
+
+    public var isMonologue: Bool {
+        switch kind {
+        case .monologueWake, .monologueJob, .monologueWiki:
+            return true
+        case .worker, .wikiCommit:
+            return false
+        }
+    }
+
+    public var isWiki: Bool {
+        kind == .wikiCommit
+    }
+
+    public init(
+        key: String,
+        seq: Int = 0,
+        kind: Kind,
+        title: String,
+        detail: String = "",
+        at: String = "",
+        timeLabel: String = "",
+        threadId: String? = nil,
+        threadGoal: String? = nil,
+        wikiPath: String? = nil,
+        wikiPaths: [String] = [],
+        topicId: String? = nil,
+        topicTitle: String? = nil,
+        workerEventKind: TimelineItem.Kind? = nil,
+        active: Bool = false,
+        memberSeqs: [Int] = []
+    ) {
+        self.key = key
+        self.seq = seq
+        self.kind = kind
+        self.title = title
+        self.detail = detail
+        self.at = at
+        self.timeLabel = timeLabel
+        self.threadId = threadId
+        self.threadGoal = threadGoal
+        self.wikiPath = wikiPath
+        self.wikiPaths = wikiPaths
+        self.topicId = topicId
+        self.topicTitle = topicTitle
+        self.workerEventKind = workerEventKind
+        self.active = active
+        self.memberSeqs = memberSeqs.isEmpty ? (seq > 0 ? [seq] : []) : memberSeqs
+    }
+
+    /// Projects a `.worker` entry back into a `TimelineItem` so peek & strip state share one code path.
+    public func asWorkerTimelineItem() -> TimelineItem {
+        TimelineItem(
+            key: key,
+            seq: seq,
+            entryId: key,
+            kind: workerEventKind ?? .threadFork,
+            text: detail,
+            at: at,
+            timeLabel: timeLabel,
+            provider: nil,
+            model: nil,
+            toolCalls: [],
+            traceRef: nil,
+            attachmentBlobs: [],
+            threadId: threadId,
+            threadTitle: title,
+            threadGoal: threadGoal,
+            approvalId: nil,
+            approvalStatus: nil,
+            wikiPaths: [],
+            replyToEntryId: nil,
+            replyToSeq: nil,
+            replyPreview: nil,
+            topicId: topicId,
+            topicTitle: topicTitle,
+            showTopicPill: false,
+            tag: nil
+        )
+    }
+}
+
+public struct ActivityGroupSummary: Sendable, Equatable {
+    public enum Tone: Sendable, Equatable {
+        case neutral
+        case running
+        case attention
+        case critical
+    }
+
+    public let label: String
+    public let tone: Tone
+    public let hasLiveRunning: Bool
+    public let workerCount: Int
+    public let wikiCount: Int
+    public let monologueRunCount: Int
+    public let monologueUpdateCount: Int
+    public let activeCount: Int
+    public let readyCount: Int
+    public let needsYouCount: Int
+    public let failedCount: Int
+    public let singleWorkerVerb: String?
+    public let singleWorkerTitle: String?
+
+    public static func liveWorkerStatus(
+        for entry: ActivityGroupEntry,
+        threadsById: [String: ThreadSummary]
+    ) -> ThreadStatus? {
+        // Settled ledger events always win over a potentially stale threadsById snapshot.
+        switch entry.workerEventKind {
+        case .threadLand: return .landed
+        case .threadDiscard: return .discarded
+        default: break
+        }
+        if let tid = entry.threadId, let thr = threadsById[tid] {
+            return thr.typedStatus
+        }
+        switch entry.workerEventKind {
+        case .threadFork: return entry.active ? .active : nil
+        default: return nil
+        }
+    }
+
+    public static func isEntryLiveRunning(
+        _ entry: ActivityGroupEntry,
+        threadsById: [String: ThreadSummary]
+    ) -> Bool {
+        if entry.workerEventKind == .threadLand || entry.workerEventKind == .threadDiscard {
+            return false
+        }
+        if let tid = entry.threadId, let thr = threadsById[tid] {
+            if thr.sealedAt != nil { return false }
+            return thr.status == "active" || thr.status == "waiting_children"
+        }
+        return entry.active
+    }
+
+    public static func build(
+        entries: [ActivityGroupEntry],
+        threadsById: [String: ThreadSummary]
+    ) -> ActivityGroupSummary {
+        var workerCount = 0
+        var wikiCount = 0
+        var monoRunCount = 0
+        var monoUpdateCount = 0
+        var activeCount = 0
+        var readyCount = 0
+        var needsYouCount = 0
+        var failedCount = 0
+        var monoRunning = false
+
+        var firstWorker: ActivityGroupEntry?
+        var firstWiki: ActivityGroupEntry?
+
+        for entry in entries {
+            switch entry.kind {
+            case .worker:
+                workerCount += 1
+                if firstWorker == nil { firstWorker = entry }
+                let status = liveWorkerStatus(for: entry, threadsById: threadsById)
+                let running = isEntryLiveRunning(entry, threadsById: threadsById)
+                if running { activeCount += 1 }
+                switch status {
+                case .waitingApproval, .waitingHuman: needsYouCount += 1
+                case .readyToLand: readyCount += 1
+                case .failed, .interrupted: failedCount += 1
+                default: break
+                }
+            case .wikiCommit:
+                wikiCount += 1
+                if firstWiki == nil { firstWiki = entry }
+            case .monologueWake:
+                monoRunCount += 1
+                if isEntryLiveRunning(entry, threadsById: threadsById) { monoRunning = true }
+            case .monologueJob:
+                monoUpdateCount += 1
+                if isEntryLiveRunning(entry, threadsById: threadsById) { monoRunning = true }
+            case .monologueWiki:
+                monoUpdateCount += 1
+            }
+        }
+
+        let hasLiveRunning = activeCount > 0 || monoRunning
+        let tone: Tone = {
+            if needsYouCount > 0 || failedCount > 0 { return .critical }
+            if readyCount > 0 { return .attention }
+            if hasLiveRunning { return .running }
+            return .neutral
+        }()
+
+        // Crisp single-worker shortcut (e.g. "Landed · Contrast sweep" rather than "1 worker").
+        if entries.count == 1, let worker = firstWorker {
+            let status = liveWorkerStatus(for: worker, threadsById: threadsById)
+            let verb: String = {
+                switch worker.workerEventKind {
+                case .threadLand: return "Landed"
+                case .threadDiscard: return "Discarded"
+                default:
+                    switch status {
+                    case .waitingApproval, .waitingHuman: return "Needs you"
+                    case .readyToLand: return "Ready"
+                    case .failed, .interrupted: return "Failed"
+                    case .landed: return "Landed"
+                    case .discarded: return "Discarded"
+                    case .waitingChildren: return "Waiting"
+                    case .active: return "Running"
+                    case nil: return "Started"
+                    }
+                }
+            }()
+            let cleanedTitle = worker.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = cleanedTitle.isEmpty ? "Worker" : cleanedTitle
+            return ActivityGroupSummary(
+                label: "\(verb) \(title)",
+                tone: tone,
+                hasLiveRunning: hasLiveRunning,
+                workerCount: 1,
+                wikiCount: 0,
+                monologueRunCount: 0,
+                monologueUpdateCount: 0,
+                activeCount: activeCount,
+                readyCount: readyCount,
+                needsYouCount: needsYouCount,
+                failedCount: failedCount,
+                singleWorkerVerb: verb,
+                singleWorkerTitle: title
+            )
+        }
+
+        // Crisp single-wiki shortcut (never raw .md paths).
+        if entries.count == 1, let wiki = firstWiki {
+            let label = wiki.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            return ActivityGroupSummary(
+                label: label.isEmpty ? "Wiki updated" : label,
+                tone: .neutral,
+                hasLiveRunning: false,
+                workerCount: 0,
+                wikiCount: 1,
+                monologueRunCount: 0,
+                monologueUpdateCount: 0,
+                activeCount: 0,
+                readyCount: 0,
+                needsYouCount: 0,
+                failedCount: 0,
+                singleWorkerVerb: nil,
+                singleWorkerTitle: nil
+            )
+        }
+
+        let hasMono = monoRunCount > 0 || monoUpdateCount > 0
+        var parts: [String] = []
+        if workerCount > 0 {
+            if workerCount == 1 && needsYouCount == 1 {
+                parts.append("1 needs you")
+            } else if workerCount == 1 && failedCount == 1 {
+                parts.append("1 failed")
+            } else if workerCount == 1 && activeCount == 1 {
+                parts.append("1 worker running")
+            } else if workerCount == 1 && readyCount == 1 {
+                parts.append("1 worker ready")
+            } else {
+                parts.append("\(workerCount) \(workerCount == 1 ? "worker" : "workers")")
+                if needsYouCount > 0 {
+                    parts.append("\(needsYouCount) \(needsYouCount == 1 ? "needs you" : "need you")")
+                } else if failedCount > 0 {
+                    parts.append("\(failedCount) failed")
+                } else if activeCount > 0 {
+                    parts.append("\(activeCount) running")
+                } else if readyCount > 0 {
+                    parts.append("\(readyCount) ready")
+                }
+            }
+        }
+        if wikiCount > 0 {
+            parts.append("\(wikiCount) \(wikiCount == 1 ? "wiki update" : "wiki updates")")
+        }
+        if hasMono {
+            if workerCount > 0 || wikiCount > 0 {
+                parts.append(monoRunning ? "Monologue running" : "Monologue")
+            } else if monoRunning {
+                parts.append("Monologue running")
+            } else {
+                var monoParts: [String] = ["Monologue"]
+                if monoRunCount > 1 || (monoRunCount == 1 && monoUpdateCount > 0) {
+                    monoParts.append("\(monoRunCount) \(monoRunCount == 1 ? "run" : "runs")")
+                }
+                if monoUpdateCount > 0 {
+                    monoParts.append("\(monoUpdateCount) \(monoUpdateCount == 1 ? "update" : "updates")")
+                }
+                parts.append(monoParts.joined(separator: " · "))
+            }
+        }
+
+        let label = parts.isEmpty ? "Activity" : parts.joined(separator: " · ")
+        return ActivityGroupSummary(
+            label: label,
+            tone: tone,
+            hasLiveRunning: hasLiveRunning,
+            workerCount: workerCount,
+            wikiCount: wikiCount,
+            monologueRunCount: monoRunCount,
+            monologueUpdateCount: monoUpdateCount,
+            activeCount: activeCount,
+            readyCount: readyCount,
+            needsYouCount: needsYouCount,
+            failedCount: failedCount,
+            singleWorkerVerb: nil,
+            singleWorkerTitle: nil
+        )
+    }
+}
+
+public enum ActivityDrawerVisibility {
+    /// Grace window after a streamed operational event arrives or finishes before auto-collapsing.
+    public static let defaultGraceDuration: TimeInterval = 8.0
+    /// Maximum rows shown in an auto-expanded live preview before offering "Show N earlier".
+    public static let defaultLivePreviewLimit = 4
+
+    public static func shouldShowExpanded(
+        isTrailingGroup: Bool,
+        hasLiveRunningItem: Bool,
+        lastStreamEventDate: Date?,
+        now: Date,
+        graceDuration: TimeInterval = defaultGraceDuration,
+        userOverride: Bool?,
+        transientJumpExpanded: Bool = false
+    ) -> Bool {
+        if let userOverride {
+            return userOverride
+        }
+        if transientJumpExpanded {
+            return true
+        }
+        guard isTrailingGroup else {
+            return false
+        }
+        if hasLiveRunningItem {
+            return true
+        }
+        if let lastStreamEventDate {
+            let elapsed = now.timeIntervalSince(lastStreamEventDate)
+            if elapsed >= 0 && elapsed < graceDuration {
+                return true
+            }
+        }
+        return false
+    }
+
+    public static func manualToggleState(
+        currentlyExpanded: Bool
+    ) -> (userOverride: Bool, transientJumpExpanded: Bool) {
+        (userOverride: !currentlyExpanded, transientJumpExpanded: false)
+    }
+
+    public static func externalJumpState() -> (userOverride: Bool?, transientJumpExpanded: Bool) {
+        (userOverride: nil, transientJumpExpanded: true)
+    }
+
+    public static func applyGraceExpiry(
+        transientJumpExpanded: inout Bool,
+        graceReferenceNow: inout Date,
+        at now: Date
+    ) {
+        transientJumpExpanded = false
+        graceReferenceNow = now
+    }
+
+    public static func remainingGraceSeconds(
+        lastStreamEventDate: Date?,
+        now: Date,
+        graceDuration: TimeInterval = defaultGraceDuration
+    ) -> TimeInterval {
+        guard let lastStreamEventDate else { return 0 }
+        let elapsed = now.timeIntervalSince(lastStreamEventDate)
+        guard elapsed >= 0 else { return 0 }
+        return max(0, graceDuration - elapsed)
+    }
+
+    public static func sliceForDisplay(
+        entries: [ActivityGroupEntry],
+        userExpanded: Bool,
+        showAllPreview: Bool,
+        previewLimit: Int = defaultLivePreviewLimit
+    ) -> (visible: [ActivityGroupEntry], hiddenCount: Int) {
+        if userExpanded || showAllPreview || entries.count <= previewLimit {
+            return (entries, 0)
+        }
+        let hidden = entries.count - previewLimit
+        return (Array(entries.suffix(previewLimit)), hidden)
+    }
+
+    public enum ReappearAction: Sendable, Equatable {
+        case none
+        case collapseNow(referenceNow: Date)
+        case resumeGrace(remaining: TimeInterval, referenceNow: Date)
+        case startGrace(eventDate: Date, remaining: TimeInterval, referenceNow: Date)
+    }
+
+    /// Reconciles grace-window state when an `ActivityGroupRowView` reappears after
+    /// disappearing mid-grace or first appears for a recently finished trailing event.
+    public static func reappearAction(
+        isTrailingGroup: Bool,
+        hasLiveRunningItem: Bool,
+        userOverride: Bool?,
+        lastStreamEventDate: Date?,
+        itemEventDate: Date?,
+        now: Date,
+        graceDuration: TimeInterval = defaultGraceDuration
+    ) -> ReappearAction {
+        guard isTrailingGroup, userOverride == nil, !hasLiveRunningItem else {
+            return .none
+        }
+        if let lastStreamEventDate {
+            let remaining = remainingGraceSeconds(
+                lastStreamEventDate: lastStreamEventDate,
+                now: now,
+                graceDuration: graceDuration
+            )
+            if remaining > 0 {
+                return .resumeGrace(remaining: remaining, referenceNow: now)
+            }
+            return .collapseNow(referenceNow: now)
+        }
+        if let itemEventDate {
+            let elapsed = now.timeIntervalSince(itemEventDate)
+            if elapsed >= 0 && elapsed < graceDuration {
+                return .startGrace(
+                    eventDate: itemEventDate,
+                    remaining: graceDuration - elapsed,
+                    referenceNow: now
+                )
+            }
+        }
+        return .none
+    }
+}
+
+public enum SilentOutputFilter {
+    public static let maxLength = 512
+
+    // Match JS String.prototype.trim() / /\s/, which includes UTF-8 BOM (U+FEFF).
+    private static let jsTrimCharacters: CharacterSet = {
+        var set = CharacterSet.whitespacesAndNewlines
+        set.insert(charactersIn: "\u{FEFF}")
+        return set
+    }()
+
+    /// Returns true when an assistant message is strictly `<silent/>`, `<silent />`,
+    /// or `<silent>...</silent>` (case-insensitive, bounded by `maxLength` on raw UTF-16
+    /// length, trimming JS whitespace including `\u{FEFF}` BOM, allowing `<` and `>`
+    /// inside the note while rejecting nested `<silent`/`</silent`).
+    public static func isStrictlySilent(_ text: String) -> Bool {
+        guard text.utf16.count <= maxLength else { return false }
+        let trimmed = text.trimmingCharacters(in: jsTrimCharacters)
+        guard !trimmed.isEmpty else { return false }
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("<silent"), lower.hasSuffix("/>") {
+            let mid = lower.dropFirst("<silent".count).dropLast(2)
+            if mid.unicodeScalars.allSatisfy({ jsTrimCharacters.contains($0) }) {
+                return true
+            }
+        }
+        guard lower.hasPrefix("<silent>"),
+              lower.hasSuffix("</silent>"),
+              lower.count >= "<silent></silent>".count
+        else {
+            return false
+        }
+        let bodyStart = lower.index(lower.startIndex, offsetBy: "<silent>".count)
+        let bodyEnd = lower.index(lower.endIndex, offsetBy: -"</silent>".count)
+        let body = lower[bodyStart..<bodyEnd]
+        return !body.contains("<silent") && !body.contains("</silent")
+    }
+}
+
+public struct TimelineItem: Identifiable, Sendable, Equatable {
+    public enum Kind: Sendable, Equatable {
+        case user
+        case assistant
+        case quietUpdate
+        case activityGroup
+        case threadFork
+        case threadLand
+        case threadDiscard
+        case approval
+        case wikiCommit
+    }
+
+    public var id: String { key }
+    public let key: String
+    public let seq: Int
+    public let entryId: String
+    public let kind: Kind
+    public let text: String
+    public let at: String
+    public let timeLabel: String
+    public let provider: String?
+    public let model: String?
+    public let toolCalls: [CompactToolCall]
+    public let traceRef: String?
+    public let attachmentBlobs: [String]
+    public let threadId: String?
+    public let threadTitle: String?
+    public let threadGoal: String?
+    public let approvalId: String?
+    public let approvalStatus: String?
+    public let wikiPaths: [String]
+    public let replyToEntryId: String?
+    public let replyToSeq: Int?
+    public let replyPreview: String?
+    public let topicId: String?
+    public let topicTitle: String?
+    public let showTopicPill: Bool
+    public let tag: LedgerTag?
+    public var activityEntries: [ActivityGroupEntry] = []
+    public var activityActive: Bool = false
+    public var activityTimeRange: String? = nil
+    /// All ledger `seq` values represented by this timeline row (including merged land/discard seqs).
+    public var memberSeqs: [Int] = []
+
+    /// Returns `true` when this row represents `targetSeq` directly or as a folded member entry.
+    public func containsSeq(_ targetSeq: Int) -> Bool {
+        if seq == targetSeq { return true }
+        if memberSeqs.contains(targetSeq) { return true }
+        if kind == .activityGroup {
+            return activityEntries.contains { $0.seq == targetSeq || $0.memberSeqs.contains(targetSeq) }
+        }
+        return false
+    }
+
+    /// Resolves any Ledger event `seq` to its containing timeline row's scroll anchor `seq`
+    /// and optional `.activityGroup` key to auto-expand when jumping to a drawer member.
+    public static func resolveScrollTarget(
+        for seq: Int,
+        in items: [TimelineItem]
+    ) -> (anchorSeq: Int, expandActivityGroupKey: String?) {
+        guard let match = items.first(where: { $0.containsSeq(seq) }) else {
+            return (anchorSeq: seq, expandActivityGroupKey: nil)
+        }
+        if match.kind == .activityGroup {
+            return (anchorSeq: match.seq, expandActivityGroupKey: match.key)
+        }
+        return (anchorSeq: match.seq, expandActivityGroupKey: nil)
+    }
+
+    public static func build(
+        from entries: [LedgerEntry],
+        threads: [String: ThreadSummary],
+        topics: [Topic],
+        ledgerTags: [Int: LedgerTag]
+    ) -> [TimelineItem] {
+        let entryById = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        let topicById = Dictionary(topics.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        let reviewerIds = ReviewerProvenance.reviewerThreadIds(threads: threads, entries: entries)
+        let monologueIds = MonologueProvenance.monologueThreadIds(threads: threads, entries: entries)
+        let wakeIds: Set<String> = {
+            var forkOriginByThreadId: [String: String] = [:]
+            for entry in entries where entry.kind == "thread_fork" {
+                guard let tid = entry.threadId,
+                      let entryOrigin = entry.origin?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !entryOrigin.isEmpty,
+                      forkOriginByThreadId[tid] == nil
+                else { continue }
+                forkOriginByThreadId[tid] = entryOrigin
+            }
+            var set = Set<String>()
+            for (id, thr) in threads {
+                let thrOrigin = thr.origin?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let effectiveOrigin = (thrOrigin?.isEmpty == false ? thrOrigin : nil) ?? forkOriginByThreadId[id]
+                if effectiveOrigin == "monologue" || (effectiveOrigin == nil && MonologueProvenance.isMonologueTitleFallback(thr.title)) {
+                    set.insert(id)
+                }
+            }
+            for entry in entries where entry.kind == "thread_fork" {
+                guard let tid = entry.threadId else { continue }
+                let entryOrigin = entry.origin?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let thrOrigin = threads[tid]?.origin?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let effectiveOrigin = (entryOrigin?.isEmpty == false ? entryOrigin : nil) ?? (thrOrigin?.isEmpty == false ? thrOrigin : nil)
+                if effectiveOrigin == "monologue" || (effectiveOrigin == nil && MonologueProvenance.isMonologueTitleFallback(entry.title)) {
+                    set.insert(tid)
+                }
+            }
+            return set
+        }()
+        var sealedMonoIds = Set<String>()
+        for (id, thr) in threads where monologueIds.contains(id) {
+            if thr.sealedAt != nil || thr.status == "landed" || thr.status == "discarded" || thr.status == "failed" || thr.status == "interrupted" {
+                sealedMonoIds.insert(id)
+            }
+        }
+        for entry in entries where (entry.kind == "thread_land" || entry.kind == "thread_discard") {
+            if let tid = entry.threadId, monologueIds.contains(tid) {
+                sealedMonoIds.insert(tid)
+            }
+        }
+
+        // First pass: emit canonical timeline items with reviewers excluded and monologue
+        // provenance encoded directly as single-entry `.activityGroup` placeholders so
+        // `mergeWorkerItems` can pair every worker fork+land/discard across the whole feed.
+        var rawItems: [TimelineItem] = []
+        var forkedMonoIds = Set<String>()
+        var monoItemIndexByThread: [String: Int] = [:]
+        var lastMessageId: String?
+        var nonMessageSinceLast = false
+        var lastTopicId: String?
+
+        func resolveTopic(for entry: LedgerEntry) -> Topic? {
+            if let tag = ledgerTags[entry.seq] {
+                if tag.undone == true { return nil }
+                guard let tid = tag.topicId, !tid.isEmpty else { return nil }
+                return topicById[tid]
+            }
+            if entry.kind == "message", let directTopicId = entry.topicId, !directTopicId.isEmpty {
+                return topicById[directTopicId]
+            }
+            if let thId = entry.threadId {
+                return topics.first { $0.threadIds.contains(thId) }
+            }
+            return nil
+        }
+
+        func preview(for entry: LedgerEntry?) -> String? {
+            let cleaned = PitchforkMarkdownPlainText.preview(for: entry?.text, maxLength: 96)
+            return cleaned.isEmpty ? nil : cleaned
+        }
+
+        func makeMonoCarrier(_ mono: ActivityGroupEntry) -> TimelineItem {
+            var row = TimelineItem(
+                key: mono.key,
+                seq: mono.seq,
+                entryId: mono.key,
+                kind: .activityGroup,
+                text: "",
+                at: mono.at,
+                timeLabel: mono.timeLabel,
+                provider: nil,
+                model: nil,
+                toolCalls: [],
+                traceRef: nil,
+                attachmentBlobs: [],
+                threadId: nil,
+                threadTitle: nil,
+                threadGoal: nil,
+                approvalId: nil,
+                approvalStatus: nil,
+                wikiPaths: [],
+                replyToEntryId: nil,
+                replyToSeq: nil,
+                replyPreview: nil,
+                topicId: mono.topicId,
+                topicTitle: mono.topicTitle,
+                showTopicPill: false,
+                tag: nil
+            )
+            row.activityEntries = [mono]
+            row.activityActive = mono.active
+            row.activityTimeRange = mono.timeLabel
+            return row
+        }
+
+        for entry in entries.sorted(by: { $0.seq < $1.seq }) {
+            let tag = ledgerTags[entry.seq]
+            let topic = resolveTopic(for: entry)
+            let timeLabel = PitchforkTime.clockLabel(entry.createdAt)
+
+            switch entry.kind {
+            case "message":
+                if entry.role == "assistant", SilentOutputFilter.isStrictlySilent(entry.text ?? "") {
+                    break
+                }
+                let isQuiet = entry.isQuietUpdate || tag?.reason == "quiet_update"
+                if isQuiet {
+                    rawItems.append(TimelineItem(
+                        key: "e-\(entry.seq)",
+                        seq: entry.seq,
+                        entryId: entry.id,
+                        kind: .quietUpdate,
+                        text: entry.text ?? "",
+                        at: entry.createdAt,
+                        timeLabel: timeLabel,
+                        provider: entry.provider,
+                        model: entry.model,
+                        toolCalls: [],
+                        traceRef: nil,
+                        attachmentBlobs: [],
+                        threadId: nil,
+                        threadTitle: nil,
+                        threadGoal: nil,
+                        approvalId: nil,
+                        approvalStatus: nil,
+                        wikiPaths: [],
+                        replyToEntryId: nil,
+                        replyToSeq: nil,
+                        replyPreview: nil,
+                        topicId: tag != nil ? topic?.id : (topic?.id ?? entry.topicId),
+                        topicTitle: topic?.title,
+                        showTopicPill: false,
+                        tag: tag
+                    ))
+                    nonMessageSinceLast = true
+                    break
+                }
+                let isHuman = entry.role == "human"
+                let replyRef = entry.refs.first { $0.relation == "replies_to" }
+                let replyTarget = replyRef.flatMap { entryById[$0.target] }
+                let adjacent = replyRef != nil && replyRef?.target == lastMessageId && !nonMessageSinceLast
+                let hasQuoted = !(entry.quotedText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                let showTether = hasQuoted || (isHuman ? replyRef != nil : (replyRef != nil && !adjacent))
+                let replyPreview: String? = {
+                    guard showTether else { return nil }
+                    let cleanedQuoted = PitchforkMarkdownPlainText.preview(for: entry.quotedText, maxLength: 96)
+                    if !cleanedQuoted.isEmpty { return cleanedQuoted }
+                    return preview(for: replyTarget)
+                }()
+
+                let isClusterStart = topic != nil && topic?.id != lastTopicId
+                let isExplicitTag = tag != nil && tag?.undone != true && tag?.topicId != nil
+                if let topic { lastTopicId = topic.id }
+
+                rawItems.append(TimelineItem(
+                    key: "e-\(entry.seq)",
+                    seq: entry.seq,
+                    entryId: entry.id,
+                    kind: isHuman ? .user : .assistant,
+                    text: entry.text ?? "",
+                    at: entry.createdAt,
+                    timeLabel: timeLabel,
+                    provider: entry.provider,
+                    model: entry.model,
+                    toolCalls: entry.toolCalls ?? [],
+                    traceRef: entry.traceRef,
+                    attachmentBlobs: entry.attachmentBlobs ?? [],
+                    threadId: nil,
+                    threadTitle: nil,
+                    threadGoal: nil,
+                    approvalId: nil,
+                    approvalStatus: nil,
+                    wikiPaths: [],
+                    replyToEntryId: showTether ? replyRef?.target : nil,
+                    replyToSeq: showTether ? replyTarget?.seq : nil,
+                    replyPreview: replyPreview,
+                    topicId: topic?.id,
+                    topicTitle: topic?.title,
+                    showTopicPill: topic != nil && (isClusterStart || isExplicitTag),
+                    tag: tag
+                ))
+                lastMessageId = entry.id
+                nonMessageSinceLast = false
+
+            case "thread_fork":
+                if ReviewerProvenance.isReviewerEntry(entry, reviewerThreadIds: reviewerIds) {
+                    break
+                }
+                let resolvedForkThread = entry.threadId.flatMap { threads[$0] }
+                let isMonoFork = (entry.threadId.map { monologueIds.contains($0) } ?? false)
+                    || MonologueProvenance.isMonologueFork(entry: entry, thread: resolvedForkThread)
+                if isMonoFork {
+                    let tid = entry.threadId
+                    if let tid { forkedMonoIds.insert(tid) }
+                    let th = resolvedForkThread
+                    let entryOrigin = entry.origin?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let thrOrigin = th?.origin?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let resolvedOrigin = (entryOrigin?.isEmpty == false ? entryOrigin : nil) ?? (thrOrigin?.isEmpty == false ? thrOrigin : nil)
+                    let isWake = tid.map { wakeIds.contains($0) } ?? (resolvedOrigin == "monologue" || (resolvedOrigin == nil && MonologueProvenance.isMonologueTitleFallback(entry.title ?? th?.title)))
+                    let isActive = tid.map { id in
+                        !sealedMonoIds.contains(id) && (th?.status == "active" || th?.status == "waiting_children" || th?.status == "waiting_approval" || th?.status == "waiting_human")
+                    } ?? false
+                    let mono = ActivityGroupEntry(
+                        key: "mono-e-\(entry.seq)",
+                        seq: entry.seq,
+                        kind: isWake ? .monologueWake : .monologueJob,
+                        title: entry.title ?? th?.title ?? "Monologue task",
+                        detail: entry.goal ?? th?.goal ?? "",
+                        at: entry.createdAt,
+                        timeLabel: timeLabel,
+                        threadId: tid,
+                        threadGoal: entry.goal ?? th?.goal,
+                        wikiPath: nil,
+                        wikiPaths: [],
+                        topicId: topic?.id,
+                        topicTitle: topic?.title,
+                        workerEventKind: nil,
+                        active: isActive
+                    )
+                    if let tid { monoItemIndexByThread[tid] = rawItems.count }
+                    rawItems.append(makeMonoCarrier(mono))
+                    nonMessageSinceLast = true
+                    break
+                }
+                let th = entry.threadId.flatMap { threads[$0] }
+                rawItems.append(TimelineItem(
+                    key: "e-\(entry.seq)",
+                    seq: entry.seq,
+                    entryId: entry.id,
+                    kind: .threadFork,
+                    text: entry.goal ?? th?.goal ?? "",
+                    at: entry.createdAt,
+                    timeLabel: timeLabel,
+                    provider: entry.provider,
+                    model: entry.model,
+                    toolCalls: [],
+                    traceRef: nil,
+                    attachmentBlobs: [],
+                    threadId: entry.threadId,
+                    threadTitle: entry.title ?? th?.title ?? "Worker",
+                    threadGoal: entry.goal ?? th?.goal,
+                    approvalId: nil,
+                    approvalStatus: nil,
+                    wikiPaths: [],
+                    replyToEntryId: nil,
+                    replyToSeq: nil,
+                    replyPreview: nil,
+                    topicId: topic?.id,
+                    topicTitle: topic?.title,
+                    showTopicPill: false,
+                    tag: tag
+                ))
+                nonMessageSinceLast = true
+
+            case "thread_land":
+                if ReviewerProvenance.isReviewerEntry(entry, reviewerThreadIds: reviewerIds) {
+                    break
+                }
+                if let tid = entry.threadId, monologueIds.contains(tid) {
+                    if let idx = monoItemIndexByThread[tid], !rawItems[idx].activityEntries.isEmpty {
+                        rawItems[idx].activityEntries[0].active = false
+                        rawItems[idx].activityEntries[0].workerEventKind = .threadLand
+                        rawItems[idx].activityEntries[0].at = entry.createdAt
+                        rawItems[idx].activityEntries[0].timeLabel = timeLabel
+                        if !rawItems[idx].activityEntries[0].memberSeqs.contains(entry.seq) {
+                            rawItems[idx].activityEntries[0].memberSeqs.append(entry.seq)
+                        }
+                        if let summary = entry.summary, !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            rawItems[idx].activityEntries[0].detail = summary
+                        }
+                        rawItems[idx].activityActive = false
+                        rawItems[idx].activityTimeRange = timeLabel
+                        if !rawItems[idx].memberSeqs.contains(entry.seq) {
+                            rawItems[idx].memberSeqs.append(entry.seq)
+                        }
+                    } else if !forkedMonoIds.contains(tid) {
+                        let mono = ActivityGroupEntry(
+                            key: "mono-e-\(entry.seq)",
+                            seq: entry.seq,
+                            kind: wakeIds.contains(tid) ? .monologueWake : .monologueJob,
+                            title: threads[tid]?.title ?? "Monologue task",
+                            detail: entry.summary ?? "",
+                            at: entry.createdAt,
+                            timeLabel: timeLabel,
+                            threadId: tid,
+                            topicId: topic?.id,
+                            topicTitle: topic?.title,
+                            workerEventKind: .threadLand,
+                            active: false
+                        )
+                        rawItems.append(makeMonoCarrier(mono))
+                        nonMessageSinceLast = true
+                    }
+                    break
+                }
+                let th = entry.threadId.flatMap { threads[$0] }
+                rawItems.append(TimelineItem(
+                    key: "e-\(entry.seq)",
+                    seq: entry.seq,
+                    entryId: entry.id,
+                    kind: .threadLand,
+                    text: entry.summary ?? "Landed",
+                    at: entry.createdAt,
+                    timeLabel: timeLabel,
+                    provider: nil,
+                    model: nil,
+                    toolCalls: [],
+                    traceRef: nil,
+                    attachmentBlobs: [],
+                    threadId: entry.threadId,
+                    threadTitle: th?.title ?? "Worker",
+                    threadGoal: nil,
+                    approvalId: nil,
+                    approvalStatus: nil,
+                    wikiPaths: [],
+                    replyToEntryId: nil,
+                    replyToSeq: nil,
+                    replyPreview: nil,
+                    topicId: topic?.id,
+                    topicTitle: topic?.title,
+                    showTopicPill: false,
+                    tag: tag
+                ))
+                nonMessageSinceLast = true
+
+            case "thread_discard":
+                if ReviewerProvenance.isReviewerEntry(entry, reviewerThreadIds: reviewerIds) {
+                    break
+                }
+                if let tid = entry.threadId, monologueIds.contains(tid) {
+                    if let idx = monoItemIndexByThread[tid], !rawItems[idx].activityEntries.isEmpty {
+                        rawItems[idx].activityEntries[0].active = false
+                        rawItems[idx].activityEntries[0].workerEventKind = .threadDiscard
+                        rawItems[idx].activityEntries[0].at = entry.createdAt
+                        rawItems[idx].activityEntries[0].timeLabel = timeLabel
+                        if !rawItems[idx].activityEntries[0].memberSeqs.contains(entry.seq) {
+                            rawItems[idx].activityEntries[0].memberSeqs.append(entry.seq)
+                        }
+                        if let reason = entry.reason, !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            rawItems[idx].activityEntries[0].detail = reason
+                        }
+                        rawItems[idx].activityActive = false
+                        rawItems[idx].activityTimeRange = timeLabel
+                        if !rawItems[idx].memberSeqs.contains(entry.seq) {
+                            rawItems[idx].memberSeqs.append(entry.seq)
+                        }
+                    } else if !forkedMonoIds.contains(tid) {
+                        let mono = ActivityGroupEntry(
+                            key: "mono-e-\(entry.seq)",
+                            seq: entry.seq,
+                            kind: wakeIds.contains(tid) ? .monologueWake : .monologueJob,
+                            title: threads[tid]?.title ?? "Monologue task",
+                            detail: entry.reason ?? "",
+                            at: entry.createdAt,
+                            timeLabel: timeLabel,
+                            threadId: tid,
+                            topicId: topic?.id,
+                            topicTitle: topic?.title,
+                            workerEventKind: .threadDiscard,
+                            active: false
+                        )
+                        rawItems.append(makeMonoCarrier(mono))
+                        nonMessageSinceLast = true
+                    }
+                    break
+                }
+                let th = entry.threadId.flatMap { threads[$0] }
+                rawItems.append(TimelineItem(
+                    key: "e-\(entry.seq)",
+                    seq: entry.seq,
+                    entryId: entry.id,
+                    kind: .threadDiscard,
+                    text: entry.reason ?? "Discarded",
+                    at: entry.createdAt,
+                    timeLabel: timeLabel,
+                    provider: nil,
+                    model: nil,
+                    toolCalls: [],
+                    traceRef: nil,
+                    attachmentBlobs: [],
+                    threadId: entry.threadId,
+                    threadTitle: th?.title ?? "Worker",
+                    threadGoal: nil,
+                    approvalId: nil,
+                    approvalStatus: nil,
+                    wikiPaths: [],
+                    replyToEntryId: nil,
+                    replyToSeq: nil,
+                    replyPreview: nil,
+                    topicId: topic?.id,
+                    topicTitle: topic?.title,
+                    showTopicPill: false,
+                    tag: tag
+                ))
+                nonMessageSinceLast = true
+
+            case "approval":
+                rawItems.append(TimelineItem(
+                    key: "e-\(entry.seq)",
+                    seq: entry.seq,
+                    entryId: entry.id,
+                    kind: .approval,
+                    text: entry.summary ?? "Approval requested",
+                    at: entry.createdAt,
+                    timeLabel: timeLabel,
+                    provider: nil,
+                    model: nil,
+                    toolCalls: [],
+                    traceRef: nil,
+                    attachmentBlobs: [],
+                    threadId: entry.threadId,
+                    threadTitle: nil,
+                    threadGoal: nil,
+                    approvalId: entry.approvalId,
+                    approvalStatus: entry.status,
+                    wikiPaths: [],
+                    replyToEntryId: nil,
+                    replyToSeq: nil,
+                    replyPreview: nil,
+                    topicId: topic?.id,
+                    topicTitle: topic?.title,
+                    showTopicPill: false,
+                    tag: tag
+                ))
+                nonMessageSinceLast = true
+
+            case "wiki_commit":
+                if MonologueProvenance.isMonologueWikiCommit(entry, monologueThreadIds: monologueIds, strict: true) {
+                    let names = (entry.paths ?? []).map { WikiDisplayHelpers.displayName(for: $0) }.joined(separator: ", ")
+                    let mono = ActivityGroupEntry(
+                        key: "mono-e-\(entry.seq)",
+                        seq: entry.seq,
+                        kind: .monologueWiki,
+                        title: names.isEmpty ? "Updated monologue notes" : "Updated \(names)",
+                        at: entry.createdAt,
+                        timeLabel: timeLabel,
+                        threadId: nil,
+                        wikiPath: entry.paths?.first,
+                        wikiPaths: entry.paths ?? [],
+                        topicId: topic?.id,
+                        topicTitle: topic?.title,
+                        active: false
+                    )
+                    rawItems.append(makeMonoCarrier(mono))
+                    nonMessageSinceLast = true
+                    break
+                }
+                rawItems.append(TimelineItem(
+                    key: "e-\(entry.seq)",
+                    seq: entry.seq,
+                    entryId: entry.id,
+                    kind: .wikiCommit,
+                    text: (entry.paths ?? []).joined(separator: ", "),
+                    at: entry.createdAt,
+                    timeLabel: timeLabel,
+                    provider: nil,
+                    model: nil,
+                    toolCalls: [],
+                    traceRef: nil,
+                    attachmentBlobs: [],
+                    threadId: nil,
+                    threadTitle: nil,
+                    threadGoal: nil,
+                    approvalId: nil,
+                    approvalStatus: nil,
+                    wikiPaths: entry.paths ?? [],
+                    replyToEntryId: nil,
+                    replyToSeq: nil,
+                    replyPreview: nil,
+                    topicId: topic?.id,
+                    topicTitle: topic?.title,
+                    showTopicPill: false,
+                    tag: tag
+                ))
+                nonMessageSinceLast = true
+
+            case "thread_steer", "thread_wake", "thread_failed":
+                break
+
+            default:
+                break
+            }
+        }
+
+        // Second pass: merge fork + land/discard per worker threadId so each worker renders once.
+        let merged = ChatTimelineDeclutter.mergeWorkerItems(rawItems)
+
+        // Third pass: collapse all consecutive operational items (workers, wiki commits, monologue)
+        // between conversation turns into ONE `.activityGroup` drawer.
+        var grouped: [TimelineItem] = []
+        var buffer: [ActivityGroupEntry] = []
+
+        func flushActivityBuffer() {
+            guard !buffer.isEmpty, let first = buffer.first else { return }
+            let latestEntry = buffer.max { lhs, rhs in
+                if let a = PitchforkTime.parse(lhs.at), let b = PitchforkTime.parse(rhs.at), a != b {
+                    return a < b
+                }
+                if lhs.at != rhs.at { return lhs.at < rhs.at }
+                return lhs.seq < rhs.seq
+            } ?? first
+            let endAt = latestEntry.at.isEmpty ? first.at : latestEntry.at
+            let endLabel = latestEntry.timeLabel.isEmpty ? first.timeLabel : latestEntry.timeLabel
+            let anyActive = buffer.contains { $0.active }
+            let uniqueTopicIds = Set(buffer.compactMap { $0.topicId }.filter { !$0.isEmpty })
+            let sharedTopicId = uniqueTopicIds.count == 1 ? uniqueTopicIds.first : nil
+            let sharedTopicTitle = sharedTopicId.flatMap { id in topicById[id]?.title }
+            var row = TimelineItem(
+                key: "act-\(first.seq)",
+                seq: first.seq,
+                entryId: "act-\(first.seq)",
+                kind: .activityGroup,
+                text: "",
+                at: endAt,
+                timeLabel: endLabel,
+                provider: nil,
+                model: nil,
+                toolCalls: [],
+                traceRef: nil,
+                attachmentBlobs: [],
+                threadId: buffer.count == 1 ? first.threadId : nil,
+                threadTitle: buffer.count == 1 ? first.title : nil,
+                threadGoal: buffer.count == 1 ? first.threadGoal : nil,
+                approvalId: nil,
+                approvalStatus: nil,
+                wikiPaths: buffer.flatMap(\.wikiPaths),
+                replyToEntryId: nil,
+                replyToSeq: nil,
+                replyPreview: nil,
+                topicId: sharedTopicId,
+                topicTitle: sharedTopicTitle,
+                showTopicPill: false,
+                tag: nil
+            )
+            row.activityEntries = buffer
+            row.activityActive = anyActive
+            row.activityTimeRange = endLabel
+            row.memberSeqs = buffer.flatMap { $0.memberSeqs.isEmpty ? [$0.seq] : $0.memberSeqs }
+            grouped.append(row)
+            buffer.removeAll(keepingCapacity: true)
+        }
+
+        for item in merged {
+            switch item.kind {
+            case .activityGroup:
+                buffer.append(contentsOf: item.activityEntries)
+
+            case .threadFork, .threadLand, .threadDiscard:
+                let tid = item.threadId
+                let liveStatus = tid.flatMap { threads[$0]?.typedStatus }
+                let isActive: Bool = {
+                    if item.kind == .threadLand || item.kind == .threadDiscard { return false }
+                    if let thr = tid.flatMap({ threads[$0] }) {
+                        if thr.sealedAt != nil { return false }
+                        return thr.status == "active" || thr.status == "waiting_children"
+                    }
+                    return liveStatus?.isActive ?? false
+                }()
+                buffer.append(ActivityGroupEntry(
+                    key: item.key,
+                    seq: item.seq,
+                    kind: .worker,
+                    title: item.threadTitle ?? "Worker",
+                    detail: item.text,
+                    at: item.at,
+                    timeLabel: item.timeLabel,
+                    threadId: tid,
+                    threadGoal: item.threadGoal,
+                    wikiPath: nil,
+                    wikiPaths: [],
+                    topicId: item.topicId,
+                    topicTitle: item.topicTitle,
+                    workerEventKind: item.kind,
+                    active: isActive,
+                    memberSeqs: item.memberSeqs.isEmpty ? [item.seq] : item.memberSeqs
+                ))
+
+            case .wikiCommit:
+                let names = item.wikiPaths.map { WikiDisplayHelpers.displayName(for: $0) }.joined(separator: ", ")
+                let title = names.isEmpty ? "Wiki updated" : "Updated \(names)"
+                buffer.append(ActivityGroupEntry(
+                    key: item.key,
+                    seq: item.seq,
+                    kind: .wikiCommit,
+                    title: title,
+                    detail: item.text,
+                    at: item.at,
+                    timeLabel: item.timeLabel,
+                    threadId: nil,
+                    threadGoal: nil,
+                    wikiPath: item.wikiPaths.first,
+                    wikiPaths: item.wikiPaths,
+                    topicId: item.topicId,
+                    topicTitle: item.topicTitle,
+                    workerEventKind: nil,
+                    active: false
+                ))
+
+            case .user, .assistant, .quietUpdate, .approval:
+                flushActivityBuffer()
+                grouped.append(item)
+            }
+        }
+        flushActivityBuffer()
+        return grouped
+    }
+
+    /// Topic Zoom filter that keeps matching messages plus their paired user/assistant Q&A turns.
+    public static func filterByTopic(_ items: [TimelineItem], topicId: String, topicThreadIds: Set<String> = []) -> [TimelineItem] {
+        filterByTopics(items, topicIds: [topicId], topicThreadIds: topicThreadIds)
+    }
+
+    /// Multi-Topic union filter keeping items matching any watched Topic plus paired Q&A turns.
+    public static func filterByTopics(_ items: [TimelineItem], topicIds: Set<String>, topicThreadIds: Set<String> = []) -> [TimelineItem] {
+        guard !topicIds.isEmpty else { return items }
+        var keepIds = Set<String>()
+        var filteredActivityByEntryId: [String: [ActivityGroupEntry]] = [:]
+        let byEntryId = Dictionary(items.map { ($0.entryId, $0) }, uniquingKeysWith: { _, latest in latest })
+
+        func belongsToOtherTopic(_ candidate: TimelineItem) -> Bool {
+            if let tag = candidate.tag {
+                if tag.undone == true { return true }
+                guard let tid = tag.topicId, !tid.isEmpty else { return true }
+                return !topicIds.contains(tid)
+            }
+            guard let tid = candidate.topicId, !tid.isEmpty else { return false }
+            return !topicIds.contains(tid)
+        }
+
+        for (index, item) in items.enumerated() {
+            if item.kind == .activityGroup {
+                // Keep only operational entries explicitly tied to the filtered Topic(s);
+                // never leak untagged monologue or wiki commits into a Project view.
+                let matchingEntries = item.activityEntries.filter { entry in
+                    if let tid = entry.topicId, !tid.isEmpty {
+                        return topicIds.contains(tid)
+                    }
+                    if let thId = entry.threadId, !thId.isEmpty {
+                        return topicThreadIds.contains(thId)
+                    }
+                    return false
+                }
+                guard !matchingEntries.isEmpty else { continue }
+                filteredActivityByEntryId[item.entryId] = matchingEntries
+                keepIds.insert(item.entryId)
+                continue
+            }
+
+            // Never leak untagged quiet updates, approvals, wiki commits, or undone/cleared tags when filtering by Project.
+            let matchesTopic: Bool = {
+                if let tag = item.tag {
+                    if tag.undone == true { return false }
+                    guard let tid = tag.topicId, !tid.isEmpty else { return false }
+                    return topicIds.contains(tid)
+                }
+                if let itemTopicId = item.topicId, !itemTopicId.isEmpty {
+                    return topicIds.contains(itemTopicId)
+                }
+                if item.kind == .quietUpdate || item.kind == .approval || item.kind == .wikiCommit {
+                    return false
+                }
+                return item.threadId.map { topicThreadIds.contains($0) } ?? false
+            }()
+            guard matchesTopic else { continue }
+            keepIds.insert(item.entryId)
+            // Keep reply parent only when it does not belong directly to a different Project.
+            if let replyId = item.replyToEntryId,
+               let parent = byEntryId[replyId],
+               !belongsToOtherTopic(parent) {
+                keepIds.insert(replyId)
+            }
+            // Pair adjacent user prompt for matching assistant turn unless tagged to another Project.
+            if item.kind == .assistant && index > 0 {
+                let prev = items[index - 1]
+                if prev.kind == .user && !belongsToOtherTopic(prev) {
+                    keepIds.insert(prev.entryId)
+                }
+            }
+            // Pair adjacent assistant answer for matching user prompt unless tagged to another Project.
+            if item.kind == .user && index + 1 < items.count {
+                let next = items[index + 1]
+                if next.kind == .assistant && !belongsToOtherTopic(next) {
+                    keepIds.insert(next.entryId)
+                }
+            }
+        }
+
+        return items.compactMap { item in
+            guard keepIds.contains(item.entryId) else { return nil }
+            if item.kind == .activityGroup, let subset = filteredActivityByEntryId[item.entryId], let first = subset.first {
+                let latest = subset.max { lhs, rhs in
+                    if let a = PitchforkTime.parse(lhs.at), let b = PitchforkTime.parse(rhs.at), a != b {
+                        return a < b
+                    }
+                    if lhs.at != rhs.at { return lhs.at < rhs.at }
+                    return lhs.seq < rhs.seq
+                } ?? first
+                let endAt = latest.at.isEmpty ? first.at : latest.at
+                let endLabel = latest.timeLabel.isEmpty ? first.timeLabel : latest.timeLabel
+                let uniqueTopicIds = Set(subset.compactMap { $0.topicId }.filter { !$0.isEmpty })
+                let sharedTopicId = uniqueTopicIds.count == 1 ? uniqueTopicIds.first : nil
+                let sharedTopicTitle = sharedTopicId.flatMap { id in subset.first { $0.topicId == id }?.topicTitle }
+                var copy = TimelineItem(
+                    key: item.key,
+                    seq: item.seq,
+                    entryId: item.entryId,
+                    kind: .activityGroup,
+                    text: "",
+                    at: endAt,
+                    timeLabel: endLabel,
+                    provider: nil,
+                    model: nil,
+                    toolCalls: [],
+                    traceRef: nil,
+                    attachmentBlobs: [],
+                    threadId: subset.count == 1 ? first.threadId : nil,
+                    threadTitle: subset.count == 1 ? first.title : nil,
+                    threadGoal: subset.count == 1 ? first.threadGoal : nil,
+                    approvalId: nil,
+                    approvalStatus: nil,
+                    wikiPaths: subset.flatMap(\.wikiPaths),
+                    replyToEntryId: nil,
+                    replyToSeq: nil,
+                    replyPreview: nil,
+                    topicId: sharedTopicId,
+                    topicTitle: sharedTopicTitle,
+                    showTopicPill: false,
+                    tag: nil
+                )
+                copy.activityEntries = subset
+                copy.activityActive = subset.contains { $0.active }
+                copy.activityTimeRange = endLabel
+                copy.memberSeqs = subset.flatMap { $0.memberSeqs.isEmpty ? [$0.seq] : $0.memberSeqs }
+                return copy
+            }
+            return item
+        }
+    }
+}
+
+// MARK: - Concurrent / Interleaved Reply Separation Helpers
+
+public struct ReplyAnchor: Equatable, Sendable {
+    public let entryId: String
+    public let seq: Int
+    public let snippet: String
+
+    public init(entryId: String, seq: Int, snippet: String) {
+        self.entryId = entryId
+        self.seq = seq
+        self.snippet = snippet
+    }
+
+    public var label: String {
+        "re: \"\(snippet)\""
+    }
+}
+
+/// Returns `true` when an assistant `TimelineItem` replies to an earlier human message
+/// with at least one other entry sitting in between (interleaved / concurrent reply).
+public func isInterleavedReply(
+    item: TimelineItem,
+    at index: Int,
+    in items: [TimelineItem]
+) -> Bool {
+    guard item.kind == .assistant,
+          let targetId = item.replyToEntryId?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !targetId.isEmpty,
+          index >= 0,
+          index < items.count
+    else { return false }
+    guard let targetIndex = items[..<index].lastIndex(where: { $0.entryId == targetId && $0.kind == .user }) else {
+        return false
+    }
+    return targetIndex < index - 1
+}
+
+/// Returns `true` when a live streaming `ActiveTurn` is a concurrent fork or targets
+/// a human message that is not the immediately preceding ledger entry.
+public func isInterleavedReply(
+    turn: ActiveTurn,
+    in entries: [LedgerEntry]
+) -> Bool {
+    if turn.concurrentFork == true { return true }
+    guard let targetId = turn.replyToEntryId?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !targetId.isEmpty
+    else { return false }
+    let sorted = entries.sorted { $0.seq < $1.seq }
+    guard let targetIndex = sorted.lastIndex(where: { $0.id == targetId && $0.role == "human" }) else {
+        return false
+    }
+    return targetIndex < sorted.count - 1
+}
+
+/// Builds a compact 1-line quoted anchor pointing back to the target human entry for a `TimelineItem`.
+public func quotedReplyAnchor(
+    for item: TimelineItem,
+    entries: [LedgerEntry],
+    maxLength: Int = 64
+) -> ReplyAnchor? {
+    guard let targetId = item.replyToEntryId?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !targetId.isEmpty
+    else { return nil }
+    if let target = entries.first(where: { $0.id == targetId }) {
+        let preview = PitchforkMarkdownPlainText.preview(for: target.text, maxLength: maxLength)
+        let cleaned = preview.isEmpty ? (item.replyPreview ?? "") : preview
+        guard !cleaned.isEmpty else { return nil }
+        return ReplyAnchor(entryId: target.id, seq: target.seq, snippet: cleaned)
+    }
+    guard let seq = item.replyToSeq,
+          let fallback = item.replyPreview?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !fallback.isEmpty
+    else { return nil }
+    let truncated = fallback.count > maxLength
+        ? String(fallback.prefix(max(1, maxLength - 1))).trimmingCharacters(in: .whitespaces) + "…"
+        : fallback
+    return ReplyAnchor(entryId: targetId, seq: seq, snippet: truncated)
+}
+
+/// Builds a compact 1-line quoted anchor pointing back to the target human entry for a live `ActiveTurn`.
+public func quotedReplyAnchor(
+    for turn: ActiveTurn,
+    entries: [LedgerEntry],
+    maxLength: Int = 64
+) -> ReplyAnchor? {
+    guard let targetId = turn.replyToEntryId?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !targetId.isEmpty,
+          let target = entries.first(where: { $0.id == targetId })
+    else { return nil }
+    let snippet = PitchforkMarkdownPlainText.preview(for: target.text, maxLength: maxLength)
+    guard !snippet.isEmpty else { return nil }
+    return ReplyAnchor(entryId: target.id, seq: target.seq, snippet: snippet)
+}

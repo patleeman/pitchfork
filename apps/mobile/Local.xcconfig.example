@@ -1,0 +1,3 @@
+# Local.xcconfig (untracked — copy to Local.xcconfig for device signing)
+DEVELOPMENT_TEAM =
+PRODUCT_BUNDLE_IDENTIFIER = com.example.pitchfork

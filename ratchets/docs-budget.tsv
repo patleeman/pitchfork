@@ -1,0 +1,6 @@
+# Byte size budgets for injected agent-context files.
+# Out of room? Cut prose or link to source. Raise a cap only when context grows intentionally.
+# Keep rows unique and strictly sorted in LC_ALL=C order.
+#
+# path<TAB>cap
+AGENTS.md	4096

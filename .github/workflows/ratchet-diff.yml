@@ -1,0 +1,92 @@
+name: Ratchet diff
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      base_ref:
+        description: "Base Git ref to diff against"
+        required: false
+        type: string
+        default: "origin/main"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ratchet-diff-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ratchet-diff:
+    name: ratchet-diff
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.26.0
+
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Check ratchets against working tree
+        run: node scripts/check-ratchets.mjs
+
+      - name: Verify TSV ratchets only shrink vs base
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_BASE_REF: ${{ inputs.base_ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          base="${INPUT_BASE_REF:-}"
+          if [ -z "$base" ]; then
+            case "$EVENT_NAME" in
+              pull_request)
+                # GitHub Actions checks out a synthetic merge commit (HEAD^1 = target branch tip,
+                # HEAD^2 = PR head). Diffing against HEAD^1 avoids false positives when main moved ahead.
+                if [ -n "$PR_HEAD_SHA" ] \
+                  && [ "$(git rev-parse --verify -q HEAD^2 2>/dev/null || true)" = "$PR_HEAD_SHA" ] \
+                  && [ -z "$(git rev-parse --verify -q HEAD^3 2>/dev/null || true)" ] \
+                  && head_p1=$(git rev-parse --verify -q HEAD^1 2>/dev/null); then
+                  base="$head_p1"
+                else
+                  base="$PR_BASE_SHA"
+                fi
+                ;;
+              push)
+                case "$PUSH_BEFORE" in
+                  ""|0000000000000000000000000000000000000000)
+                    echo "Initial branch creation has no previous commit; skipping ratchet-diff."
+                    exit 0
+                    ;;
+                  *)
+                    base="$PUSH_BEFORE"
+                    ;;
+                esac
+                ;;
+              *)
+                base="origin/main"
+                ;;
+            esac
+          fi
+          {
+            echo "### Ratchet diff"
+            echo ""
+            echo "Base: \`${base}\`"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+          node scripts/check-ratchets.mjs --diff "$base" | tee -a "$GITHUB_STEP_SUMMARY"

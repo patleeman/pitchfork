@@ -1,0 +1,25 @@
+# Shrink-only per-directory/per-file tech-debt pattern ceilings for scripts/check-ratchets.mjs.
+#
+# Zero-cap rules (as_any, ts_ignore, empty_catch_block on core, non-theme css_hex_color)
+# are enforced directly in biome.json instead of retired zero-cap tombstone rows.
+#
+# Columns: symbol<TAB>dir<TAB>cap (optional trailing <TAB># comment allowed)
+# Rules:
+#   css_hex_color      `#rgb`/`#rrggbb`/`#rrggbbaa` literals in CSS (comments stripped)
+#   empty_catch        `.catch(() => {})` in non-test JS/TS (TypeScript AST)
+#   empty_catch_block  `catch (...) {}` / `catch {}` in non-test JS/TS (TypeScript AST)
+#
+# Counts may only shrink. Run `pnpm ratchets:tighten` when a count drops below its cap.
+# Keep rows unique on (symbol, dir) and strictly sorted in LC_ALL=C order.
+#
+# symbol<TAB>dir<TAB>cap
+css_hex_color	apps/desktop/src/styles/theme.css	8	# theme tokens only
+empty_catch	packages/cli/src	14
+empty_catch	packages/providers/src	1
+empty_catch	packages/runtime/src	8
+empty_catch_block	apps/desktop/src	32
+empty_catch_block	packages/cli/src	109
+empty_catch_block	packages/providers/src	16
+empty_catch_block	packages/runtime/src	28
+empty_catch_block	packages/store/src	4
+empty_catch_block	packages/wiki/src	1

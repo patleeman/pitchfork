@@ -1,0 +1,83 @@
+/*
+ * Ported from BB Studio (MIT License) — packages/shared-ui/src/styles/activity-motion.css
+ * Continuous activity motion, applied through ActivityMotion.
+ */
+@layer components {
+  .bb-motion-spin {
+    animation: bb-motion-spin 1s linear infinite;
+  }
+
+  .bb-motion-pulse {
+    animation: bb-motion-pulse 2s steps(6, jump-none) infinite;
+  }
+
+  .bb-motion-sweep {
+    animation: bb-motion-sweep 1.5s steps(30, jump-none) infinite;
+  }
+
+  .bb-motion-shine {
+    -webkit-mask-image: url("./shine-sweep.png");
+    mask-image: url("./shine-sweep.png");
+    -webkit-mask-size: 100% 100%;
+    mask-size: 100% 100%;
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
+    will-change: transform;
+    display: inline-block;
+    -webkit-text-fill-color: currentColor;
+  }
+
+  :is(.bb-motion-spin, .bb-motion-pulse, .bb-motion-sweep)[data-motion-offscreen],
+  :root[data-bb-document-hidden] :is(.bb-motion-spin, .bb-motion-pulse, .bb-motion-sweep) {
+    animation-play-state: paused;
+  }
+
+  .bb-motion-shine[data-motion-offscreen],
+  [inert] .bb-motion-shine,
+  [aria-hidden="true"] .bb-motion-shine,
+  :root[data-bb-document-hidden] .bb-motion-shine {
+    -webkit-mask-image: none;
+    mask-image: none;
+    will-change: auto;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .bb-motion-spin,
+    .bb-motion-pulse,
+    .bb-motion-sweep {
+      animation: none;
+    }
+
+    .bb-motion-sweep {
+      width: 50%;
+    }
+
+    .bb-motion-shine {
+      -webkit-mask-image: none;
+      mask-image: none;
+      will-change: auto;
+      -webkit-text-fill-color: currentColor;
+    }
+  }
+}
+
+@keyframes bb-motion-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes bb-motion-pulse {
+  50% {
+    opacity: 0.5;
+  }
+}
+
+@keyframes bb-motion-sweep {
+  from {
+    transform: translateX(-105%);
+  }
+  to {
+    transform: translateX(300%);
+  }
+}

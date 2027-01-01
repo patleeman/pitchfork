@@ -1,0 +1,34 @@
+{
+  "name": "@pitchfork/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "fk": "./dist/cli.js",
+    "fkd": "./dist/daemon-bin.js",
+    "fk-runner": "./dist/runner-bin.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@pitchfork/core": "workspace:*",
+    "@pitchfork/providers": "workspace:*",
+    "@pitchfork/runtime": "workspace:*",
+    "@pitchfork/store": "workspace:*",
+    "@pitchfork/wiki": "workspace:*",
+    "koffi": "^3.5.1",
+    "ws": "^8.18.0",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.0"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc --noEmit"
+  }
+}

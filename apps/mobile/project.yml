@@ -1,0 +1,79 @@
+name: PitchforkMobile
+options:
+  bundleIdPrefix: com.example
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+  generateEmptyDirectories: false
+
+configFiles:
+  Debug: Base.xcconfig
+  Release: Base.xcconfig
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+
+targets:
+  PitchforkMobile:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+      - path: Assets.xcassets
+      - path: Resources/mermaid.min.js
+        buildPhase: resources
+      - path: Resources/mermaid.LICENSE.txt
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_NAME: PitchforkMobile
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_ENTITLEMENTS: PitchforkMobile.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "Pitchfork uses the microphone for voice dictation to your agents."
+        INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: "Pitchfork uses speech recognition to transcribe voice messages."
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "Pitchfork attaches photos from your library to messages and whiteboards."
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Pitchfork connects to your fkd daemon over your local network or VPN."
+        GENERATE_INFOPLIST_FILE: YES
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Pitchfork
+        ITSAppUsesNonExemptEncryption: false
+        NSCameraUsageDescription: "Scan a Pitchfork pairing QR code from your computer to connect automatically."
+        CFBundleURLTypes:
+          - CFBundleTypeRole: Editor
+            CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER)
+            CFBundleURLSchemes:
+              - pitchfork
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        UIBackgroundModes:
+          - remote-notification
+    scheme:
+      testTargets:
+        - PitchforkMobileTests
+
+  PitchforkMobileTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+    dependencies:
+      - target: PitchforkMobile
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.pitchfork.tests
+        GENERATE_INFOPLIST_FILE: YES

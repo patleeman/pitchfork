@@ -1,0 +1,43 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/pf-core",
+    "crates/pf-client",
+    "crates/pf-media",
+    "crates/pf-rex",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "allow"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[workspace.dependencies]
+pf-core = { path = "crates/pf-core" }
+pf-client = { path = "crates/pf-client" }
+pf-media = { path = "crates/pf-media" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "signal"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+futures-util = "0.3"
+url = "2"
+tgk-protocol = "=0.2.1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+ratatui = "0.29"
+crossterm = { version = "0.28", features = ["event-stream"] }
+clap = { version = "4", features = ["derive"] }
+unicode-width = "0.2"
+tracing = "0.1"

@@ -1,0 +1,224 @@
+/*
+ * Floating glass shell rules for live WebGL scene themes.
+ * Strictly scoped to html[data-pf-glass] so all 5 solid themes remain untouched.
+ * Zero raw hex colors (uses CSS custom properties & color-mix tokens only).
+ */
+
+/* Full-window WebGL scene mount behind the shell */
+[data-pf-scene-root] {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  background: var(--background);
+}
+
+[data-pf-scene-root] > [data-pf-scene-layer] {
+  position: absolute;
+  inset: 0;
+}
+
+[data-pf-scene-root] canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  transition: opacity 220ms ease;
+}
+
+/* Transparent root shell so WebGL backdrop shows through gutters */
+html[data-pf-glass] body.bb-app-shell {
+  background: transparent;
+}
+
+html[data-pf-glass] [data-pf-shell] {
+  position: relative;
+  z-index: 1;
+  background: transparent;
+}
+
+html[data-pf-glass] [data-pf-workspace] {
+  gap: var(--pf-card-gap, 10px);
+  padding: var(--pf-card-gap, 10px);
+  background: transparent;
+}
+
+html[data-pf-glass] [data-pf-panes] {
+  gap: var(--pf-card-gap, 10px);
+  background: transparent;
+}
+
+/* Floating glass cards: Left Rail, Main Pane, Workbench Pane */
+html[data-pf-glass] [data-pf-rail] {
+  border: 1px solid var(--pf-glass-edge);
+  border-radius: var(--pf-card-radius, 10px);
+  background: var(--pf-glass-sidebar);
+  -webkit-backdrop-filter: blur(var(--pf-blur-sidebar, 18px))
+    saturate(var(--pf-glass-saturate, 1.35));
+  backdrop-filter: blur(var(--pf-blur-sidebar, 18px)) saturate(var(--pf-glass-saturate, 1.35));
+  box-shadow: var(--pf-glass-shadow);
+  overflow: hidden;
+  text-shadow: var(--pf-halo, none);
+}
+
+html[data-pf-glass] [data-pf-main] {
+  border: 1px solid var(--pf-glass-edge);
+  border-radius: var(--pf-card-radius, 10px);
+  background: var(--pf-glass-transcript);
+  -webkit-backdrop-filter: blur(var(--pf-blur-transcript, 24px))
+    saturate(var(--pf-glass-saturate, 1.35));
+  backdrop-filter: blur(var(--pf-blur-transcript, 24px)) saturate(var(--pf-glass-saturate, 1.35));
+  box-shadow: var(--pf-glass-shadow);
+  text-shadow: var(--pf-halo, none);
+}
+
+html[data-pf-glass] [data-pf-bench]:not([aria-hidden="true"]) {
+  border: 1px solid var(--pf-glass-edge);
+  border-radius: var(--pf-card-radius, 10px);
+  background: var(--pf-glass-composer);
+  -webkit-backdrop-filter: blur(var(--pf-blur-composer, 24px))
+    saturate(var(--pf-glass-saturate, 1.35));
+  backdrop-filter: blur(var(--pf-blur-composer, 24px)) saturate(var(--pf-glass-saturate, 1.35));
+  box-shadow: var(--pf-glass-shadow);
+}
+
+/* Keep Workbench header + body translucent over the floating card */
+html[data-pf-glass] [data-pf-bench] > div:last-child,
+html[data-pf-glass] [data-pf-bench] > div:last-child > div > * {
+  background-color: transparent;
+}
+
+/* Resize handle becomes a quiet transparent gutter when scene glass is active */
+html[data-pf-glass] [data-pf-resizer] {
+  width: 6px;
+  margin-inline: -3px;
+  background: transparent;
+}
+
+html[data-pf-glass] [data-pf-resizer]:hover,
+html[data-pf-glass] [data-pf-resizer]:focus-visible {
+  background: color-mix(in oklab, var(--ink) 22%, transparent);
+  border-radius: 999px;
+}
+
+/* Composer & chrome bars blend gracefully on frosted glass */
+html[data-pf-glass] [data-pf-main] > header {
+  background: color-mix(in oklab, var(--canvas) 18%, transparent);
+  border-bottom-color: color-mix(in oklab, var(--ink) 10%, transparent);
+}
+
+/* Remove opaque bottom strip wrapper behind floating composer box */
+html[data-pf-glass] [data-composer-box] {
+  background: transparent;
+}
+
+/* Popovers, dialogs, and command palette over scenes use crisp HUD glass */
+html[data-pf-glass] [role="dialog"],
+html[data-pf-glass] [data-pf-glass-popover],
+html[data-pf-glass] [data-selection-quote-toolbar] {
+  background: color-mix(in oklab, var(--canvas) 82%, transparent);
+  -webkit-backdrop-filter: var(--pf-popover-filter, blur(18px) saturate(1.35));
+  backdrop-filter: var(--pf-popover-filter, blur(18px) saturate(1.35));
+  border-color: var(--pf-glass-edge);
+  box-shadow: var(--pf-glass-shadow);
+}
+
+/* Inline quote & emoji pills keep crisp legibility over translucent glass scenes */
+html[data-pf-glass] .pf-composer-pill {
+  background: color-mix(
+    in oklab,
+    var(--canvas) 66%,
+    color-mix(in oklab, var(--ink) 12%, transparent)
+  );
+  border-color: var(--pf-glass-edge);
+}
+
+html[data-pf-glass] .pf-msg-quote,
+html[data-pf-glass] .pf-msg-reaction {
+  background: color-mix(in oklab, var(--canvas) 62%, transparent);
+  border-color: var(--pf-glass-edge);
+}
+
+html[data-pf-glass] .pf-visual-card,
+html[data-pf-glass] .pf-audio-card {
+  background: color-mix(in oklab, var(--canvas) 62%, transparent);
+  border-color: var(--pf-glass-edge);
+  -webkit-backdrop-filter: blur(14px) saturate(1.25);
+  backdrop-filter: blur(14px) saturate(1.25);
+}
+
+html[data-pf-glass] .pf-visual-body,
+html[data-pf-glass] .pf-audio-transcript-wrap {
+  background: color-mix(in oklab, var(--canvas) 38%, transparent);
+}
+
+html[data-pf-glass] .pf-visual-lightbox,
+html[data-pf-glass] .pf-visual-pin-popover {
+  background: color-mix(in oklab, var(--canvas) 88%, transparent);
+  -webkit-backdrop-filter: var(--pf-popover-filter, blur(18px) saturate(1.35));
+  backdrop-filter: var(--pf-popover-filter, blur(18px) saturate(1.35));
+  border-color: var(--pf-glass-edge);
+}
+
+/* Scoped raised surfaces inside glass Workbench tabs stay translucent & crisp */
+html[data-pf-glass] [data-pf-bench] .bg-background {
+  background-color: color-mix(in oklab, var(--canvas) 44%, transparent);
+}
+
+html[data-pf-glass] [data-pf-bench] .bg-surface-raised {
+  background-color: color-mix(in oklab, var(--canvas) 26%, transparent);
+}
+
+/* Heading font & optional weight override from active scene theme */
+html[data-pf-scene] :where(h1, h2, h3, [data-pf-heading]) {
+  font-family: var(--pf-font-heading, var(--font-sans));
+}
+
+html[data-pf-heading-weight] :where(h1, h2, h3, [data-pf-heading]) {
+  font-weight: var(--pf-font-heading-weight);
+}
+
+/* Transcript font override (e.g. Kyoto Garden Iowan Old Style) */
+html[data-pf-scene] [data-pf-main] .pf-prose {
+  font-family: var(--pf-font-transcript, var(--font-sans));
+}
+
+/* Theme selection color */
+html[data-pf-scene] ::selection {
+  background: var(--pf-selection);
+}
+
+/* Subtle breathing halo on waiting-for-user indicator when Needs You effect is on */
+html[data-pf-effects~="needs-you"] [data-pf-needs-you="1"] {
+  box-shadow:
+    inset 0 0 0 1px var(--pf-needs-you),
+    0 0 14px color-mix(in oklab, var(--pf-needs-you) 34%, transparent);
+}
+
+/* Scrollbars soften over floating glass */
+html[data-pf-glass] * {
+  scrollbar-color: color-mix(in oklab, var(--ink) 18%, transparent) transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-pf-scene-root] canvas {
+    transition: none;
+  }
+}
+
+/* Theme preview popover cards */
+[data-pf-theme-thumb] {
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--foreground) 14%, transparent);
+}
+
+/* Hot-update pill matches translucent glass surfaces */
+html[data-pf-glass] [data-pf-update-pill] {
+  background: var(--pf-glass-composer);
+  border-color: var(--pf-glass-edge);
+  -webkit-backdrop-filter: blur(var(--pf-blur-composer, 20px))
+    saturate(var(--pf-glass-saturate, 1.35));
+  backdrop-filter: blur(var(--pf-blur-composer, 20px)) saturate(var(--pf-glass-saturate, 1.35));
+  box-shadow: var(--pf-glass-shadow);
+}

@@ -1,0 +1,28 @@
+{
+  "name": "@pitchfork/runtime",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "import": "./dist/testing.js"
+    },
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@pitchfork/core": "workspace:*",
+    "@pitchfork/store": "workspace:*",
+    "@pitchfork/wiki": "workspace:*"
+  },
+  "devDependencies": {
+    "@pitchfork/providers": "workspace:*"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc --noEmit"
+  }
+}

@@ -1,0 +1,28 @@
+[package]
+name = "pf-rex"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "fk-rex"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+pf-core.workspace = true
+pf-client.workspace = true
+pf-media.workspace = true
+ratatui.workspace = true
+crossterm.workspace = true
+tokio.workspace = true
+futures-util.workspace = true
+clap.workspace = true
+unicode-width.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+time.workspace = true
+tracing.workspace = true

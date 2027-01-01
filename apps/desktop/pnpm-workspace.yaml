@@ -1,0 +1,7 @@
+# The desktop app is its own pnpm root so the daemon workspace stays packages/* only.
+packages: []
+
+allowBuilds:
+  esbuild: true
+  "@tauri-apps/cli": true
+  "@resvg/resvg-js": true

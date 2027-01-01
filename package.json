@@ -1,0 +1,39 @@
+{
+  "name": "pitchfork",
+  "version": "0.1.0",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "build": "tsc -b && chmod +x packages/cli/dist/cli.js packages/cli/dist/daemon-bin.js packages/cli/dist/runner-bin.js",
+    "typecheck": "tsc -b --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "bench": "node scripts/bench.mjs",
+    "bench:stress": "node scripts/stress-bench.mjs",
+    "bench:ext": "node scripts/stress-extensions.mjs",
+    "fk": "node packages/cli/dist/cli.js",
+    "fkd": "node packages/cli/dist/daemon-bin.js",
+    "fk-runner": "node packages/cli/dist/runner-bin.js",
+    "deploy:pitchfork": "node scripts/deploy.mjs",
+    "clean": "pnpm -r exec rm -rf dist tsconfig.tsbuildinfo",
+    "lint": "biome lint .",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
+    "fix": "biome check --write .",
+    "check:repo": "node scripts/check-repo.mjs && node scripts/check-ratchets.mjs",
+    "check:ratchets": "node scripts/check-ratchets.mjs",
+    "ratchets:tighten": "node scripts/check-ratchets.mjs --tighten",
+    "check": "pnpm lint && pnpm format:check && pnpm typecheck && pnpm check:repo && FK_TEST_PI_OFFLINE=1 pnpm test",
+    "hooks:install": "git config core.hooksPath .githooks"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.12",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.8.0",
+    "vitest": "^3.1.0"
+  }
+}

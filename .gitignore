@@ -1,0 +1,34 @@
+# Dependencies and build outputs
+node_modules/
+dist/
+build/
+DerivedData*
+target/
+*.tsbuildinfo
+coverage/
+
+# Local runtime data, logs, and databases
+/data/
+*.sqlite*
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.log
+
+# Secrets, keys, and local environment config
+.env
+.env.*
+!.env.example
+*.p8
+*.p12
+*.pem
+*.key
+
+# Apple / Xcode local files
+Local.xcconfig
+*.xcodeproj
+*.xcworkspace
+
+# OS files
+.DS_Store

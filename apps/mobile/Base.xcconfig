@@ -1,0 +1,5 @@
+// Generic signing defaults. Copy Local.xcconfig.example to Local.xcconfig
+// to override team ID and bundle identifier locally without modifying tracked files.
+DEVELOPMENT_TEAM =
+PRODUCT_BUNDLE_IDENTIFIER = com.example.pitchfork
+#include? "Local.xcconfig"

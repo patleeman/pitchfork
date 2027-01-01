@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "checks": [
+    {
+      "name": "typecheck",
+      "command": ["pnpm", "typecheck"],
+      "description": "TypeScript project-reference typecheck across all packages."
+    },
+    {
+      "name": "tests",
+      "command": ["pnpm", "test"],
+      "env": {
+        "FK_TEST_PI_OFFLINE": "1"
+      },
+      "description": "Vitest unit and integration suite with Pi offline."
+    },
+    {
+      "name": "repo-check",
+      "command": ["pnpm", "check:repo"],
+      "description": "AST import/layer DAG check and active context/symbol ratchets."
+    }
+  ]
+}
