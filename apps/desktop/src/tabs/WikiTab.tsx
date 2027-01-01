@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DiffBox } from "../components/DiffBox";
+import { DocumentFindBar } from "../components/DocumentFindBar";
 import { cn } from "../components/ui/utils";
 import {
   api,
@@ -25,6 +26,7 @@ import {
   type TabProps,
   triggerWikiCullAudit,
 } from "../lib/app";
+import { benchTabFindKey, MAIN_WIKI_FIND_KEY } from "../lib/document-find";
 import { relativeTime } from "../lib/format";
 import { hydrateMermaid, renderMarkdown } from "../lib/markdown";
 import {
@@ -197,6 +199,7 @@ function WikiCullBanner({
         padding="sm"
         className="mb-5"
         data-wiki-cull-banner="running"
+        data-find-exclude=""
       >
         <Row gap="sm">
           <StatusDot tone="info" />
@@ -216,6 +219,7 @@ function WikiCullBanner({
       padding="md"
       className="mb-5"
       data-wiki-cull-banner={batch.id}
+      data-find-exclude=""
     >
       <Stack gap="sm">
         <Row justify="between" align="start" gap="sm">
@@ -516,7 +520,15 @@ export function WikiTreeRows({
   );
 }
 
-export function WikiView({ initialPath }: { initialPath?: string }) {
+export function WikiView({
+  initialPath,
+  findTargetKey = MAIN_WIKI_FIND_KEY,
+  active = true,
+}: {
+  initialPath?: string;
+  findTargetKey?: string;
+  active?: boolean;
+}) {
   const [tree, setTree] = useState<WikiTreeEntry[]>([]);
   const [usageByPath, setUsageByPath] = useState<Record<string, WikiUsageStats>>({});
   const [selectedPath, setSelectedPath] = useState(initialPath || "/root.md");
@@ -529,6 +541,9 @@ export function WikiView({ initialPath }: { initialPath?: string }) {
 
   const mountedRef = useRef(true);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const editorRef = useRef<HTMLTextAreaElement>(null);
   const [themeMode, setThemeMode] = useState<MermaidThemeMode>(() => getDocumentThemeMode());
   const treeReqRef = useRef(0);
   const nodeReqRef = useRef(0);
@@ -985,103 +1000,122 @@ export function WikiView({ initialPath }: { initialPath?: string }) {
           </Row>
         </Surface>
 
-        <div className="min-h-0 flex-1 overflow-y-auto px-8 py-6">
-          <div className="mx-auto max-w-[720px]">
-            {pendingCullBatch && (
-              <WikiCullBanner
-                batch={pendingCullBatch}
-                entriesByPath={entriesByPath}
-                onSelectPath={(p) => void loadNode(p)}
-              />
-            )}
-
-            {proposals.length > 0 && (
-              <Stack gap="xs" className="mb-5">
-                <Text variant="micro" tone="warning" className="font-medium">
-                  Pending proposals ({proposals.length})
-                </Text>
-                {proposals.map((prop) => (
-                  <Surface key={prop.id} level="danger" bordered="danger" radius="md" padding="sm">
-                    <Stack gap="xs">
-                      <Row justify="between">
-                        <Text variant="body" tone="heading" className="font-medium">
-                          {formatWikiDisplayName(prop.path, entriesByPath)}
-                        </Text>
-                        <Text variant="micro" tone="muted">
-                          {prop.action}
-                        </Text>
-                      </Row>
-                      <Text variant="micro" tone="muted">
-                        {prop.reason}
-                      </Text>
-                      {prop.diffText && <DiffBox text={prop.diffText} />}
-                      <Row gap="xs">
-                        <ActionButton
-                          variant="approve"
-                          size="xs"
-                          onClick={() => void decideProposal(prop.id, true)}
-                        >
-                          <Check className="size-3" />
-                          <span>Approve</span>
-                        </ActionButton>
-                        <ActionButton
-                          variant="danger"
-                          size="xs"
-                          onClick={() => void decideProposal(prop.id, false)}
-                        >
-                          <X className="size-3" />
-                          <span>Reject</span>
-                        </ActionButton>
-                      </Row>
-                    </Stack>
-                  </Surface>
-                ))}
-              </Stack>
-            )}
-
-            {/* Minimal clean metadata header — zero raw sources: IDs */}
-            <Stack gap="xs" className="mb-6 border-b border-border-seam/70 pb-4">
-              <Row gap="sm" align="center" wrap>
-                <Text as="h1" variant="title" tone="heading">
-                  {meta.title}
-                </Text>
-                {meta.involvement && (
-                  <Surface
-                    level="recessed"
-                    bordered="all"
-                    radius="sm"
-                    padding="xs"
-                    className="text-[11px] font-medium text-muted-foreground"
-                  >
-                    {meta.involvement}
-                  </Surface>
-                )}
-              </Row>
-              {meta.summary && (
-                <Text as="p" variant="body" tone="muted">
-                  {meta.summary}
-                </Text>
+        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+          <DocumentFindBar
+            targetKey={findTargetKey}
+            active={active}
+            contentRef={contentRef}
+            scrollRef={scrollRef}
+            textareaRef={editing ? editorRef : undefined}
+            contentKey={`${selectedPath}:${editing ? "edit" : "read"}`}
+            placeholder="Find in wiki…"
+            ariaLabel="Find in wiki"
+          />
+          <div ref={scrollRef} className="relative min-h-0 flex-1 overflow-y-auto px-8 py-6">
+            <div ref={contentRef} className="mx-auto max-w-[720px]">
+              {pendingCullBatch && (
+                <WikiCullBanner
+                  batch={pendingCullBatch}
+                  entriesByPath={entriesByPath}
+                  onSelectPath={(p) => void loadNode(p)}
+                />
               )}
-              <Text variant="micro" tone="subtle" tabular data-wiki-usage-stats="">
-                {usageText}
-              </Text>
-            </Stack>
 
-            {editing ? (
-              <textarea
-                aria-label="Wiki markdown editor"
-                className="min-h-[420px] w-full resize-y rounded-[8px] border border-border-seam bg-surface-recessed p-3.5 font-mono text-[12px] leading-relaxed text-foreground focus:border-input focus:outline-none"
-                value={draftRaw}
-                onChange={(e) => setDraftRaw(e.target.value)}
-              />
-            ) : (
-              <div
-                ref={bodyRef}
-                className="pf-prose bb-code-highlight"
-                // biome-ignore lint/security/noDangerouslySetInnerHtml: HTML is sanitized by DOMPurify in renderMarkdown
-                dangerouslySetInnerHTML={{ __html: renderedBody }}
-              />
-            )}
+              {proposals.length > 0 && (
+                <Stack gap="xs" className="mb-5" data-find-exclude="">
+                  <Text variant="micro" tone="warning" className="font-medium">
+                    Pending proposals ({proposals.length})
+                  </Text>
+                  {proposals.map((prop) => (
+                    <Surface
+                      key={prop.id}
+                      level="danger"
+                      bordered="danger"
+                      radius="md"
+                      padding="sm"
+                    >
+                      <Stack gap="xs">
+                        <Row justify="between">
+                          <Text variant="body" tone="heading" className="font-medium">
+                            {formatWikiDisplayName(prop.path, entriesByPath)}
+                          </Text>
+                          <Text variant="micro" tone="muted">
+                            {prop.action}
+                          </Text>
+                        </Row>
+                        <Text variant="micro" tone="muted">
+                          {prop.reason}
+                        </Text>
+                        {prop.diffText && <DiffBox text={prop.diffText} />}
+                        <Row gap="xs">
+                          <ActionButton
+                            variant="approve"
+                            size="xs"
+                            onClick={() => void decideProposal(prop.id, true)}
+                          >
+                            <Check className="size-3" />
+                            <span>Approve</span>
+                          </ActionButton>
+                          <ActionButton
+                            variant="danger"
+                            size="xs"
+                            onClick={() => void decideProposal(prop.id, false)}
+                          >
+                            <X className="size-3" />
+                            <span>Reject</span>
+                          </ActionButton>
+                        </Row>
+                      </Stack>
+                    </Surface>
+                  ))}
+                </Stack>
+              )}
+
+              {/* Minimal clean metadata header — zero raw sources: IDs */}
+              <Stack gap="xs" className="mb-6 border-b border-border-seam/70 pb-4">
+                <Row gap="sm" align="center" wrap>
+                  <Text as="h1" variant="title" tone="heading">
+                    {meta.title}
+                  </Text>
+                  {meta.involvement && (
+                    <Surface
+                      level="recessed"
+                      bordered="all"
+                      radius="sm"
+                      padding="xs"
+                      className="text-[11px] font-medium text-muted-foreground"
+                    >
+                      {meta.involvement}
+                    </Surface>
+                  )}
+                </Row>
+                {meta.summary && (
+                  <Text as="p" variant="body" tone="muted">
+                    {meta.summary}
+                  </Text>
+                )}
+                <Text variant="micro" tone="subtle" tabular data-wiki-usage-stats="">
+                  {usageText}
+                </Text>
+              </Stack>
+
+              {editing ? (
+                <textarea
+                  ref={editorRef}
+                  aria-label="Wiki markdown editor"
+                  className="min-h-[420px] w-full resize-y rounded-[8px] border border-border-seam bg-surface-recessed p-3.5 font-mono text-[12px] leading-relaxed text-foreground focus:border-input focus:outline-none"
+                  value={draftRaw}
+                  onChange={(e) => setDraftRaw(e.target.value)}
+                />
+              ) : (
+                <div
+                  ref={bodyRef}
+                  className="pf-prose bb-code-highlight"
+                  // biome-ignore lint/security/noDangerouslySetInnerHtml: HTML is sanitized by DOMPurify in renderMarkdown
+                  dangerouslySetInnerHTML={{ __html: renderedBody }}
+                />
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -1089,8 +1123,8 @@ export function WikiView({ initialPath }: { initialPath?: string }) {
   );
 }
 
-export function WikiTab({ tab }: TabProps) {
-  return <WikiView initialPath={tab.ref} />;
+export function WikiTab({ tab, active }: TabProps) {
+  return <WikiView initialPath={tab.ref} findTargetKey={benchTabFindKey(tab.id)} active={active} />;
 }
 
 export default WikiTab;

@@ -56,6 +56,15 @@ import {
   ui,
 } from "./lib/app";
 import {
+  documentFindStore,
+  inferFindPaneFromTarget,
+  MAIN_WIKI_FIND_KEY,
+  openDocumentFind,
+  requestChatFindFocus,
+  resolveFindTarget,
+  setActiveFindPane,
+} from "./lib/document-find";
+import {
   type EntityPillKind,
   hydrateEntityPillsInElement,
   resolveEntityPillFromLookup,
@@ -227,10 +236,11 @@ function handleMenuCommand(id: string) {
 function BenchBody() {
   const tabs = useStore(ui, (s) => s.tabs);
   const activeTabId = useStore(ui, (s) => s.activeTab);
+  const benchOpen = useStore(ui, (s) => s.bench !== "closed");
   return (
     <div className="relative min-h-0 flex-1 overflow-hidden bg-background">
       {tabs.map((tab: Tab) => (
-        <TabPane key={tab.id} tab={tab} active={tab.id === activeTabId} />
+        <TabPane key={tab.id} tab={tab} active={benchOpen && tab.id === activeTabId} />
       ))}
     </div>
   );
@@ -465,6 +475,11 @@ export function App() {
       );
     }
 
+    const onTrackPane = (e: Event) => {
+      const pane = inferFindPaneFromTarget(e.target);
+      if (pane) setActiveFindPane(pane);
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
       if (!mod || e.repeat) return;
@@ -473,9 +488,22 @@ export function App() {
         e.preventDefault();
         ui.set((s) => ({ palette: !s.palette }));
       } else if (k === "f" && !e.shiftKey) {
-        if (ui.get().bench !== "full") {
-          e.preventDefault();
+        const uiState = ui.get();
+        const activeTab = uiState.tabs.find((t) => t.id === uiState.activeTab) ?? null;
+        const target = resolveFindTarget({
+          bench: uiState.bench,
+          lastActivePane: documentFindStore.get().activePane,
+          mainSurface: uiState.mainSurface,
+          mainViewMode: uiState.mainViewMode,
+          activeTab: activeTab ? { id: activeTab.id, kind: activeTab.kind } : null,
+        });
+        if (!target) return;
+        e.preventDefault();
+        if (target.kind === "chat") {
+          requestChatFindFocus();
           setFindOpen(true);
+        } else if (openDocumentFind(target.key)) {
+          setFindOpen(false);
         }
       } else if (k === "b" && !e.shiftKey) {
         e.preventDefault();
@@ -618,11 +646,15 @@ export function App() {
     };
 
     window.addEventListener("keydown", onKeyDown);
+    document.addEventListener("focusin", onTrackPane, true);
+    document.addEventListener("pointerdown", onTrackPane, true);
     document.addEventListener("click", onClick, true);
     document.addEventListener("auxclick", onClick, true);
     return () => {
       disposed = true;
       window.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("focusin", onTrackPane, true);
+      document.removeEventListener("pointerdown", onTrackPane, true);
       document.removeEventListener("click", onClick, true);
       document.removeEventListener("auxclick", onClick, true);
       unlisten?.();
@@ -725,7 +757,7 @@ export function App() {
                 <>
                   <SurfaceChromeBar title="Wiki" />
                   <Suspense fallback={<div className="flex-1 bg-background" aria-hidden="true" />}>
-                    <WikiView />
+                    <WikiView findTargetKey={MAIN_WIKI_FIND_KEY} active={!isFull} />
                   </Suspense>
                 </>
               ) : (

@@ -251,6 +251,14 @@
   --pf-approve-bg-hover: color-mix(in oklab, oklch(0.58 0.15 152) 20%, transparent);
   --pf-approve-ink: oklch(0.38 0.13 152);
   --pf-ink-receded: oklch(0.56 0 0);
+  /* Non-mutating in-document find highlight tokens (WCAG AAA/AA amber hierarchy) */
+  --pf-doc-find-bg: oklch(0.91 0.095 88);
+  --pf-doc-find-ink: oklch(0.2 0.02 60);
+  --pf-doc-find-active-bg: oklch(0.79 0.155 74);
+  --pf-doc-find-active-ink: oklch(0.16 0.02 55);
+  --pf-doc-find-fallback-bg: color-mix(in oklab, oklch(0.86 0.12 88) 48%, transparent);
+  --pf-doc-find-fallback-active-bg: color-mix(in oklab, oklch(0.79 0.16 74) 64%, transparent);
+  --pf-doc-find-fallback-ring: oklch(0.58 0.14 68);
 }
 
 .dark {
@@ -383,6 +391,14 @@
   --pf-approve-bg-hover: rgba(34, 197, 94, 0.25);
   --pf-approve-ink: #6ee79c;
   --pf-ink-receded: #747c8c;
+  /* Non-mutating in-document find highlight tokens (muted ochre vs vivid gold active) */
+  --pf-doc-find-bg: oklch(0.42 0.09 80);
+  --pf-doc-find-ink: oklch(0.96 0.01 90);
+  --pf-doc-find-active-bg: oklch(0.78 0.145 78);
+  --pf-doc-find-active-ink: oklch(0.17 0.02 65);
+  --pf-doc-find-fallback-bg: color-mix(in oklab, oklch(0.68 0.12 82) 34%, transparent);
+  --pf-doc-find-fallback-active-bg: color-mix(in oklab, oklch(0.78 0.15 78) 54%, transparent);
+  --pf-doc-find-fallback-ring: oklch(0.82 0.14 80);
 }
 
 /*

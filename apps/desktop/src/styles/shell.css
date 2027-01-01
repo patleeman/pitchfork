@@ -2704,3 +2704,25 @@
   outline-offset: 2px;
   border-radius: 3px;
 }
+
+/* Non-mutating in-document find highlights (CSS Custom Highlight API + fallback overlay) */
+::highlight(pf-doc-find) {
+  background-color: var(--pf-doc-find-bg);
+  color: var(--pf-doc-find-ink);
+}
+
+::highlight(pf-doc-find-active) {
+  background-color: var(--pf-doc-find-active-bg);
+  color: var(--pf-doc-find-active-ink);
+}
+
+.pf-doc-find-fallback-match {
+  border-radius: 2px;
+  background-color: var(--pf-doc-find-fallback-bg);
+}
+
+.pf-doc-find-fallback-active {
+  border-radius: 2px;
+  background-color: var(--pf-doc-find-fallback-active-bg);
+  box-shadow: 0 0 0 1px var(--pf-doc-find-fallback-ring);
+}

@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { DiffBox } from "../components/DiffBox";
+import { DocumentFindBar } from "../components/DocumentFindBar";
 import { MermaidBlock } from "../components/MermaidBlockNode";
 import { TopicTagControl } from "../components/TopicTagControl";
 import { Button } from "../components/ui/button";
@@ -50,6 +51,7 @@ import {
   ui,
   updateDraft,
 } from "../lib/app";
+import { benchTabFindKey } from "../lib/document-find";
 import { clockTime } from "../lib/format";
 import { renderMarkdown } from "../lib/markdown";
 import { decodeMermaidSource } from "../lib/mermaid-lightbox";
@@ -307,7 +309,7 @@ interface AnchoredCommentGroup {
   items: CommentThreadItem[];
 }
 
-export function PageTab({ tab }: TabProps) {
+export function PageTab({ tab, active }: TabProps) {
   const [pages, setPages] = useState<PageSummary[]>([]);
   const [page, setPage] = useState<PageDetail | null>(null);
   const [title, setTitle] = useState("");
@@ -1124,300 +1126,311 @@ export function PageTab({ tab }: TabProps) {
       )}
 
       {/* Full-width calm document pane */}
-      <div className="relative min-h-0 flex-1 overflow-y-auto px-7 py-6" ref={scrollRef}>
-        {/* Floating Selection Bubble Bar */}
-        {bubble && editor && (
-          <div
-            ref={bubbleRef}
-            className="absolute z-30 flex -translate-x-1/2 items-center gap-0.5 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg"
-            role="toolbar"
-            aria-label="Selection formatting"
-            style={{ top: bubble.top, left: bubble.left }}
-            onMouseDown={(e) => e.preventDefault()}
-          >
-            <button
-              type="button"
-              className={cn(
-                "inline-flex size-6 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-state-hover hover:text-foreground",
-                editor.isActive("bold") && "bg-state-active text-foreground",
-              )}
-              onClick={() => editor.chain().focus().toggleBold().run()}
-              title="Bold"
-            >
-              <Bold className="size-3.5" />
-            </button>
-            <button
-              type="button"
-              className={cn(
-                "inline-flex size-6 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-state-hover hover:text-foreground",
-                editor.isActive("italic") && "bg-state-active text-foreground",
-              )}
-              onClick={() => editor.chain().focus().toggleItalic().run()}
-              title="Italic"
-            >
-              <Italic className="size-3.5" />
-            </button>
-            <button
-              type="button"
-              className={cn(
-                "inline-flex size-6 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-state-hover hover:text-foreground",
-                editor.isActive("code") && "bg-state-active text-foreground",
-              )}
-              onClick={() => editor.chain().focus().toggleCode().run()}
-              title="Inline code"
-            >
-              <Code className="size-3.5" />
-            </button>
-            <button
-              type="button"
-              className={cn(
-                "inline-flex size-6 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-state-hover hover:text-foreground",
-                editor.isActive("heading", { level: 2 }) && "bg-state-active text-foreground",
-              )}
-              onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
-              title="Heading 2"
-            >
-              <Heading2 className="size-3.5" />
-            </button>
-            <button
-              type="button"
-              className={cn(
-                "inline-flex size-6 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-state-hover hover:text-foreground",
-                editor.isActive("blockquote") && "bg-state-active text-foreground",
-              )}
-              onClick={() => editor.chain().focus().toggleBlockquote().run()}
-              title="Quote"
-            >
-              <Quote className="size-3.5" />
-            </button>
-            <button
-              type="button"
-              className={cn(
-                "inline-flex size-6 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-state-hover hover:text-foreground",
-                editor.isActive("link") && "bg-state-active text-foreground",
-              )}
-              onClick={() => {
-                const href = window.prompt("Link URL", "https://");
-                if (href && /^(?:https?:\/\/|mailto:)/i.test(href.trim())) {
-                  editor.chain().focus().setLink({ href: href.trim() }).run();
-                }
-              }}
-              title="Link"
-            >
-              <Link2 className="size-3.5" />
-            </button>
-            <span className="mx-1 h-4 w-px bg-border-seam" />
-            <button
-              type="button"
-              className="inline-flex h-6 cursor-pointer items-center gap-1 rounded px-2 text-xs font-medium text-warning-text transition-colors hover:bg-surface-attention"
-              onClick={openSelectionCommentComposer}
-              title="Add draft review comment"
-            >
-              <MessageSquarePlus className="size-3.5" />
-              <span>Comment</span>
-            </button>
-          </div>
-        )}
-
-        {/* Lightweight Floating Comment Draft Composer */}
-        {commentComposer && (
-          <div
-            role="dialog"
-            aria-label="New comment draft"
-            className="absolute z-40 w-[300px] rounded-lg border border-border bg-popover p-3 text-popover-foreground shadow-xl"
-            style={{ top: commentComposer.top, left: commentComposer.left }}
-          >
-            <div className="mb-1.5 flex items-center justify-between text-[11px] font-medium text-warning-text">
-              <span>Draft comment</span>
-              <button
-                type="button"
-                className="inline-flex size-5 cursor-pointer items-center justify-center rounded text-subtle-foreground hover:bg-state-hover hover:text-foreground"
-                onClick={() => setCommentComposer(null)}
-                aria-label="Cancel comment"
-              >
-                <X className="size-3" />
-              </button>
-            </div>
-            <div className="mb-2 line-clamp-2 rounded-[5px] bg-[var(--sem-warning-surface)] px-2 py-1 text-[11px] italic text-muted-foreground">
-              {commentComposer.quote}
-            </div>
-            <textarea
-              ref={composerInputRef}
-              rows={3}
-              className="w-full resize-none rounded-md border border-border bg-background p-2 text-xs text-foreground placeholder:text-subtle-foreground focus:border-input focus:outline-none"
-              placeholder="Write a review note… (⌘↵ to add)"
-              value={commentComposer.body}
-              onChange={(e) =>
-                setCommentComposer((c) => (c ? { ...c, body: e.target.value } : null))
-              }
-              onKeyDown={(e) => {
-                if (e.key === "Escape") setCommentComposer(null);
-                if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-                  e.preventDefault();
-                  submitCommentDraft();
-                }
-              }}
-            />
-            <div className="mt-2 flex items-center justify-end gap-1.5">
-              <Button variant="ghost" size="xs" onClick={() => setCommentComposer(null)}>
-                Cancel
-              </Button>
-              <Button
-                variant="default"
-                size="xs"
-                disabled={!commentComposer.body.trim()}
-                onClick={submitCommentDraft}
-              >
-                Add draft
-              </Button>
-            </div>
-          </div>
-        )}
-
-        {/* Slash Block Insert Menu */}
-        {slashMenu && (
-          <div
-            ref={slashMenuRef}
-            className="absolute z-30 w-56 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg"
-            style={{ top: slashMenu.top, left: slashMenu.left }}
-          >
-            <div className="px-2 py-1 text-[11px] font-medium text-subtle-foreground">
-              Insert block
-            </div>
-            {SLASH_BLOCKS.map((blk) => (
-              <button
-                key={blk.id}
-                type="button"
-                className="flex w-full cursor-pointer flex-col rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-state-hover"
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  insertSlashBlock(blk.id);
-                }}
-              >
-                <span className="font-medium text-foreground">{blk.label}</span>
-                <span className="text-[11px] text-subtle-foreground">{blk.desc}</span>
-              </button>
-            ))}
-          </div>
-        )}
-
-        <div className="relative mx-auto max-w-3xl" ref={docWrapRef}>
-          <input
-            ref={titleInputRef}
-            className="mb-4 w-full bg-transparent text-2xl font-semibold tracking-tight text-foreground placeholder:text-subtle-foreground focus:outline-none"
-            value={title}
-            placeholder="Page title"
-            onChange={(e) => {
-              editGenRef.current += 1;
-              setTitle(e.target.value);
-              setDirty(true);
-            }}
-          />
-
-          <div className="pf-tiptap">
-            <EditorContent editor={editor} />
-          </div>
-
-          {/* Subtle floating inline anchor pills next to commented passages (zero persistent rail!) */}
-          {anchoredGroups.map((group) => {
-            const hasGroupDraft = group.items.some((i) => i.isDraft);
-            const open = activeAnchorKey === group.key;
-            return (
-              <div
-                key={group.key}
-                className="pointer-events-auto absolute right-0 z-20"
-                style={{ top: group.top }}
-              >
-                <button
-                  type="button"
-                  onClick={() => setActiveAnchorKey(open ? null : group.key)}
-                  className={cn(
-                    "inline-flex h-5 cursor-pointer items-center gap-1 rounded-full border px-1.5 text-[10.5px] font-medium shadow-2xs transition-colors",
-                    hasGroupDraft
-                      ? "border-attention/45 bg-surface-attention text-warning-text"
-                      : "border-border bg-popover/95 text-muted-foreground hover:text-foreground",
-                  )}
-                  title={`${group.items.length} comment${group.items.length === 1 ? "" : "s"} on this passage`}
-                >
-                  <MessageSquare className="size-2.5" />
-                  <span className="tabular-nums">{group.items.length}</span>
-                </button>
-              </div>
-            );
-          })}
-
-          {activeAnchorGroup && (
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        <DocumentFindBar
+          targetKey={benchTabFindKey(tab.id)}
+          active={active}
+          contentRef={docWrapRef}
+          scrollRef={scrollRef}
+          contentKey={`${page?.id ?? ""}:${page?.rev ?? ""}`}
+          placeholder="Find in page…"
+          ariaLabel="Find in page"
+        />
+        <div className="relative min-h-0 flex-1 overflow-y-auto px-7 py-6" ref={scrollRef}>
+          {/* Floating Selection Bubble Bar */}
+          {bubble && editor && (
             <div
-              ref={anchorPopoverRef}
-              role="dialog"
-              aria-label="Anchored passage comments"
-              className="absolute right-0 z-40 mt-6 w-72 rounded-lg border border-border bg-popover p-2.5 text-popover-foreground shadow-xl"
-              style={{ top: activeAnchorGroup.top }}
+              ref={bubbleRef}
+              className="absolute z-30 flex -translate-x-1/2 items-center gap-0.5 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg"
+              role="toolbar"
+              aria-label="Selection formatting"
+              style={{ top: bubble.top, left: bubble.left }}
+              onMouseDown={(e) => e.preventDefault()}
             >
-              <div className="mb-1.5 flex items-center justify-between px-0.5">
-                <span className="text-[11px] font-medium text-subtle-foreground">
-                  Passage notes
-                </span>
+              <button
+                type="button"
+                className={cn(
+                  "inline-flex size-6 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-state-hover hover:text-foreground",
+                  editor.isActive("bold") && "bg-state-active text-foreground",
+                )}
+                onClick={() => editor.chain().focus().toggleBold().run()}
+                title="Bold"
+              >
+                <Bold className="size-3.5" />
+              </button>
+              <button
+                type="button"
+                className={cn(
+                  "inline-flex size-6 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-state-hover hover:text-foreground",
+                  editor.isActive("italic") && "bg-state-active text-foreground",
+                )}
+                onClick={() => editor.chain().focus().toggleItalic().run()}
+                title="Italic"
+              >
+                <Italic className="size-3.5" />
+              </button>
+              <button
+                type="button"
+                className={cn(
+                  "inline-flex size-6 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-state-hover hover:text-foreground",
+                  editor.isActive("code") && "bg-state-active text-foreground",
+                )}
+                onClick={() => editor.chain().focus().toggleCode().run()}
+                title="Inline code"
+              >
+                <Code className="size-3.5" />
+              </button>
+              <button
+                type="button"
+                className={cn(
+                  "inline-flex size-6 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-state-hover hover:text-foreground",
+                  editor.isActive("heading", { level: 2 }) && "bg-state-active text-foreground",
+                )}
+                onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
+                title="Heading 2"
+              >
+                <Heading2 className="size-3.5" />
+              </button>
+              <button
+                type="button"
+                className={cn(
+                  "inline-flex size-6 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-state-hover hover:text-foreground",
+                  editor.isActive("blockquote") && "bg-state-active text-foreground",
+                )}
+                onClick={() => editor.chain().focus().toggleBlockquote().run()}
+                title="Quote"
+              >
+                <Quote className="size-3.5" />
+              </button>
+              <button
+                type="button"
+                className={cn(
+                  "inline-flex size-6 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-state-hover hover:text-foreground",
+                  editor.isActive("link") && "bg-state-active text-foreground",
+                )}
+                onClick={() => {
+                  const href = window.prompt("Link URL", "https://");
+                  if (href && /^(?:https?:\/\/|mailto:)/i.test(href.trim())) {
+                    editor.chain().focus().setLink({ href: href.trim() }).run();
+                  }
+                }}
+                title="Link"
+              >
+                <Link2 className="size-3.5" />
+              </button>
+              <span className="mx-1 h-4 w-px bg-border-seam" />
+              <button
+                type="button"
+                className="inline-flex h-6 cursor-pointer items-center gap-1 rounded px-2 text-xs font-medium text-warning-text transition-colors hover:bg-surface-attention"
+                onClick={openSelectionCommentComposer}
+                title="Add draft review comment"
+              >
+                <MessageSquarePlus className="size-3.5" />
+                <span>Comment</span>
+              </button>
+            </div>
+          )}
+
+          {/* Lightweight Floating Comment Draft Composer */}
+          {commentComposer && (
+            <div
+              role="dialog"
+              aria-label="New comment draft"
+              className="absolute z-40 w-[300px] rounded-lg border border-border bg-popover p-3 text-popover-foreground shadow-xl"
+              style={{ top: commentComposer.top, left: commentComposer.left }}
+            >
+              <div className="mb-1.5 flex items-center justify-between text-[11px] font-medium text-warning-text">
+                <span>Draft comment</span>
                 <button
                   type="button"
                   className="inline-flex size-5 cursor-pointer items-center justify-center rounded text-subtle-foreground hover:bg-state-hover hover:text-foreground"
-                  onClick={() => setActiveAnchorKey(null)}
-                  aria-label="Close passage comments"
+                  onClick={() => setCommentComposer(null)}
+                  aria-label="Cancel comment"
                 >
                   <X className="size-3" />
                 </button>
               </div>
-              <div className="flex flex-col gap-2">
-                {activeAnchorGroup.items.map((item) =>
-                  item.isDraft ? (
-                    <div
-                      key={item.id}
-                      className="rounded-md border border-attention/35 bg-surface-attention p-2 text-xs"
-                    >
-                      <div className="mb-1 flex items-center justify-between">
-                        <span className="text-[11px] font-semibold text-warning-text">Draft</span>
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          className="size-5"
-                          onClick={() => removeDraft(item.id)}
-                          title="Remove draft"
-                        >
-                          <Trash2 className="size-3" />
-                        </Button>
-                      </div>
-                      {item.quote && (
-                        <div className="mb-1 rounded-[5px] bg-[var(--sem-warning-surface)] px-2 py-1 text-[11px] italic text-foreground/80">
-                          {item.quote}
-                        </div>
-                      )}
-                      <textarea
-                        rows={2}
-                        className="w-full resize-y bg-transparent text-xs text-foreground focus:outline-none"
-                        value={item.body}
-                        onChange={(e) => updateDraft(item.id, e.target.value)}
-                      />
-                    </div>
-                  ) : (
-                    <div key={item.id} className="rounded-md bg-surface-recessed p-2 text-xs">
-                      <div className="mb-1 flex items-center justify-between text-[11px] text-subtle-foreground">
-                        <span className="font-medium text-foreground/85">{item.author}</span>
-                        {item.createdAt && (
-                          <span className="tabular-nums">{clockTime(item.createdAt)}</span>
-                        )}
-                      </div>
-                      {item.quote && (
-                        <div className="mb-1 rounded-[5px] bg-surface-recessed px-2 py-1 text-[11px] italic text-muted-foreground">
-                          {item.quote}
-                        </div>
-                      )}
-                      <div className="leading-relaxed text-foreground/90">{item.body}</div>
-                    </div>
-                  ),
-                )}
+              <div className="mb-2 line-clamp-2 rounded-[5px] bg-[var(--sem-warning-surface)] px-2 py-1 text-[11px] italic text-muted-foreground">
+                {commentComposer.quote}
+              </div>
+              <textarea
+                ref={composerInputRef}
+                rows={3}
+                className="w-full resize-none rounded-md border border-border bg-background p-2 text-xs text-foreground placeholder:text-subtle-foreground focus:border-input focus:outline-none"
+                placeholder="Write a review note… (⌘↵ to add)"
+                value={commentComposer.body}
+                onChange={(e) =>
+                  setCommentComposer((c) => (c ? { ...c, body: e.target.value } : null))
+                }
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") setCommentComposer(null);
+                  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                    e.preventDefault();
+                    submitCommentDraft();
+                  }
+                }}
+              />
+              <div className="mt-2 flex items-center justify-end gap-1.5">
+                <Button variant="ghost" size="xs" onClick={() => setCommentComposer(null)}>
+                  Cancel
+                </Button>
+                <Button
+                  variant="default"
+                  size="xs"
+                  disabled={!commentComposer.body.trim()}
+                  onClick={submitCommentDraft}
+                >
+                  Add draft
+                </Button>
               </div>
             </div>
           )}
+
+          {/* Slash Block Insert Menu */}
+          {slashMenu && (
+            <div
+              ref={slashMenuRef}
+              className="absolute z-30 w-56 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg"
+              style={{ top: slashMenu.top, left: slashMenu.left }}
+            >
+              <div className="px-2 py-1 text-[11px] font-medium text-subtle-foreground">
+                Insert block
+              </div>
+              {SLASH_BLOCKS.map((blk) => (
+                <button
+                  key={blk.id}
+                  type="button"
+                  className="flex w-full cursor-pointer flex-col rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-state-hover"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    insertSlashBlock(blk.id);
+                  }}
+                >
+                  <span className="font-medium text-foreground">{blk.label}</span>
+                  <span className="text-[11px] text-subtle-foreground">{blk.desc}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="relative mx-auto max-w-3xl" ref={docWrapRef}>
+            <input
+              ref={titleInputRef}
+              className="mb-4 w-full bg-transparent text-2xl font-semibold tracking-tight text-foreground placeholder:text-subtle-foreground focus:outline-none"
+              value={title}
+              placeholder="Page title"
+              onChange={(e) => {
+                editGenRef.current += 1;
+                setTitle(e.target.value);
+                setDirty(true);
+              }}
+            />
+
+            <div className="pf-tiptap">
+              <EditorContent editor={editor} />
+            </div>
+
+            {/* Subtle floating inline anchor pills next to commented passages (zero persistent rail!) */}
+            {anchoredGroups.map((group) => {
+              const hasGroupDraft = group.items.some((i) => i.isDraft);
+              const open = activeAnchorKey === group.key;
+              return (
+                <div
+                  key={group.key}
+                  className="pointer-events-auto absolute right-0 z-20"
+                  style={{ top: group.top }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setActiveAnchorKey(open ? null : group.key)}
+                    className={cn(
+                      "inline-flex h-5 cursor-pointer items-center gap-1 rounded-full border px-1.5 text-[10.5px] font-medium shadow-2xs transition-colors",
+                      hasGroupDraft
+                        ? "border-attention/45 bg-surface-attention text-warning-text"
+                        : "border-border bg-popover/95 text-muted-foreground hover:text-foreground",
+                    )}
+                    title={`${group.items.length} comment${group.items.length === 1 ? "" : "s"} on this passage`}
+                  >
+                    <MessageSquare className="size-2.5" />
+                    <span className="tabular-nums">{group.items.length}</span>
+                  </button>
+                </div>
+              );
+            })}
+
+            {activeAnchorGroup && (
+              <div
+                ref={anchorPopoverRef}
+                role="dialog"
+                aria-label="Anchored passage comments"
+                className="absolute right-0 z-40 mt-6 w-72 rounded-lg border border-border bg-popover p-2.5 text-popover-foreground shadow-xl"
+                style={{ top: activeAnchorGroup.top }}
+              >
+                <div className="mb-1.5 flex items-center justify-between px-0.5">
+                  <span className="text-[11px] font-medium text-subtle-foreground">
+                    Passage notes
+                  </span>
+                  <button
+                    type="button"
+                    className="inline-flex size-5 cursor-pointer items-center justify-center rounded text-subtle-foreground hover:bg-state-hover hover:text-foreground"
+                    onClick={() => setActiveAnchorKey(null)}
+                    aria-label="Close passage comments"
+                  >
+                    <X className="size-3" />
+                  </button>
+                </div>
+                <div className="flex flex-col gap-2">
+                  {activeAnchorGroup.items.map((item) =>
+                    item.isDraft ? (
+                      <div
+                        key={item.id}
+                        className="rounded-md border border-attention/35 bg-surface-attention p-2 text-xs"
+                      >
+                        <div className="mb-1 flex items-center justify-between">
+                          <span className="text-[11px] font-semibold text-warning-text">Draft</span>
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            className="size-5"
+                            onClick={() => removeDraft(item.id)}
+                            title="Remove draft"
+                          >
+                            <Trash2 className="size-3" />
+                          </Button>
+                        </div>
+                        {item.quote && (
+                          <div className="mb-1 rounded-[5px] bg-[var(--sem-warning-surface)] px-2 py-1 text-[11px] italic text-foreground/80">
+                            {item.quote}
+                          </div>
+                        )}
+                        <textarea
+                          rows={2}
+                          className="w-full resize-y bg-transparent text-xs text-foreground focus:outline-none"
+                          value={item.body}
+                          onChange={(e) => updateDraft(item.id, e.target.value)}
+                        />
+                      </div>
+                    ) : (
+                      <div key={item.id} className="rounded-md bg-surface-recessed p-2 text-xs">
+                        <div className="mb-1 flex items-center justify-between text-[11px] text-subtle-foreground">
+                          <span className="font-medium text-foreground/85">{item.author}</span>
+                          {item.createdAt && (
+                            <span className="tabular-nums">{clockTime(item.createdAt)}</span>
+                          )}
+                        </div>
+                        {item.quote && (
+                          <div className="mb-1 rounded-[5px] bg-surface-recessed px-2 py-1 text-[11px] italic text-muted-foreground">
+                            {item.quote}
+                          </div>
+                        )}
+                        <div className="leading-relaxed text-foreground/90">{item.body}</div>
+                      </div>
+                    ),
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </div>

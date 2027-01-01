@@ -1,6 +1,8 @@
 import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { setOverlayOpen } from "../../lib/app";
+import { documentFindStore } from "../../lib/document-find";
+import { useStore } from "../../lib/store";
 import { type FindScope, searchTimelineItems, type TimelineItem } from "../../lib/timeline";
 import { Button } from "../ui/button";
 import { cn } from "../ui/utils";
@@ -25,15 +27,20 @@ export const InlineFindBar = memo(function InlineFindBar({
   const [scope, setScope] = useState<FindScope>("all");
   const [matchIdx, setMatchIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const chatFocusNonce = useStore(documentFindStore, (s) => s.chatFocusNonce);
 
   const matches = useMemo(() => searchTimelineItems(items, query, scope), [items, query, scope]);
 
   useEffect(() => {
-    inputRef.current?.focus();
-    inputRef.current?.select();
     setOverlayOpen("transcript-find", true);
     return () => setOverlayOpen("transcript-find", false);
   }, []);
+
+  useEffect(() => {
+    void chatFocusNonce;
+    inputRef.current?.focus();
+    inputRef.current?.select();
+  }, [chatFocusNonce]);
 
   useEffect(() => {
     setMatchIdx(0);
@@ -62,8 +69,10 @@ export const InlineFindBar = memo(function InlineFindBar({
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
             if (e.key === "Escape") {
               e.preventDefault();
+              e.stopPropagation();
               onClose();
             } else if (e.key === "Enter") {
               e.preventDefault();

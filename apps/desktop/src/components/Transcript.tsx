@@ -53,6 +53,7 @@ import {
 } from "../lib/app";
 import { type JumpBackEntry, pushBackstack } from "../lib/backstack";
 import { hasInlineSerializedQuotes, parseUserMessageParts } from "../lib/composer-pills";
+import { isDocumentFindOpen } from "../lib/document-find";
 import {
   clockTime,
   countSubWorkers,
@@ -2755,7 +2756,7 @@ export function Transcript() {
     if (topicFilters.length === 0 || findOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (ui.get().palette || ui.get().findOpen) return;
+      if (ui.get().palette || ui.get().findOpen || isDocumentFindOpen()) return;
       if (visibleActiveTurnIdsRef.current.length > 0) return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;

@@ -13,11 +13,13 @@ import {
   Save,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { DocumentFindBar } from "../components/DocumentFindBar";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { cn } from "../components/ui/utils";
 import { FkdError } from "../lib/api";
 import { api, notify, replaceTab, type TabProps } from "../lib/app";
+import { benchTabFindKey } from "../lib/document-find";
 import { highlightCodeLines, hydrateMermaid, renderMarkdown } from "../lib/markdown";
 import { parseFileTabRef } from "../lib/native";
 import type { HostFileRecord, HostFileResolvedTarget } from "../lib/types";
@@ -95,6 +97,9 @@ export function FileTab({ tab, active }: TabProps) {
   const lastLoadedPathRef = useRef<string | null>(null);
   const lastLineKeyRef = useRef<string>("");
   const previewRef = useRef<HTMLDivElement>(null);
+  const codeRef = useRef<HTMLDivElement>(null);
+  const previewScrollRef = useRef<HTMLDivElement>(null);
+  const editorRef = useRef<HTMLTextAreaElement>(null);
   const lineRowRef = useRef<HTMLTableRowElement>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -516,139 +521,158 @@ export function FileTab({ tab, active }: TabProps) {
       )}
 
       {/* Body */}
-      <div className="relative min-h-0 flex-1 overflow-hidden">
-        {loading && !file && (
-          <div className="flex h-full items-center justify-center text-xs text-subtle-foreground">
-            Loading file…
-          </div>
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        {file && !file.binary && file.content !== null && !error && (
+          <DocumentFindBar
+            targetKey={benchTabFindKey(tab.id)}
+            active={active}
+            contentRef={mode === "preview" ? previewRef : codeRef}
+            scrollRef={mode === "preview" ? previewScrollRef : codeRef}
+            textareaRef={mode === "edit" ? editorRef : undefined}
+            contentKey={`${file.path}:${mode}`}
+            placeholder="Find in file…"
+            ariaLabel="Find in file"
+          />
         )}
-
-        {!loading && error && (
-          <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-            <FileWarning className="size-7 text-subtle-foreground" strokeWidth={1.5} />
-            <div className="max-w-md space-y-1">
-              <div className="text-sm font-medium text-foreground">{error.message}</div>
-              {error.isMissingRoute && (
-                <p className="text-xs text-muted-foreground">
-                  Restart or update <span className="font-mono">fkd</span> to enable host file
-                  viewing and editing.
-                </p>
-              )}
-              {filePath && (
-                <div className="break-all font-mono text-[11px] text-subtle-foreground">
-                  {filePath}
-                </div>
-              )}
+        <div className="relative min-h-0 flex-1 overflow-hidden">
+          {loading && !file && (
+            <div className="flex h-full items-center justify-center text-xs text-subtle-foreground">
+              Loading file…
             </div>
-            <div className="flex items-center gap-2">
-              <Button variant="outline" size="sm" onClick={copyPath} disabled={!filePath}>
+          )}
+
+          {!loading && error && (
+            <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
+              <FileWarning className="size-7 text-subtle-foreground" strokeWidth={1.5} />
+              <div className="max-w-md space-y-1">
+                <div className="text-sm font-medium text-foreground">{error.message}</div>
+                {error.isMissingRoute && (
+                  <p className="text-xs text-muted-foreground">
+                    Restart or update <span className="font-mono">fkd</span> to enable host file
+                    viewing and editing.
+                  </p>
+                )}
+                {filePath && (
+                  <div className="break-all font-mono text-[11px] text-subtle-foreground">
+                    {filePath}
+                  </div>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <Button variant="outline" size="sm" onClick={copyPath} disabled={!filePath}>
+                  <Copy className="size-3" />
+                  <span>Copy path</span>
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => void loadFile({ preserveMode: false, allowAutoSwitch: true })}
+                >
+                  <RefreshCw className="size-3" />
+                  <span>Retry</span>
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {!error && file && (file.binary || file.content === null) && (
+            <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
+              <FileWarning className="size-7 text-subtle-foreground" strokeWidth={1.5} />
+              <div className="max-w-md space-y-1">
+                <div className="text-sm font-medium text-foreground">
+                  {file.binary ? "Binary file cannot be previewed" : "File is too large to display"}
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  {file.name}
+                  {file.sizeBytes ? ` · ${formatSize(file.sizeBytes)}` : ""}
+                </p>
+                <div className="break-all font-mono text-[11px] text-subtle-foreground">
+                  {file.path}
+                </div>
+              </div>
+              <Button variant="outline" size="sm" onClick={copyPath}>
                 <Copy className="size-3" />
                 <span>Copy path</span>
               </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => void loadFile({ preserveMode: false, allowAutoSwitch: true })}
-              >
-                <RefreshCw className="size-3" />
-                <span>Retry</span>
-              </Button>
             </div>
-          </div>
-        )}
+          )}
 
-        {!error && file && (file.binary || file.content === null) && (
-          <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-            <FileWarning className="size-7 text-subtle-foreground" strokeWidth={1.5} />
-            <div className="max-w-md space-y-1">
-              <div className="text-sm font-medium text-foreground">
-                {file.binary ? "Binary file cannot be previewed" : "File is too large to display"}
-              </div>
-              <p className="text-xs text-muted-foreground">
-                {file.name}
-                {file.sizeBytes ? ` · ${formatSize(file.sizeBytes)}` : ""}
-              </p>
-              <div className="break-all font-mono text-[11px] text-subtle-foreground">
-                {file.path}
-              </div>
+          {!error && file && !file.binary && file.content !== null && mode === "preview" && (
+            <div ref={previewScrollRef} className="relative h-full overflow-y-auto px-6 py-5">
+              <div
+                ref={previewRef}
+                className="pf-prose bb-code-highlight max-w-3xl"
+                // biome-ignore lint/security/noDangerouslySetInnerHtml: HTML is sanitized by DOMPurify in renderMarkdown
+                dangerouslySetInnerHTML={{ __html: renderedMarkdown }}
+              />
             </div>
-            <Button variant="outline" size="sm" onClick={copyPath}>
-              <Copy className="size-3" />
-              <span>Copy path</span>
-            </Button>
-          </div>
-        )}
+          )}
 
-        {!error && file && !file.binary && file.content !== null && mode === "preview" && (
-          <div className="h-full overflow-y-auto px-6 py-5">
+          {!error && file && !file.binary && file.content !== null && mode === "view" && (
             <div
-              ref={previewRef}
-              className="pf-prose bb-code-highlight max-w-3xl"
-              // biome-ignore lint/security/noDangerouslySetInnerHtml: HTML is sanitized by DOMPurify in renderMarkdown
-              dangerouslySetInnerHTML={{ __html: renderedMarkdown }}
-            />
-          </div>
-        )}
-
-        {!error && file && !file.binary && file.content !== null && mode === "view" && (
-          <div className="bb-code-highlight h-full overflow-auto bg-background">
-            {highlightedLines.length === 0 ? (
-              <div className="px-4 py-6 font-mono text-xs text-subtle-foreground">Empty file</div>
-            ) : (
-              <table className="w-full border-collapse font-mono text-xs leading-[1.6]">
-                <tbody>
-                  {highlightedLines.map((html, idx) => {
-                    const lineNo = idx + 1;
-                    const isHighlighted =
-                      lineStart !== undefined &&
-                      highlightEnd !== undefined &&
-                      lineNo >= lineStart &&
-                      lineNo <= highlightEnd;
-                    const isAnchor = lineNo === lineStart;
-                    return (
-                      <tr
-                        key={lineNo}
-                        ref={isAnchor ? lineRowRef : undefined}
-                        className={cn(
-                          "group",
-                          isHighlighted &&
-                            "bg-surface-selected shadow-[inset_2px_0_0_var(--timeline-accent)]",
-                        )}
-                      >
-                        <td
+              ref={codeRef}
+              className="bb-code-highlight relative h-full overflow-auto bg-background"
+            >
+              {highlightedLines.length === 0 ? (
+                <div className="px-4 py-6 font-mono text-xs text-subtle-foreground">Empty file</div>
+              ) : (
+                <table className="w-full border-collapse font-mono text-xs leading-[1.6]">
+                  <tbody>
+                    {highlightedLines.map((html, idx) => {
+                      const lineNo = idx + 1;
+                      const isHighlighted =
+                        lineStart !== undefined &&
+                        highlightEnd !== undefined &&
+                        lineNo >= lineStart &&
+                        lineNo <= highlightEnd;
+                      const isAnchor = lineNo === lineStart;
+                      return (
+                        <tr
+                          key={lineNo}
+                          ref={isAnchor ? lineRowRef : undefined}
                           className={cn(
-                            "sticky left-0 w-px select-none border-r border-border-seam/50 bg-background px-3 text-right align-top tabular-nums text-[11px] text-subtle-foreground",
-                            isHighlighted && "bg-surface-selected text-foreground",
+                            "group",
+                            isHighlighted &&
+                              "bg-surface-selected shadow-[inset_2px_0_0_var(--timeline-accent)]",
                           )}
                         >
-                          {lineNo}
-                        </td>
-                        <td
-                          className="whitespace-pre px-4 align-top text-foreground"
-                          // biome-ignore lint/security/noDangerouslySetInnerHtml: highlight.js escapes all source text
-                          dangerouslySetInnerHTML={{ __html: html || " " }}
-                        />
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            )}
-          </div>
-        )}
+                          <td
+                            data-find-exclude=""
+                            className={cn(
+                              "sticky left-0 w-px select-none border-r border-border-seam/50 bg-background px-3 text-right align-top tabular-nums text-[11px] text-subtle-foreground",
+                              isHighlighted && "bg-surface-selected text-foreground",
+                            )}
+                          >
+                            {lineNo}
+                          </td>
+                          <td
+                            className="whitespace-pre px-4 align-top text-foreground"
+                            // biome-ignore lint/security/noDangerouslySetInnerHtml: highlight.js escapes all source text
+                            dangerouslySetInnerHTML={{ __html: html || " " }}
+                          />
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          )}
 
-        {!error && file && !file.binary && file.content !== null && mode === "edit" && (
-          <textarea
-            aria-label={`Edit ${file.name}`}
-            className="h-full w-full resize-none bg-background px-4 py-3 font-mono text-xs leading-[1.6] text-foreground placeholder:text-subtle-foreground focus:outline-none"
-            spellCheck={false}
-            value={draft}
-            onChange={(e) => {
-              setDraft(e.target.value);
-              if (conflict) setConflict(false);
-            }}
-          />
-        )}
+          {!error && file && !file.binary && file.content !== null && mode === "edit" && (
+            <textarea
+              ref={editorRef}
+              aria-label={`Edit ${file.name}`}
+              className="h-full w-full resize-none bg-background px-4 py-3 font-mono text-xs leading-[1.6] text-foreground placeholder:text-subtle-foreground focus:outline-none"
+              spellCheck={false}
+              value={draft}
+              onChange={(e) => {
+                setDraft(e.target.value);
+                if (conflict) setConflict(false);
+              }}
+            />
+          )}
+        </div>
       </div>
     </div>
   );
