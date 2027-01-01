@@ -9,8 +9,14 @@
  * - Cascade discard (no active orphans under a discarded or landed parent)
  * - Restart approval safety (provider approvals expire; never auto-approve)
  * - Upward-only wiki authorship (leaf workers cannot propose wiki edits)
+ *
+ * Legacy retirement note:
+ * The legacy `attention` tuple and `PreserveReview` review-drip properties were
+ * intentionally retired when Communication Contract Slice 1 removed legacy
+ * `inbox`/`attention_bundles` from the codebase. Their v16 `attention_items`
+ * replacement is tracked for `formal/AttentionQueue.qnt` (FV-3).
  *)
-EXTENDS Integers, Sequences, FiniteSets, TLC
+EXTENDS Integers, Sequences, FiniteSets
 
 CONSTANTS
   MaxDepth,
@@ -19,72 +25,79 @@ CONSTANTS
   Providers
 
 VARIABLES
-  ledger,          \* Sequence of immutable records on `main`
-  threads,         \* Function: tid -> record [parent, depth, role, status, reqVerify, verified]
-  nextTid,         \* Monotonic next thread id (1..MaxThreads+1)
-  activeSeg,       \* Function: owner (Main or tid) -> 0 (none) or 1 (active)
-  busy, typing, bundles, unsafeClaim, receipt,
-  members, pending, retired, resolved, present, backedOff, claimed, changed, output,
-  approvals        \* Set of records [id, owner, source, status]
+  ledger,         \* Sequence of immutable records on `main`
+  threads,        \* Function: tid -> record [parent, depth, role, status, reqVerify, verified]
+  activeSeg,      \* Function: owner (Main or tid) -> 0 (none) or 1 (active)
+  approvals,      \* Set of records [id, owner, source, status]
+  wikiProposals,  \* Set of records [id, owner, path, action, status]
+  steps           \* Finite exhaustive-search horizon
 
-core == <<ledger, threads, nextTid, activeSeg, approvals>>
-projection == <<members, pending, retired, resolved, present, backedOff>>
-delivery == <<claimed, changed, output>>
-attention == <<busy, typing, bundles, unsafeClaim, receipt, projection, delivery>>
+vars == <<ledger, threads, activeSeg, approvals, wikiProposals, steps>>
+
 SmallLedger == Len(ledger) <= 2
-vars == <<core, attention>>
+SmallSteps == steps <= 6
+SmallInteractions ==
+  /\ Cardinality(approvals) <= 2
+  /\ Cardinality(wikiProposals) <= 2
 
 Main == 0 \* Thread IDs start at 1. TLC requires comparable owner keys.
 
+(* Match live runtime capacity accounting (`packages/store/src/sqlite-ledger-store.ts`
+ * and `packages/runtime/src/engine.ts`): active, waiting_approval, and
+ * non-interactive ready_to_land threads consume MaxActive. Interrupted, landed,
+ * and discarded threads do not. *)
 ActiveStatuses == {"active", "waiting_approval", "ready_to_land"}
+ReadyStatuses == {"ready_to_land"}
 SealedStatuses == {"landed", "discarded"}
+InterruptedStatuses == {"interrupted"}
+RestartableStatuses == {"active", "waiting_approval"}
+VerifiableStatuses == {"active", "ready_to_land"}
 
 ActiveThreadIds ==
   { t \in DOMAIN threads : threads[t].status \in ActiveStatuses }
 
+(* Walk each thread's parent chain to Main. This remains correct for any MaxDepth;
+ * sealed threads are still ancestors, so only their unsealed descendants are
+ * returned by UnsealedDescendants. *)
+RECURSIVE Ancestors(_)
+Ancestors(tid) ==
+  IF tid = Main
+    THEN {Main}
+    ELSE IF tid \in DOMAIN threads
+      THEN {tid} \cup Ancestors(threads[tid].parent)
+      ELSE {}
+
 UnsealedDescendants(root) ==
   { t \in DOMAIN threads :
       t # root /\ threads[t].status \notin SealedStatuses /\
-      (threads[t].parent = root \/
-        (threads[t].parent # Main /\ threads[threads[t].parent].parent = root)) }
+      root \in Ancestors(t) }
 
 Init ==
   /\ ledger = <<>>
   /\ threads = [ t \in {} |-> 0 ]
-  /\ nextTid = 1
   /\ activeSeg = [ o \in {Main} |-> 0 ]
   /\ approvals = {}
-  /\ busy = FALSE
-  /\ typing = FALSE
-  /\ bundles = 0
-  /\ unsafeClaim = FALSE
-  /\ receipt = 0
-  /\ members = {"A"}
-  /\ pending = TRUE
-  /\ retired = {}
-  /\ resolved = {}
-  /\ present = TRUE
-  /\ backedOff = FALSE
-  /\ changed = FALSE
-  /\ claimed = {}
-  /\ output = "none"
+  /\ wikiProposals = {}
+  /\ steps = 0
 
 \* Send a human/assistant message turn on `main` (tool traces never enter `ledger`).
 SendMainMessage ==
   /\ ledger' = Append(ledger, [kind |-> "message", depth |-> 0])
   /\ activeSeg' = [activeSeg EXCEPT ![Main] = 1]
-  /\ UNCHANGED <<threads, nextTid, approvals>>
+  /\ UNCHANGED <<threads, approvals, wikiProposals>>
 
 \* Switch provider or /new reset on `main`: seals active segment cleanly (never creates 2 active).
 SealAndSwitchMain ==
   /\ activeSeg[Main] = 1
   /\ ledger' = Append(ledger, [kind |-> "segment_sealed", depth |-> 0])
   /\ activeSeg' = [activeSeg EXCEPT ![Main] = 1]
-  /\ UNCHANGED <<threads, nextTid, approvals>>
+  /\ UNCHANGED <<threads, approvals, wikiProposals>>
 
-\* Fork a child thread from a supervising owner (Main or an active supervisor thread).
+(* Fork from Main or a non-sealed supervisor. Thread IDs are sequential, which
+ * removes symmetric thread-ID permutations from TLC's state space. Workers and
+ * reviewers cannot fork. *)
 ForkThread(parent, role, reqVerify) ==
-  /\ nextTid <= MaxThreads
+  /\ Cardinality(DOMAIN threads) < MaxThreads
   /\ Cardinality(ActiveThreadIds) < MaxActive
   /\ role \in {"supervisor", "worker", "reviewer"}
   /\ \/ parent = Main
@@ -92,29 +105,77 @@ ForkThread(parent, role, reqVerify) ==
          /\ threads[parent].role = "supervisor"
          /\ threads[parent].status \notin SealedStatuses
          /\ threads[parent].depth < MaxDepth)
-  /\ LET d == IF parent = Main THEN 1 ELSE threads[parent].depth + 1
-         tid == nextTid
+  /\ LET tid == Cardinality(DOMAIN threads) + 1
+         d == IF parent = Main THEN 1 ELSE threads[parent].depth + 1
          rec == [parent |-> parent, depth |-> d, role |-> role,
                  status |-> "active", reqVerify |-> reqVerify, verified |-> FALSE]
-     IN /\ threads' = (tid :> rec) @@ threads
-        /\ nextTid' = nextTid + 1
-        /\ activeSeg' = (tid :> 1) @@ activeSeg
+     IN /\ threads' = [t \in (DOMAIN threads \cup {tid}) |->
+                        IF t = tid THEN rec ELSE threads[t]]
+        /\ activeSeg' = [o \in (DOMAIN activeSeg \cup {tid}) |->
+                         IF o = tid THEN 1 ELSE activeSeg[o]]
         /\ ledger' = IF d = 1
                      THEN Append(ledger, [kind |-> "thread_fork", tid |-> tid, depth |-> 1])
                      ELSE ledger
-        /\ UNCHANGED approvals
+        /\ UNCHANGED <<approvals, wikiProposals>>
 
-\* Mark a thread verified (by passing checks or reviewer).
+\* Mark a thread verified by passing checks or by a reviewer. A ready thread
+\* releases its running segment but still consumes MaxActive until sealed.
 VerifyThread(tid) ==
   /\ tid \in DOMAIN threads
-  /\ threads[tid].status \notin SealedStatuses
+  /\ threads[tid].status \in VerifiableStatuses
   /\ threads' = [threads EXCEPT ![tid].verified = TRUE, ![tid].status = "ready_to_land"]
-  /\ UNCHANGED <<ledger, nextTid, activeSeg, approvals>>
+  /\ activeSeg' = [activeSeg EXCEPT ![tid] = 0]
+  /\ UNCHANGED <<ledger, approvals, wikiProposals>>
+
+(* Provider approval requests follow the runtime's active -> waiting_approval
+ * transition. IDs are sequential and there is at most one pending request per
+ * thread. Only pending approvals can be resolved. *)
+RequestApproval(tid, source) ==
+  /\ tid \in DOMAIN threads
+  /\ threads[tid].status = "active"
+  /\ source \in Providers
+  /\ Cardinality({ a \in approvals : a.owner = tid /\ a.status = "pending" }) = 0
+  /\ approvals' = approvals \cup
+       { [id |-> Cardinality(approvals) + 1, owner |-> tid,
+         provider |-> source, source |-> "provider", status |-> "pending"] }
+  /\ threads' = [threads EXCEPT ![tid].status = "waiting_approval"]
+  /\ UNCHANGED <<ledger, activeSeg, wikiProposals>>
+
+ResolveApproval(id, response) ==
+  /\ \E a \in approvals :
+       a.id = id /\ a.status = "pending" /\
+       a.owner \in DOMAIN threads /\ threads[a.owner].status = "waiting_approval"
+  /\ response \in {"approved", "denied"}
+  /\ approvals' = { IF a.id = id THEN [a EXCEPT !.status = response] ELSE a : a \in approvals }
+  /\ threads' = [t \in DOMAIN threads |->
+                  IF \E a \in approvals : a.id = id /\ a.status = "pending" /\ a.owner = t
+                  THEN [threads[t] EXCEPT !.status = "active"]
+                  ELSE threads[t]]
+  /\ UNCHANGED <<ledger, activeSeg, wikiProposals>>
+
+(* A supervisor creates a pending proposal. A worker/reviewer attempt is kept
+ * as a rejected audit record, never as a pending edit. New revisions supersede
+ * the owner's pending proposal at the same path, matching the store. *)
+WikiPaths == {"/rules.md"}
+WikiActions == {"upsert", "delete"}
+ProposeWiki(tid, path, action) ==
+  /\ tid \in DOMAIN threads
+  /\ threads[tid].status \notin SealedStatuses
+  /\ path \in WikiPaths
+  /\ action \in WikiActions
+  /\ LET status == IF threads[tid].role = "supervisor" THEN "pending" ELSE "rejected"
+         proposal == [id |-> Cardinality(wikiProposals) + 1, owner |-> tid,
+                      path |-> path, action |-> action, status |-> status]
+     IN /\ wikiProposals' =
+          { IF p.owner = tid /\ p.path = path /\ p.status = "pending"
+            THEN [p EXCEPT !.status = "rejected"]
+            ELSE p : p \in wikiProposals } \cup {proposal}
+        /\ UNCHANGED <<ledger, threads, activeSeg, approvals>>
 
 \* Land a thread back into its direct parent (requires verification if reqVerify and zero unsealed descendants).
 LandThread(tid) ==
   /\ tid \in DOMAIN threads
-  /\ threads[tid].status \notin SealedStatuses
+  /\ threads[tid].status \in ReadyStatuses
   /\ UnsealedDescendants(tid) = {}
   /\ (~threads[tid].reqVerify \/ threads[tid].verified)
   /\ threads' = [threads EXCEPT ![tid].status = "landed"]
@@ -122,7 +183,7 @@ LandThread(tid) ==
   /\ ledger' = IF threads[tid].depth = 1
                THEN Append(ledger, [kind |-> "thread_land", tid |-> tid, depth |-> 1])
                ELSE ledger
-  /\ UNCHANGED <<nextTid, approvals>>
+  /\ UNCHANGED <<approvals, wikiProposals>>
 
 \* Discard a thread and cascade-discard all unsealed descendants + cancel their pending approvals.
 DiscardThread(tid) ==
@@ -141,171 +202,55 @@ DiscardThread(tid) ==
         /\ ledger' = IF threads[tid].depth = 1
                      THEN Append(ledger, [kind |-> "thread_discard", tid |-> tid, depth |-> 1])
                      ELSE ledger
-        /\ UNCHANGED nextTid
+        /\ UNCHANGED wikiProposals
 
-\* Daemon crash & restart recovery: provider approvals expire (never auto-approve); active threads become interrupted.
+(* Match recoverOnStartup: only active and waiting_approval become interrupted
+ * (releasing activeSeg and MaxActive capacity). ready_to_land stays ready and
+ * continues to consume MaxActive. Provider approvals expire and never auto-approve. *)
 DaemonRestart ==
   /\ approvals' = { IF a.source = "provider" /\ a.status = "pending"
                     THEN [a EXCEPT !.status = "expired"]
                     ELSE a : a \in approvals }
   /\ threads' = [ t \in DOMAIN threads |->
-                    IF threads[t].status \in {"active", "waiting_approval"}
+                    IF threads[t].status \in RestartableStatuses
                     THEN [threads[t] EXCEPT !.status = "interrupted"]
                     ELSE threads[t] ]
-  /\ UNCHANGED <<ledger, nextTid, activeSeg>>
+  /\ activeSeg' = [ o \in DOMAIN activeSeg |->
+                    IF o \in DOMAIN threads /\
+                       (threads[o].status \in RestartableStatuses \/
+                        threads[o].status \in ReadyStatuses)
+                    THEN 0
+                    ELSE activeSeg[o] ]
+  /\ UNCHANGED <<ledger, wikiProposals>>
 
-  /\ busy' = FALSE
-  /\ typing' = FALSE
-  /\ bundles' = IF receipt = 0 THEN 0 ELSE bundles
-  /\ changed' = (receipt > 0 /\ changed)
-  /\ claimed' = IF receipt = 0 THEN {} ELSE claimed
-  /\ output' = IF receipt = 0 THEN "none" ELSE output
-  /\ UNCHANGED <<receipt, unsafeClaim, projection>>
+ResumeInterrupted(tid) ==
+  /\ tid \in DOMAIN threads
+  /\ threads[tid].status \in InterruptedStatuses
+  /\ Cardinality(ActiveThreadIds) < MaxActive
+  /\ threads' = [threads EXCEPT ![tid].status = "active"]
+  /\ activeSeg' = [activeSeg EXCEPT ![tid] = 1]
+  /\ UNCHANGED <<ledger, approvals, wikiProposals>>
 
 CoreNext ==
-  \/ \E p \in ({Main} \cup DOMAIN threads), r \in {"supervisor", "worker"}, v \in BOOLEAN :
+  \/ \E p \in ({Main} \cup DOMAIN threads),
+       r \in {"supervisor", "worker", "reviewer"}, v \in BOOLEAN :
        ForkThread(p, r, v)
   \/ \E t \in DOMAIN threads : VerifyThread(t)
+  \/ \E t \in DOMAIN threads, s \in Providers : RequestApproval(t, s)
+  \/ \E a \in approvals, response \in {"approved", "denied"} :
+       a.status = "pending" /\ ResolveApproval(a.id, response)
+  \/ \E t \in DOMAIN threads, p \in WikiPaths, a \in WikiActions :
+       ProposeWiki(t, p, a)
   \/ \E t \in DOMAIN threads : LandThread(t)
   \/ \E t \in DOMAIN threads : DiscardThread(t)
+  \/ \E t \in DOMAIN threads : ResumeInterrupted(t)
 
-\* Main messages and switches occupy the same serialized slot as a presentation.
 StartMain ==
-  /\ ~busy
   /\ (SendMainMessage \/ SealAndSwitchMain)
-  /\ busy' = TRUE
-  /\ UNCHANGED <<typing, bundles, unsafeClaim, receipt, projection, delivery>>
-
-Eligible == pending /\ present /\ ~backedOff
-CanAttempt == ~busy /\ ~typing /\ bundles = 0 /\ Eligible
-
-\* An omitted source cannot be claimed. A fresh observation clears backoff.
-Refresh ==
-  /\ present' \in BOOLEAN
-  /\ backedOff' = FALSE
-  /\ UNCHANGED <<members, pending, retired, resolved, busy, typing, bundles, unsafeClaim, receipt, delivery, core>>
-
-\* Exact membership identifies a wiki source version. Retirement is reversible.
-\* Collapse snoozed and queued into pending, and dismissal and resolution into resolved.
-Groups == {{"A"}, {"A","B"}}
-ChangeGroup ==
-  /\ members' \in Groups \ {members}
-  /\ retired' = IF pending THEN {members} ELSE {}
-  /\ pending' = (members' \notin resolved)
-  /\ changed' = (bundles = 1)
-  /\ UNCHANGED <<resolved, present, backedOff, busy, typing, bundles, unsafeClaim, receipt, claimed, output, core>>
-
-\* Humans can also resolve the current row directly, even during delivery.
-ResolveCurrent ==
-  /\ pending /\ present
-  /\ resolved' = resolved \cup {members}
-  /\ pending' = FALSE
-  /\ UNCHANGED <<members, retired, present, backedOff, busy, typing, bundles, unsafeClaim, receipt, delivery, core>>
-
-MissClaim ==
-  /\ CanAttempt
-  /\ backedOff' = TRUE
-  /\ UNCHANGED <<members, pending, retired, resolved, present, busy, typing, bundles, unsafeClaim, receipt, delivery, core>>
-
-ClaimBundle ==
-  /\ CanAttempt
-  /\ bundles' = bundles + 1
-  /\ busy' = TRUE
-  /\ claimed' = members
-  /\ unsafeClaim' = (busy \/ typing \/ ~present \/ backedOff)
-  /\ UNCHANGED <<typing, receipt, output, changed, projection, core>>
-
-Streaming == busy /\ bundles = 1 /\ receipt = 0
-
-ProviderOutput ==
-  /\ Streaming
-  /\ \/ /\ output = "none" /\ output' = "partial"
-     \/ /\ output = "partial" /\ output' = "completed"
-  /\ UNCHANGED <<claimed, changed, busy, typing, bundles, unsafeClaim, receipt, projection, core>>
-
-\* EOF, error, or interruption before durable delivery releases the claim.
-AbortDelivery ==
-  /\ Streaming
-  /\ busy' = FALSE
-  /\ bundles' = 0
-  /\ changed' = FALSE
-  /\ claimed' = {}
-  /\ output' = "none"
-  /\ UNCHANGED <<typing, unsafeClaim, receipt, projection, core>>
-
-RecordPresentation ==
-  /\ Streaming /\ output = "completed"
-  /\ ledger' = Append(ledger, [kind |-> "presentation", depth |-> 0, status |-> output])
-  /\ receipt' = Len(ledger')
-  /\ UNCHANGED <<threads, nextTid, activeSeg, approvals, busy, typing, bundles, unsafeClaim, projection, delivery>>
-
-Acknowledge ==
-  /\ receipt > 0 /\ ~busy
-  /\ resolved' = IF changed \/ members # claimed THEN resolved ELSE resolved \cup {claimed}
-  /\ pending' = (members \notin resolved')
-  /\ UNCHANGED retired
-  /\ bundles' = 0
-  /\ receipt' = 0
-  /\ changed' = FALSE
-  /\ claimed' = {}
-  /\ output' = "none"
-  /\ UNCHANGED <<members, present, backedOff, busy, typing, unsafeClaim, core>>
 
 Next ==
-  \/ /\ CoreNext
-     /\ UNCHANGED attention
-  \/ DaemonRestart
-  \/ StartMain
-  \/ Refresh
-  \/ ChangeGroup
-  \/ ResolveCurrent
-  \/ MissClaim
-  \/ ClaimBundle
-  \/ ProviderOutput
-  \/ AbortDelivery
-  \/ RecordPresentation
-  \/ Acknowledge
-  \/ /\ busy /\ (bundles = 0 \/ receipt > 0)
-     /\ busy' = FALSE
-     /\ UNCHANGED <<typing, bundles, unsafeClaim, receipt, projection, delivery, core>>
-  \/ /\ typing' = ~typing
-     /\ UNCHANGED <<busy, bundles, unsafeClaim, receipt, projection, delivery, core>>
-
-InvExplicitCompletion ==
-  \A i \in 1..Len(ledger) : ledger[i].kind = "presentation" => ledger[i].status = "completed"
-
-InvProjection ==
-  /\ (~present \/ backedOff => ~CanAttempt)
-  /\ resolved \subseteq Groups
-  /\ retired \subseteq Groups \ (resolved \cup {members})
-  /\ pending = (members \notin resolved)
-  /\ (bundles = 1 => claimed \in Groups)
-  /\ (bundles = 0 => claimed = {} /\ output = "none")
-  /\ (receipt > 0 => output = "completed")
-
-\* Check transitions independently of the actions that implement them.
-PreserveReview ==
-  [][ /\ resolved \subseteq resolved'
-      /\ (members' # members =>
-            /\ resolved' = resolved
-            /\ (members \in retired') = pending
-            /\ (members' \in retired => pending')
-            /\ (members' \in resolved => ~pending'))
-      /\ (resolved' # resolved =>
-            /\ resolved' = resolved \cup {members}
-            /\ (receipt' = receipt => present /\ pending)
-            /\ (receipt' # receipt => receipt > 0 /\ ~changed /\ members = claimed))
-      /\ (receipt > 0 /\ receipt' = 0 /\ ~changed /\ members = claimed => ~pending')
-      /\ (bundles = 0 /\ bundles' = 1 => present /\ ~backedOff /\ pending)
-    ]_vars
-
-InvSingleOutstandingBundle == bundles \in 0..1
-InvNoDripWhileBusyOrTyping == ~unsafeClaim
-InvNoStrandedClaim ==
-  /\ (bundles = 1 /\ ~busy => receipt > 0)
-  /\ (receipt > 0 => (bundles = 1 /\ ledger[receipt].kind = "presentation"))
-
-\* ======================== SAFETY INVARIANTS ========================
+  /\ (CoreNext \/ DaemonRestart \/ StartMain)
+  /\ steps' = steps + 1
 
 InvCircuitBreakers ==
   /\ Cardinality(ActiveThreadIds) <= MaxActive
@@ -334,12 +279,35 @@ InvSealedHasNoActiveSeg ==
   \A t \in DOMAIN threads :
     threads[t].status \in SealedStatuses => activeSeg[t] = 0
 
+InvReadyToLandHasNoActiveSeg ==
+  \A t \in DOMAIN threads :
+    threads[t].status \in ReadyStatuses => activeSeg[t] = 0
+
+InvReadyToLandIsAccounted ==
+  \A t \in DOMAIN threads :
+    threads[t].status \in ReadyStatuses => t \in ActiveThreadIds
+
+InvInterruptedHasNoActiveSeg ==
+  \A t \in DOMAIN threads :
+    threads[t].status \in InterruptedStatuses => activeSeg[t] = 0
+
+InvInterruptedNotCounted ==
+  \A t \in DOMAIN threads :
+    threads[t].status \in InterruptedStatuses => t \notin ActiveThreadIds
+
+InvApprovalStatuses ==
+  \A a \in approvals : a.status \in {"pending", "approved", "denied", "expired", "cancelled"}
+
+InvPendingApprovalWaits ==
+  \A a \in approvals :
+    a.status = "pending" => a.owner \in DOMAIN threads /\ threads[a.owner].status = "waiting_approval"
+
+InvUpwardOnlyWikiAuthorship ==
+  \A p \in wikiProposals :
+    p.status = "rejected" \/
+    (p.owner \in DOMAIN threads /\ threads[p.owner].role = "supervisor")
+
 Safety ==
-  /\ InvExplicitCompletion
-  /\ InvProjection
-  /\ InvNoStrandedClaim
-  /\ InvSingleOutstandingBundle
-  /\ InvNoDripWhileBusyOrTyping
   /\ InvCircuitBreakers
   /\ InvLocality
   /\ InvNoToolSpamOnMain
@@ -347,6 +315,13 @@ Safety ==
   /\ InvVerificationGate
   /\ InvNoActiveOrphans
   /\ InvSealedHasNoActiveSeg
+  /\ InvReadyToLandHasNoActiveSeg
+  /\ InvReadyToLandIsAccounted
+  /\ InvInterruptedHasNoActiveSeg
+  /\ InvInterruptedNotCounted
+  /\ InvApprovalStatuses
+  /\ InvPendingApprovalWaits
+  /\ InvUpwardOnlyWikiAuthorship
 
 Spec == Init /\ [][Next]_vars
 =============================================================================

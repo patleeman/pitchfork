@@ -1,0 +1,104 @@
+name: formal
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "formal/**"
+      - "packages/runtime/**"
+      - "packages/store/**"
+      - "packages/wiki/**"
+      - "packages/cli/src/extensions/reconciler.ts"
+      - ".github/workflows/formal.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: formal-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  TLA2TOOLS_VERSION: v1.8.0
+  TLA2TOOLS_SHA256: 31fe0a81bb10c68f42b1a3fbfb9b3134122e866bfe6191869291b4d41a55191c
+  QUINT_VERSION: 0.35.1
+
+jobs:
+  tlc:
+    name: TLC (Temurin 21)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/tla2tools
+          key: tla2tools-${{ env.TLA2TOOLS_VERSION }}-${{ env.TLA2TOOLS_SHA256 }}
+      - name: Download and verify TLC
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.cache/tla2tools"
+          jar="$HOME/.cache/tla2tools/tla2tools.jar"
+          if [ ! -f "$jar" ]; then
+            curl -fL --retry 3 \
+              "https://github.com/tlaplus/tlaplus/releases/download/${TLA2TOOLS_VERSION}/tla2tools.jar" \
+              -o "${jar}.download"
+            mv "${jar}.download" "$jar"
+          fi
+          actual="$(sha256sum "$jar" | cut -d ' ' -f 1)"
+          if [ "$actual" != "$TLA2TOOLS_SHA256" ]; then
+            printf 'TLC checksum mismatch: expected %s, got %s\n' \
+              "$TLA2TOOLS_SHA256" "$actual" >&2
+            exit 1
+          fi
+      - name: Check both TLC configurations
+        shell: bash
+        run: |
+          set -euo pipefail
+          for config in formal/PitchforkCoreBounded.cfg formal/PitchforkCore.cfg; do
+            name="$(basename "$config" .cfg)"
+            metadir="$(mktemp -d "/tmp/${name}.XXXXXX")"
+            java -Xmx4g -XX:+UseParallelGC -cp "$HOME/.cache/tla2tools/tla2tools.jar" tlc2.TLC \
+              -workers 4 \
+              -metadir "$metadir" \
+              -config "$config" \
+              formal/PitchforkCore.tla
+          done
+
+  quint:
+    name: Quint specifications
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.26.0
+      - name: Typecheck and simulate Quint specifications
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          specs=(formal/*.qnt)
+          if [ "${#specs[@]}" -eq 0 ]; then
+            echo "No formal/*.qnt specifications found; skipping Quint checks."
+            exit 0
+          fi
+          pnpm install --frozen-lockfile
+          if pnpm exec quint --version >/dev/null 2>&1; then
+            quint=(pnpm exec quint)
+          else
+            quint=(npx --yes "@informalsystems/quint@${QUINT_VERSION}")
+          fi
+          for spec in "${specs[@]}"; do
+            "${quint[@]}" typecheck "$spec"
+            "${quint[@]}" run --max-steps=40 "$spec"
+          done
