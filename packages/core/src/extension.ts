@@ -9,6 +9,7 @@
  * Extensions declare structured `views`, `actions`, `commands`, and MCP `tools` on the
  * daemon rather than coupling to a single UI toolkit.
  */
+import type { SettingFieldSchema } from "./settings.js";
 
 export type ExtensionActionFieldKind =
   "text" | "textarea" | "select" | "boolean" | "number" | "secret";
@@ -146,6 +147,118 @@ export interface ExtensionReloadResult {
   readonly loaded: readonly string[];
   readonly unloaded: readonly string[];
   readonly errors: readonly { readonly entry: string; readonly error: string }[];
+}
+
+/** Disposable handle returned by registrations that support clean teardown. */
+export interface Disposable {
+  dispose(): void | Promise<void>;
+}
+
+export type DecisionQuestion =
+  | {
+      readonly type: "noul";
+      readonly instructions: string;
+      readonly criteria?: { readonly true: string; readonly false: string };
+    }
+  | {
+      readonly type: "choice";
+      readonly instructions: string;
+      readonly criteria: Readonly<Record<string, string>>;
+    }
+  | {
+      readonly type: "score";
+      readonly instructions: string;
+      readonly criteria: readonly string[];
+    }
+  | {
+      readonly type: "json";
+      readonly instructions: string;
+      readonly schema: Readonly<Record<string, unknown>>;
+    };
+
+export type DecisionAnswer =
+  | { readonly type: "noul"; readonly noul: number; readonly confidence?: number }
+  | {
+      readonly type: "choice";
+      readonly choice: string;
+      readonly confidence: number;
+      readonly probabilities: Readonly<Record<string, number>>;
+    }
+  | {
+      readonly type: "score";
+      readonly score: number;
+      readonly confidence: number;
+      readonly probabilities: Readonly<Record<string, number>>;
+      readonly legend?: Readonly<Record<string, string>>;
+    }
+  | { readonly type: "json"; readonly value: Record<string, unknown> };
+
+export interface DecisionRequest {
+  readonly purpose: "triage" | "wiki_hint" | "wake_delta" | "attention_backstop" | "custom";
+  readonly state: string | Record<string, unknown>;
+  readonly questions: Readonly<Record<string, DecisionQuestion>>;
+  readonly model?: string;
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+}
+
+export interface DecisionResponse {
+  readonly providerId: string;
+  readonly model: string;
+  readonly answers: Readonly<Record<string, DecisionAnswer>>;
+  readonly latencyMs: number;
+  readonly backend?: string;
+  readonly upstreamModel?: string;
+  readonly degraded?: boolean;
+  readonly usage?: { readonly inputTokens: number; readonly outputTokens: number };
+  /** Free-form decision reason (e.g. from a legacy flat decision shape). */
+  readonly reason?: string;
+  /** Optional fork title carried through from a legacy flat decision shape. */
+  readonly forkTitle?: string;
+}
+
+export interface DecisionProviderCapabilities {
+  readonly nativeSystemOne: boolean;
+  readonly supportsBatchQuestions: boolean;
+  readonly supportsJsonSchema: boolean;
+  readonly supportsLocal: boolean;
+}
+
+export interface DecisionModelProviderConfig {
+  readonly endpoint?: string;
+  readonly model?: string;
+  readonly apiKeyEnv?: string;
+  readonly fallbackProviderId?: string;
+  readonly fallbackEndpoint?: string;
+  readonly fallbackModel?: string;
+  readonly extra?: Readonly<Record<string, unknown>>;
+}
+
+export interface DecisionModelHealth {
+  readonly ok: boolean;
+  readonly latencyMs: number;
+  readonly model?: string;
+  readonly backend?: string;
+  readonly error?: string;
+}
+
+export interface DecisionModelProvider {
+  readonly id: string;
+  readonly displayName: string;
+  readonly description: string;
+  readonly capabilities: DecisionProviderCapabilities;
+  readonly defaultModel?: string;
+  readonly defaultEndpoint?: string;
+  readonly apiKeyEnvDefault?: string;
+  readonly settingsFields?: readonly SettingFieldSchema[];
+  decide(request: DecisionRequest, config: DecisionModelProviderConfig): Promise<DecisionResponse>;
+  /** Alias for `decide`; providers implementing only `complete` are adapted by the registry. */
+  complete?(
+    request: DecisionRequest,
+    config: DecisionModelProviderConfig,
+    signal?: AbortSignal,
+  ): Promise<DecisionResponse>;
+  health(config: DecisionModelProviderConfig, signal?: AbortSignal): Promise<DecisionModelHealth>;
 }
 
 export interface ExtensionInboxItem {

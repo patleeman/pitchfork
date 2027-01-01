@@ -11,10 +11,17 @@ import type {
   TriageProvider,
   TriageSettings,
 } from "@pitchfork/core";
-import { DEFAULT_TRIAGE } from "@pitchfork/core";
 import {
+  DEFAULT_TRIAGE,
+  type DecisionModelProviderConfig,
+  type DecisionRequest,
+  type DecisionResponse,
+} from "@pitchfork/core";
+import {
+  createBuiltInDecisionProviders,
   type ExtensionApi,
   isBareBuiltinSlashCommand,
+  legacyProviderToDecisionId,
   type PitchforkExtension,
   type PitchforkRuntime,
 } from "@pitchfork/runtime";
@@ -43,6 +50,30 @@ export const OPENCODE_DEFAULT_ENDPOINT = "https://opencode.ai/zen/v1/chat/comple
 
 export function isTriageProvider(raw: unknown): raw is TriageProvider {
   return raw === "opencode" || raw === "jev" || raw === "openrouter" || raw === "openai-compatible";
+}
+
+export function decisionConfigForTriage(
+  cfg: Pick<
+    TriageSettings,
+    "provider" | "endpoint" | "model" | "apiKeyEnv" | "fallbackEndpoint" | "fallbackModel"
+  >,
+): { providerId: string; config: DecisionModelProviderConfig } {
+  const providerId = legacyProviderToDecisionId(cfg.provider);
+  const endpoint = cfg.endpoint?.trim();
+  const model = cfg.model?.trim();
+  const apiKeyEnv = cfg.apiKeyEnv?.trim();
+  const fallbackEndpoint = cfg.fallbackEndpoint?.trim();
+  const fallbackModel = cfg.fallbackModel?.trim();
+  return {
+    providerId,
+    config: {
+      ...(endpoint ? { endpoint } : {}),
+      ...(model ? { model } : {}),
+      ...(apiKeyEnv ? { apiKeyEnv } : {}),
+      ...(fallbackEndpoint ? { fallbackEndpoint } : {}),
+      ...(fallbackModel ? { fallbackModel } : {}),
+    },
+  };
 }
 
 function normalizeChatCompletionsBase(baseUrl: string): string {
@@ -92,6 +123,8 @@ export function resolveTriageEndpoint(cfg: Pick<TriageSettings, "provider" | "en
       return LLMGW_SYSTEMONE_DEFAULT_ENDPOINT;
     }
     case "openai-compatible":
+      return "";
+    default:
       return "";
   }
 }
@@ -389,22 +422,6 @@ export async function testTriageConnection(
   }
 }
 
-const SYSTEM_PROMPT = `Classify a human message in Main (single-trunk AI chat) into an existing curated Project and routing action.
-Return ONE minified JSON object, omitting null keys:
-{"ta":"match"|"none","tid":"top_...","th":"thr_...","r":"stay_main"|"route_branch"|"auto_fork"|"capture_queued","ft":"2-5 words","c":0.0,"why":"2-4 words"}
-
-Project rules:
-- Choose ONLY an existing Project ID from Projects/Topics, or ta="none". NEVER invent or create new topics.
-- Always consider Recent tagged turns, LastProject, and ActiveFilter for conversation continuity.
-- Use ta="none" only when the message clearly belongs to no curated Project (e.g. generic greeting, unrelated one-off question, slash command).
-
-Routing rules:
-- Default r="stay_main".
-- NEVER r="auto_fork" for short replies, confirmations, numbered answers, conversational transitions, questions, or follow-ups referencing Recent.
-- Use r="auto_fork" (set ft) ONLY when Busy=true AND Msg is a clearly unrelated, self-contained multi-step task.
-- Use r="route_branch" (set th) ONLY when explicitly addressing an interactive branch in Threads.
-- Use r="capture_queued" ONLY when explicitly asking to queue, park, defer, or remind later.`;
-
 export interface TriageDecision {
   readonly topicAction: "match" | "none";
   readonly topicId: string | null;
@@ -412,6 +429,8 @@ export interface TriageDecision {
   readonly routing: LedgerTagRouting;
   readonly forkTitle: string | null;
   readonly confidence: number;
+  /** Confidence of the routing question specifically (defaults to `confidence`). */
+  readonly routingConfidence?: number;
   readonly reason: string;
 }
 
@@ -516,67 +535,6 @@ export function isShortAmbiguousReply(text: string): boolean {
     }
   }
   return false;
-}
-
-function parseDecisionJson(rawContent: string): TriageDecision | null {
-  let obj: unknown;
-  try {
-    obj = JSON.parse(rawContent);
-  } catch {
-    const match = rawContent.match(/\{[\s\S]*\}/);
-    if (!match) return null;
-    try {
-      obj = JSON.parse(match[0]);
-    } catch {
-      return null;
-    }
-  }
-  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
-  const rec = obj as Record<string, unknown>;
-
-  const rawAction = rec["topicAction"] ?? rec["ta"];
-  const rawTopicId = rec["topicId"] ?? rec["tid"];
-  const topicId =
-    typeof rawTopicId === "string" && rawTopicId.trim().length > 0 ? rawTopicId.trim() : null;
-  // Auto-creation is permanently forbidden: only "match" (with an existing ID) or "none".
-  const topicAction: TriageDecision["topicAction"] =
-    rawAction === "match" && topicId ? "match" : "none";
-
-  const rawThreadId = rec["relatedThreadId"] ?? rec["th"];
-  const relatedThreadId =
-    typeof rawThreadId === "string" && rawThreadId.trim().length > 0 ? rawThreadId.trim() : null;
-
-  const rawRouting = rec["routing"] ?? rec["r"];
-  const routing: LedgerTagRouting =
-    rawRouting === "stay_main" ||
-    rawRouting === "route_branch" ||
-    rawRouting === "auto_fork" ||
-    rawRouting === "capture_queued"
-      ? rawRouting
-      : "stay_main";
-
-  const rawForkTitle = rec["forkTitle"] ?? rec["ft"];
-  const forkTitle =
-    typeof rawForkTitle === "string" && rawForkTitle.trim().length > 0
-      ? rawForkTitle.trim().slice(0, 80)
-      : null;
-
-  const rawConfidence = rec["confidence"] ?? rec["c"];
-  const numConf = typeof rawConfidence === "number" ? rawConfidence : Number(rawConfidence);
-  const confidence = Number.isFinite(numConf) ? Math.max(0, Math.min(1, numConf)) : 0;
-
-  const rawReason = rec["reason"] ?? rec["why"];
-  const reason = typeof rawReason === "string" ? rawReason.trim().slice(0, 160) : "";
-
-  return {
-    topicAction,
-    topicId: topicAction === "match" ? topicId : null,
-    relatedThreadId,
-    routing,
-    forkTitle,
-    confidence,
-    reason,
-  };
 }
 
 export function formatWikiHintBlock(entries: readonly WikiHintEntry[]): string | undefined {
@@ -750,9 +708,10 @@ export function createTriageExtension(): PitchforkExtension {
           merged.mode === "off" || merged.mode === "tag_only" || merged.mode === "auto_fork"
             ? merged.mode
             : DEFAULT_TRIAGE.mode;
-        const provider: TriageProvider = isTriageProvider(merged.provider)
-          ? merged.provider
-          : DEFAULT_TRIAGE.provider;
+        const provider: TriageProvider =
+          isTriageProvider(merged.provider) || api.decisionProviders.get(String(merged.provider))
+            ? (merged.provider as TriageProvider)
+            : DEFAULT_TRIAGE.provider;
         const explicitProtocol =
           (storedTop as Partial<TriageSettings> | undefined)?.protocol ??
           (storedExt as Partial<TriageSettings> | undefined)?.protocol;
@@ -789,10 +748,133 @@ export function createTriageExtension(): PitchforkExtension {
         };
       };
 
+      // Register the built-in decision providers so triage and the attention
+      // backstop share one registry. Duplicate IDs fail closed (setup throws).
+      for (const provider of createBuiltInDecisionProviders()) {
+        api.registerDecisionProvider(provider);
+      }
+
+      api.registerRoute({
+        method: "GET",
+        path: "/decision-providers",
+        handler: () => ({
+          body: {
+            providers: api.decisionProviders.list().map((p) => ({
+              id: p.id,
+              displayName: p.displayName,
+              description: p.description,
+              capabilities: p.capabilities,
+              ...(p.defaultModel ? { defaultModel: p.defaultModel } : {}),
+              ...(p.defaultEndpoint ? { defaultEndpoint: p.defaultEndpoint } : {}),
+              ...(p.apiKeyEnvDefault ? { apiKeyEnvDefault: p.apiKeyEnvDefault } : {}),
+            })),
+            active: decisionConfigForTriage(getResolvedSettings()).providerId,
+          },
+        }),
+      });
+      api.registerRoute({
+        method: "POST",
+        path: "/decision-providers/test",
+        handler: async (req) => {
+          // Security: strictly allow only { providerId?: string } and never let
+          // callers supply endpoints, credentials, or nested override objects.
+          const body = req.body;
+          const proto = body && typeof body === "object" ? Object.getPrototypeOf(body) : null;
+          if (
+            !body ||
+            typeof body !== "object" ||
+            Array.isArray(body) ||
+            (proto !== Object.prototype && proto !== null)
+          ) {
+            return {
+              status: 400,
+              body: { ok: false, error: "Request body must be a JSON object." },
+            };
+          }
+          for (const key of Object.keys(body)) {
+            if (key !== "providerId") {
+              return {
+                status: 400,
+                body: {
+                  ok: false,
+                  error: `Unexpected field '${key}'. Only { providerId?: string } is allowed.`,
+                },
+              };
+            }
+          }
+          const rawProviderId = body["providerId"];
+          if (rawProviderId !== undefined && typeof rawProviderId !== "string") {
+            return {
+              status: 400,
+              body: { ok: false, error: "'providerId' must be a string." },
+            };
+          }
+          const cfg = getResolvedSettings();
+          const { providerId: activeProviderId, config: activeConfig } =
+            decisionConfigForTriage(cfg);
+          const providerId = rawProviderId === undefined ? activeProviderId : rawProviderId;
+          const provider = api.decisionProviders.get(providerId);
+          if (!provider)
+            return {
+              status: 404,
+              body: { ok: false, error: `Unknown decision provider: ${providerId}` },
+            };
+          // Never forward the active provider's persisted credentials/endpoint
+          // when testing a different provider id.
+          const config: DecisionModelProviderConfig =
+            provider.id === activeProviderId
+              ? activeConfig
+              : {
+                  ...(provider.defaultEndpoint ? { endpoint: provider.defaultEndpoint } : {}),
+                  ...(provider.defaultModel ? { model: provider.defaultModel } : {}),
+                  ...(provider.apiKeyEnvDefault ? { apiKeyEnv: provider.apiKeyEnvDefault } : {}),
+                };
+          const health = await provider.health(config);
+          return { status: health.ok ? 200 : 400, body: health };
+        },
+      });
+
+      const BUILTIN_DECISION_PROVIDER_IDS = new Set([
+        "llmgw",
+        "openai-compatible",
+        "ollama",
+        "openai",
+        "anthropic",
+        "gemini",
+        "heuristic",
+      ]);
+      /** True when the configured provider is a custom (non-built-in) registration. */
+      const isCustomDecisionProvider = (cfg: TriageSettings): boolean => {
+        const { providerId } = decisionConfigForTriage(cfg);
+        return (
+          api.decisionProviders.get(providerId) !== undefined &&
+          !BUILTIN_DECISION_PROVIDER_IDS.has(providerId)
+        );
+      };
+
+      const decideViaRegistry = async (
+        purpose: DecisionRequest["purpose"],
+        state: string | Record<string, unknown>,
+        questions: DecisionRequest["questions"],
+        cfg: TriageSettings,
+        timeoutMs: number,
+      ): Promise<DecisionResponse | null> => {
+        if (stopped || !cfg.enabled) return null;
+        const { providerId, config } = decisionConfigForTriage(cfg);
+        return api.decisionProviders.decide(
+          providerId,
+          { purpose, state, questions, timeoutMs },
+          config,
+        );
+      };
+
       const isTriageActive = (cfg: TriageSettings): boolean => {
         if (!cfg.enabled || cfg.mode === "off") return false;
-        const endpoint = resolveTriageEndpoint(cfg);
-        return endpoint.length > 0 && cfg.model.trim().length > 0;
+        if (isCustomDecisionProvider(cfg)) return true;
+        if (!cfg.model.trim()) return false;
+        const { providerId } = decisionConfigForTriage(cfg);
+        if (api.decisionProviders.get(providerId)) return true;
+        return resolveTriageEndpoint(cfg).length > 0;
       };
 
       const getEffectiveMode = (): TriageMode => {
@@ -970,144 +1052,71 @@ export function createTriageExtension(): PitchforkExtension {
         return { prompt: lines.join("\n"), openTopics, projectHints, recentThreads };
       };
 
-      const callChatDecisionModel = async (
-        endpoint: string,
-        model: string,
-        userPrompt: string,
-        headers: Record<string, string>,
-        timeoutMs: number,
-      ): Promise<TriageDecision | null> => {
-        if (stopped || !endpoint || !model) return null;
-        const ac = new AbortController();
-        const timer = setTimeout(() => ac.abort(), timeoutMs);
-        timer.unref?.();
-        activeControllers.add(ac);
-        try {
-          const res = await fetch(endpoint, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "X-Session-Id": "pitchfork-triage",
-              ...headers,
-            },
-            body: JSON.stringify({
-              model,
-              temperature: 0,
-              max_tokens: 96,
-              response_format: { type: "json_object" },
-              messages: [
-                { role: "system", content: SYSTEM_PROMPT },
-                { role: "user", content: userPrompt },
-              ],
-            }),
-            signal: ac.signal,
-          });
-          if (!res.ok) return null;
-          const payload = (await res.json()) as {
-            choices?: { message?: { content?: unknown } }[];
-          };
-          const content = payload.choices?.[0]?.message?.content;
-          if (typeof content !== "string" || !content.trim()) return null;
-          return parseDecisionJson(content);
-        } catch {
-          return null;
-        } finally {
-          clearTimeout(timer);
-          activeControllers.delete(ac);
-        }
-      };
-
       const callDecisionModel = async (
         ctx: ReturnType<typeof buildContext>,
         cfg: TriageSettings,
         timeoutMs: number,
       ): Promise<TriageDecision | null> => {
         if (stopped) return null;
-        const endpoint = resolveTriageEndpoint(cfg);
-        const model = cfg.model.trim();
-        const protocol = resolveTriageProtocol(cfg);
-        const headers = resolveTriageAuthHeaders(cfg);
-        if (!endpoint || !model) return null;
-
-        if (protocol === "systemone") {
-          const projectCriteria: Record<string, string> = {
-            none: "Does not clearly belong to any existing curated project.",
-          };
-          for (const t of ctx.openTopics) {
-            const projs = ctx.projectHints.get(t) ?? [];
-            const summary = sanitizeTopicSummary(t.summary).slice(0, 90);
-            projectCriteria[t.id] =
-              `${t.title}${projs.length > 0 ? ` [${projs.join(",")}]` : ""}${summary ? `: ${summary}` : ""}`;
-          }
-          const ac = new AbortController();
-          activeControllers.add(ac);
-          try {
-            const sysRes = await callSystemOne({
-              endpoint,
-              model,
-              state: ctx.prompt,
-              questions: {
-                project: {
-                  type: "choice",
-                  instructions:
-                    "Which existing curated Project does Msg belong to? Use Recent tagged turns, LastProject, and ActiveFilter for continuity. Pick 'none' only if no listed Project applies.",
-                  criteria: projectCriteria,
-                },
-                routing: {
-                  type: "choice",
-                  instructions:
-                    "How should Main route Msg? Default stay_main. Use auto_fork only if Busy=true and Msg is a completely unrelated self-contained multi-step task. Use capture_queued only if user asks to queue/defer/park for later.",
-                  criteria: {
-                    stay_main: "Handle normally in Main.",
-                    auto_fork: "Busy=true and unrelated self-contained multi-step task.",
-                    capture_queued: "Explicitly asks to queue, park, defer, or remind later.",
-                  },
-                },
-              },
-              headers,
-              timeoutMs,
-              signal: ac.signal,
-            });
-            if (sysRes) {
-              const pAns = sysRes.response.answers["project"];
-              const rAns = sysRes.response.answers["routing"];
-              const chosenTopic =
-                pAns?.type === "choice" && pAns.choice !== "none" ? pAns.choice : null;
-              const confidence = pAns?.type === "choice" ? pAns.confidence : 0;
-              const routingRaw = rAns?.type === "choice" ? rAns.choice : "stay_main";
-              const routing: LedgerTagRouting =
-                routingRaw === "auto_fork" || routingRaw === "capture_queued"
-                  ? routingRaw
-                  : "stay_main";
-              return {
-                topicAction: chosenTopic ? "match" : "none",
-                topicId: chosenTopic,
-                relatedThreadId: null,
-                routing,
-                forkTitle: null,
-                confidence,
-                reason: sysRes.upstreamModel ? `systemone:${sysRes.upstreamModel}` : "systemone",
-              };
-            }
-          } finally {
-            activeControllers.delete(ac);
-          }
-
-          // Graceful fallback to llmgw `decision` chat completions route.
-          const fallback = resolveFallbackEndpoint(cfg);
-          if (fallback) {
-            return callChatDecisionModel(
-              fallback.endpoint,
-              fallback.model,
-              ctx.prompt,
-              headers,
-              timeoutMs,
-            );
-          }
-          return null;
+        // Registry first: any registered DecisionModelProvider (built-in or
+        // extension-provided) answers with one batched choice call.
+        const projectCriteria: Record<string, string> = {
+          none: "Does not clearly belong to any existing curated project.",
+        };
+        for (const t of ctx.openTopics) {
+          const projs = ctx.projectHints.get(t) ?? [];
+          const summary = sanitizeTopicSummary(t.summary).slice(0, 90);
+          projectCriteria[t.id] =
+            `${t.title}${projs.length > 0 ? ` [${projs.join(",")}]` : ""}${summary ? `: ${summary}` : ""}`;
         }
-
-        return callChatDecisionModel(endpoint, model, ctx.prompt, headers, timeoutMs);
+        const reg = await decideViaRegistry(
+          "triage",
+          ctx.prompt,
+          {
+            project: {
+              type: "choice",
+              instructions:
+                "Which existing curated Project does Msg belong to? Use Recent tagged turns, LastProject, and ActiveFilter for continuity. Pick 'none' only if no listed Project applies.",
+              criteria: projectCriteria,
+            },
+            routing: {
+              type: "choice",
+              instructions:
+                "How should Main route Msg? Default stay_main. Use auto_fork only if Busy=true and Msg is a completely unrelated self-contained multi-step task. Use capture_queued only if user asks to queue/defer/park for later.",
+              criteria: {
+                stay_main: "Handle normally in Main.",
+                auto_fork: "Busy=true and unrelated self-contained multi-step task.",
+                capture_queued: "Explicitly asks to queue, park, defer, or remind later.",
+              },
+            },
+          },
+          cfg,
+          timeoutMs,
+        );
+        if (reg) {
+          const pAns = reg.answers["project"];
+          const rAns = reg.answers["routing"];
+          const chosenTopic =
+            pAns?.type === "choice" && pAns.choice !== "none" ? pAns.choice : null;
+          const routingRaw = rAns?.type === "choice" ? rAns.choice : "stay_main";
+          return {
+            topicAction: chosenTopic ? "match" : "none",
+            topicId: chosenTopic,
+            relatedThreadId: null,
+            routing:
+              routingRaw === "auto_fork" || routingRaw === "capture_queued"
+                ? routingRaw
+                : "stay_main",
+            forkTitle: reg.forkTitle ?? null,
+            confidence: pAns?.type === "choice" ? pAns.confidence : 0,
+            routingConfidence: rAns?.type === "choice" ? rAns.confidence : 0,
+            reason:
+              reg.reason ?? (reg.upstreamModel ? `systemone:${reg.upstreamModel}` : reg.providerId),
+          };
+        }
+        // Registry already attempted the provider chain; fall back to the
+        // deterministic local heuristic (callers tag "fallback" / skip).
+        return null;
       };
 
       const resolveTopicFromDecision = (decision: TriageDecision): string | null => {
@@ -1234,7 +1243,7 @@ export function createTriageExtension(): PitchforkExtension {
 
         if (
           decision.routing === "capture_queued" &&
-          decision.confidence >= CAPTURE_QUEUED_MIN_CONFIDENCE &&
+          (decision.routingConfidence ?? decision.confidence) >= CAPTURE_QUEUED_MIN_CONFIDENCE &&
           !shortAmbiguous
         ) {
           effectiveRouting = "capture_queued";
@@ -1404,56 +1413,52 @@ export function createTriageExtension(): PitchforkExtension {
 
         const cfg = getResolvedSettings();
         const timeoutMs = opts?.timeoutMs ?? WIKI_HINT_TIMEOUT_MS;
-        const endpoint = resolveTriageEndpoint(cfg);
-        const model = cfg.model.trim();
-        const protocol = resolveTriageProtocol(cfg);
-
-        if (cfg.enabled && endpoint && model && protocol === "systemone") {
-          const criteria: Record<string, string> = {
-            none: "No specific wiki page is needed for this message.",
-          };
-          // Cap option count cleanly while keeping coverage high.
-          for (const entry of allEntries.slice(0, 60)) {
-            criteria[entry.path] = `${entry.title}: ${entry.summary}`.slice(0, 120);
-          }
-          const topicTitle = opts?.topicId
-            ? topicsStoreFor(api.runtime)?.getTopic(opts.topicId)?.title
-            : undefined;
-          const state = topicTitle
-            ? `ActiveProject: ${topicTitle}\nMessage: ${normalizeMessageForClassifier(clean)}`
-            : `Message: ${normalizeMessageForClassifier(clean)}`;
-          const sysRes = await callSystemOne({
-            endpoint,
-            model,
-            state,
-            questions: {
-              wiki: {
-                type: "choice",
-                instructions:
-                  "Select the single most relevant wiki page for answering this message, or 'none' if general.",
-                criteria,
-              },
-            },
-            headers: resolveTriageAuthHeaders(cfg),
-            timeoutMs,
-          });
-          if (sysRes) {
-            const ans = sysRes.response.answers["wiki"];
-            if (ans?.type === "choice") {
-              const ranked = Object.entries(ans.probabilities)
-                .filter(([path, p]) => path !== "none" && p >= 0.15)
-                .sort((a, b) => b[1] - a[1])
-                .slice(0, maxResults)
-                .map(([path]) => allEntries.find((e) => e.path === path))
-                .filter((e): e is WikiHintEntry => Boolean(e));
-              for (const hit of ranked) {
-                api.runtime.recordWikiUsage(hit.path, "hint");
-              }
-              return ranked;
-            }
+        // Registry first (any registered provider); fall back to the legacy
+        // SystemOne call and then the deterministic keyword scorer.
+        const regCriteria: Record<string, string> = {
+          none: "No specific wiki page is needed for this message.",
+        };
+        for (const entry of allEntries.slice(0, 60)) {
+          regCriteria[entry.path] = `${entry.title}: ${entry.summary}`.slice(0, 120);
+        }
+        const regTopicTitle = opts?.topicId
+          ? topicsStoreFor(api.runtime)?.getTopic(opts.topicId)?.title
+          : undefined;
+        // Consult the registry for custom providers, or for SystemOne
+        // (native choice path); built-in chat endpoints keep the
+        // deterministic keyword fallback below.
+        const reg =
+          isCustomDecisionProvider(cfg) || resolveTriageProtocol(cfg) === "systemone"
+            ? await decideViaRegistry(
+                "wiki_hint",
+                regTopicTitle
+                  ? `ActiveProject: ${regTopicTitle}\nMessage: ${normalizeMessageForClassifier(clean)}`
+                  : `Message: ${normalizeMessageForClassifier(clean)}`,
+                {
+                  wiki: {
+                    type: "choice",
+                    instructions:
+                      "Select the single most relevant wiki page for answering this message, or 'none' if general.",
+                    criteria: regCriteria,
+                  },
+                },
+                cfg,
+                timeoutMs,
+              )
+            : null;
+        if (reg) {
+          const ans = reg.answers["wiki"];
+          if (ans?.type === "choice") {
+            const ranked = Object.entries(ans.probabilities)
+              .filter(([path, p]) => path !== "none" && p >= 0.15)
+              .sort((a, b) => b[1] - a[1])
+              .slice(0, maxResults)
+              .map(([path]) => allEntries.find((e) => e.path === path))
+              .filter((e): e is WikiHintEntry => Boolean(e));
+            for (const hit of ranked) api.runtime.recordWikiUsage(hit.path, "hint");
+            return ranked;
           }
         }
-
         // Fast deterministic keyword fallback when SystemOne is disabled/unreachable.
         const fallbackHits = scoreWikiEntriesFallback(clean, allEntries, maxResults);
         for (const hit of fallbackHits) {
@@ -1572,7 +1577,7 @@ export function createTriageExtension(): PitchforkExtension {
           const decision = await callDecisionModel(ctx, cfg, PRE_DISPATCH_TIMEOUT_MS);
           if (stopped || !decision) return null;
           if (decision.routing !== "auto_fork") return null;
-          if (decision.confidence < cfg.minConfidence) return null;
+          if ((decision.routingConfidence ?? decision.confidence) < cfg.minConfidence) return null;
           if (!mainBusy && input.text.trim().length < 35) return null;
 
           return trackAutoFork(executeAutoFork(input, decision, new Date().toISOString()));
@@ -1643,7 +1648,8 @@ export function createTriageExtension(): PitchforkExtension {
             : {};
 
           const wouldFork =
-            decision.routing === "auto_fork" && decision.confidence >= cfg.minConfidence;
+            decision.routing === "auto_fork" &&
+            (decision.routingConfidence ?? decision.confidence) >= cfg.minConfidence;
 
           if (cfg.mode === "auto_fork" && wouldFork) {
             const autoForked = await trackAutoFork(executeAutoFork(input, decision, decidedAt));
@@ -1690,33 +1696,26 @@ export function createTriageExtension(): PitchforkExtension {
             return { action: "skip", reason: "triage stopped", priority: 30 };
           }
           const cfg = getResolvedSettings();
-          const endpoint = resolveTriageEndpoint(cfg);
-          const model = typeof cfg.model === "string" ? cfg.model.trim() : "";
-          const protocol = resolveTriageProtocol(cfg);
-          if (!cfg.enabled || !endpoint || !model) {
-            return { action: "skip", reason: "triage unconfigured", priority: 30 };
-          }
-
-          if (protocol === "systemone") {
-            const sysRes = await callSystemOne({
-              endpoint,
-              model,
-              state: JSON.stringify(delta).slice(0, 800),
-              questions: {
-                action: {
-                  type: "choice",
-                  instructions: "How should this proactive background sensor delta be handled?",
-                  criteria: {
-                    skip: "Routine or healthy; stay silent.",
-                    dispatch_worker: "Needs a background worker investigation.",
-                    wake_main: "Urgent decision or failure needing Main attention.",
-                  },
+          // Registry first: one batched choice call replaces duplicated fetch blocks.
+          const reg = await decideViaRegistry(
+            "wake_delta",
+            JSON.stringify(delta).slice(0, 800),
+            {
+              action: {
+                type: "choice",
+                instructions: "How should this proactive background sensor delta be handled?",
+                criteria: {
+                  skip: "Routine or healthy; stay silent.",
+                  dispatch_worker: "Needs a background worker investigation.",
+                  wake_main: "Urgent decision or failure needing Main attention.",
                 },
               },
-              headers: resolveTriageAuthHeaders(cfg),
-              timeoutMs: 650,
-            });
-            const ans = sysRes?.response.answers["action"];
+            },
+            cfg,
+            650,
+          );
+          if (reg) {
+            const ans = reg.answers["action"];
             if (ans?.type === "choice") {
               const action =
                 ans.choice === "dispatch_worker" || ans.choice === "wake_main"
@@ -1724,122 +1723,14 @@ export function createTriageExtension(): PitchforkExtension {
                   : "skip";
               return {
                 action,
-                reason: sysRes?.upstreamModel ?? "systemone",
+                reason: reg.upstreamModel ?? reg.providerId,
                 priority: action === "wake_main" ? 10 : action === "dispatch_worker" ? 20 : 30,
               };
             }
-            const fallback = resolveFallbackEndpoint(cfg);
-            if (!fallback) {
-              return { action: "skip", reason: "triage error", priority: 30 };
-            }
-            const ac = new AbortController();
-            const timer = setTimeout(() => ac.abort(), 650);
-            timer.unref?.();
-            try {
-              const res = await fetch(fallback.endpoint, {
-                method: "POST",
-                headers: {
-                  "Content-Type": "application/json",
-                  "X-Session-Id": "pitchfork-wake-triage",
-                  ...resolveTriageAuthHeaders(cfg),
-                },
-                body: JSON.stringify({
-                  model: fallback.model,
-                  temperature: 0,
-                  max_tokens: 96,
-                  messages: [
-                    {
-                      role: "system",
-                      content:
-                        'Classify a proactive background sensor delta. Return strictly one JSON object: {"action":"skip"|"dispatch_worker"|"wake_main","reason":"short phrase","priority":10|20|30}. Prefer "skip" when no real action is warranted.',
-                    },
-                    { role: "user", content: JSON.stringify(delta).slice(0, 800) },
-                  ],
-                }),
-                signal: ac.signal,
-              });
-              if (!res.ok)
-                return { action: "skip", reason: `triage http ${res.status}`, priority: 30 };
-              const json = (await res.json()) as {
-                choices?: { message?: { content?: unknown } }[];
-              };
-              const parsed = JSON.parse(
-                String(json.choices?.[0]?.message?.content ?? "").trim(),
-              ) as Record<string, unknown>;
-              const action = parsed["action"];
-              const priority = parsed["priority"];
-              const reason =
-                typeof parsed["reason"] === "string" ? parsed["reason"].slice(0, 120) : "triaged";
-              if (
-                (action !== "skip" && action !== "dispatch_worker" && action !== "wake_main") ||
-                (priority !== 10 && priority !== 20 && priority !== 30)
-              ) {
-                return { action: "skip", reason: "invalid triage json", priority: 30 };
-              }
-              return { action, reason, priority };
-            } catch (err) {
-              if (err instanceof Error && err.name !== "AbortError") {
-                console.warn("[triage] wake-delta fallback failed:", err.message);
-              }
-              return { action: "skip", reason: "triage error", priority: 30 };
-            } finally {
-              clearTimeout(timer);
-            }
           }
-
-          const ac = new AbortController();
-          const timer = setTimeout(() => ac.abort(), 600);
-          timer.unref?.();
-          try {
-            const res = await fetch(endpoint, {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                "X-Session-Id": "pitchfork-wake-triage",
-                ...resolveTriageAuthHeaders(cfg),
-              },
-              body: JSON.stringify({
-                model,
-                temperature: 0,
-                max_tokens: 96,
-                messages: [
-                  {
-                    role: "system",
-                    content:
-                      'Classify a proactive background sensor delta. Return strictly one JSON object: {"action":"skip"|"dispatch_worker"|"wake_main","reason":"short phrase","priority":10|20|30}. Prefer "skip" when no real action is warranted.',
-                  },
-                  {
-                    role: "user",
-                    content: JSON.stringify(delta).slice(0, 800),
-                  },
-                ],
-              }),
-              signal: ac.signal,
-            });
-            if (!res.ok) {
-              return { action: "skip", reason: `triage http ${res.status}`, priority: 30 };
-            }
-            const json = (await res.json()) as {
-              choices?: { message?: { content?: unknown } }[];
-            };
-            const raw = String(json.choices?.[0]?.message?.content ?? "").trim();
-            const parsed = JSON.parse(raw) as Record<string, unknown>;
-            const action = parsed["action"];
-            const priority = parsed["priority"];
-            const reason =
-              typeof parsed["reason"] === "string" ? parsed["reason"].slice(0, 120) : "triaged";
-            if (
-              (action !== "skip" && action !== "dispatch_worker" && action !== "wake_main") ||
-              (priority !== 10 && priority !== 20 && priority !== 30)
-            ) {
-              return { action: "skip", reason: "invalid triage json", priority: 30 };
-            }
-            return { action, reason, priority };
-          } catch {
-            return { action: "skip", reason: "triage error", priority: 30 };
-          } finally {
-            clearTimeout(timer);
-          }
+          // Registry already attempted the provider chain; fall back to the
+          // deterministic local heuristic: stay quiet.
+          return { action: "skip", reason: "triage error", priority: 30 };
         },
       };
 
@@ -1880,15 +1771,57 @@ export function createTriageExtension(): PitchforkExtension {
               if (stopped) return;
               const cfg = getResolvedSettings();
               if (!isTriageActive(cfg)) return;
-              if (resolveTriageProtocol(cfg) !== "systemone") return;
-              const endpoint = resolveTriageEndpoint(cfg);
-              if (!endpoint || !cfg.model.trim()) return;
-              const result = await runAttentionBackstopCheck({
-                text,
-                endpoint,
-                model: cfg.model.trim(),
-                headers: resolveTriageAuthHeaders(cfg),
-              });
+              const reg =
+                isCustomDecisionProvider(cfg) || resolveTriageProtocol(cfg) === "systemone"
+                  ? await decideViaRegistry(
+                      "attention_backstop",
+                      text.trim().slice(-2_000),
+                      {
+                        needs_attention: {
+                          type: "noul",
+                          instructions:
+                            "Does this assistant reply leave an open question, decision, or required action for the human user?",
+                          criteria: {
+                            true: "The reply explicitly asks the user a question, offers choices to pick from, or asks the user to confirm/act.",
+                            false:
+                              "The reply is purely informational, finished, or requires no reply or action.",
+                          },
+                        },
+                        is_urgent: {
+                          type: "noul",
+                          instructions:
+                            "Does this assistant reply flag a broken production system, security vulnerability, data-loss risk, or imminent deadline requiring urgent push notification?",
+                          criteria: {
+                            true: "Critical outage, security risk, data loss, or imminent hard deadline needing immediate interrupt.",
+                            false:
+                              "Routine question, normal engineering decision, FYI update, or non-urgent task.",
+                          },
+                        },
+                      },
+                      cfg,
+                      ASYNC_TIMEOUT_MS,
+                    )
+                  : null;
+              const result = reg
+                ? {
+                    needsAttention:
+                      (reg.answers["needs_attention"]?.type === "noul"
+                        ? reg.answers["needs_attention"].noul
+                        : 0) >= ATTENTION_BACKSTOP_MIN_CONFIDENCE,
+                    attentionConfidence:
+                      reg.answers["needs_attention"]?.type === "noul"
+                        ? reg.answers["needs_attention"].noul
+                        : 0,
+                    isUrgent:
+                      (reg.answers["is_urgent"]?.type === "noul"
+                        ? reg.answers["is_urgent"].noul
+                        : 0) >= ATTENTION_BACKSTOP_URGENT_MIN_CONFIDENCE,
+                    urgentConfidence:
+                      reg.answers["is_urgent"]?.type === "noul" ? reg.answers["is_urgent"].noul : 0,
+                    kind: "decision" as const,
+                    title: extractBackstopTitle(text),
+                  }
+                : null;
               if (stopped || !result || (!result.needsAttention && !result.isUrgent)) return;
               api.runtime.createAttention({
                 kind: result.isUrgent && !result.needsAttention ? "notice" : result.kind,
@@ -1909,16 +1842,35 @@ export function createTriageExtension(): PitchforkExtension {
             api.runtime.setAttentionUrgencyHandler(async ({ text }) => {
               if (stopped) return false;
               const cfg = getResolvedSettings();
-              if (!isTriageActive(cfg) || resolveTriageProtocol(cfg) !== "systemone") return false;
-              const endpoint = resolveTriageEndpoint(cfg);
-              if (!endpoint || !cfg.model.trim()) return false;
-              const result = await runAttentionBackstopCheck({
-                text,
-                endpoint,
-                model: cfg.model.trim(),
-                headers: resolveTriageAuthHeaders(cfg),
-              });
-              return Boolean(result?.isUrgent);
+              if (!isTriageActive(cfg)) return false;
+              const reg =
+                isCustomDecisionProvider(cfg) || resolveTriageProtocol(cfg) === "systemone"
+                  ? await decideViaRegistry(
+                      "attention_backstop",
+                      text.trim().slice(-2_000),
+                      {
+                        is_urgent: {
+                          type: "noul",
+                          instructions:
+                            "Does this assistant reply flag a broken production system, security vulnerability, data-loss risk, or imminent deadline requiring urgent push notification?",
+                          criteria: {
+                            true: "Critical outage, security risk, data loss, or imminent hard deadline needing immediate interrupt.",
+                            false:
+                              "Routine question, normal engineering decision, FYI update, or non-urgent task.",
+                          },
+                        },
+                      },
+                      cfg,
+                      ASYNC_TIMEOUT_MS,
+                    )
+                  : null;
+              if (reg) {
+                return (
+                  reg.answers["is_urgent"]?.type === "noul" &&
+                  reg.answers["is_urgent"].noul >= ATTENTION_BACKSTOP_URGENT_MIN_CONFIDENCE
+                );
+              }
+              return false;
             });
           }
           // Lightweight periodic post-hoc tag audit sweep (every 10 minutes).

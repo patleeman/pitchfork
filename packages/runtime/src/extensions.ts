@@ -3,6 +3,9 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import type {
+  DecisionModelProvider,
+  DecisionModelProviderConfig,
+  DecisionRequest,
   ExtensionActionResult,
   ExtensionCommandDescriptor,
   ExtensionCommandResult,
@@ -16,6 +19,7 @@ import type {
   SettingsBackend,
   TasksSummary,
 } from "@pitchfork/core";
+import { DecisionProviderRegistry } from "./decision-providers.js";
 import type { PitchforkRuntime, RuntimeEventListener } from "./engine.js";
 import type { HookHandler, HookName } from "./hooks.js";
 import type { ExternalMcpToolHandler, McpToolDefinition, PitchforkMcpServer } from "./mcp.js";
@@ -103,6 +107,8 @@ export interface ExtensionApi {
   registerService(service: ExtensionServiceHandle): void;
   registerRoute(route: ExtensionRouteRegistration): void;
   registerProvider(adapter: ProviderAdapter): void;
+  readonly decisionProviders: DecisionProviderRegistry;
+  registerDecisionProvider(provider: DecisionModelProvider): { dispose: () => void };
   registerTasksSummaryProvider?(provider: ExtensionTasksSummaryProvider): void;
   onHook<K extends HookName>(hook: K, handler: HookHandler<K>): () => void;
   recheckHook(hook: "turn.before_dispatch"): void;
@@ -147,6 +153,7 @@ interface LoadedExtensionRecord {
   tasksSummaryProvider?: ExtensionTasksSummaryProvider;
   readonly unsubscribers: (() => void)[];
   readonly databases: DatabaseSync[];
+  readonly decisionProviders: DecisionModelProvider[];
 }
 
 export interface ExtensionHostOptions {
@@ -169,6 +176,7 @@ export class ExtensionHost {
   readonly #settings?: SettingsBackend;
   readonly #getSocketPath: () => string | undefined;
   readonly #loaded = new Map<string, LoadedExtensionRecord>();
+  readonly decisionProviders = new DecisionProviderRegistry();
   #servicesStarted = false;
   #reloadCounter = 0;
 
@@ -205,6 +213,7 @@ export class ExtensionHost {
       routes: [],
       unsubscribers: [],
       databases: [],
+      decisionProviders: [],
     };
 
     // Fallback in-memory settings when ExtensionHost is created standalone in unit tests.
@@ -313,6 +322,12 @@ export class ExtensionHost {
       registerProvider: (adapter) => {
         this.#runtime.providers.register(adapter);
       },
+      decisionProviders: this.decisionProviders,
+      registerDecisionProvider: (provider) => {
+        const handle = this.decisionProviders.register(provider, ext.id);
+        rec.decisionProviders.push(provider);
+        return handle;
+      },
       registerTasksSummaryProvider: (provider) => {
         rec.tasksSummaryProvider = provider;
       },
@@ -350,6 +365,9 @@ export class ExtensionHost {
       // Clean up partial registrations on failed setup.
       for (const tool of rec.tools) {
         this.#mcp.unregisterTool(tool.name);
+      }
+      for (const dp of rec.decisionProviders) {
+        this.decisionProviders.unregisterInstance(dp);
       }
       for (const unsub of rec.unsubscribers) unsub();
       for (const db of rec.databases) {
@@ -448,6 +466,9 @@ export class ExtensionHost {
       for (const tool of rec.tools) {
         this.#mcp.unregisterTool(tool.name);
       }
+      for (const dp of rec.decisionProviders) {
+        this.decisionProviders.unregisterInstance(dp);
+      }
       for (const db of rec.databases) {
         try {
           db.close();
@@ -505,6 +526,9 @@ export class ExtensionHost {
       for (const tool of rec.tools) {
         this.#mcp.unregisterTool(tool.name);
       }
+      for (const dp of rec.decisionProviders) {
+        this.decisionProviders.unregisterInstance(dp);
+      }
       for (const db of rec.databases) {
         try {
           db.close();
@@ -514,6 +538,22 @@ export class ExtensionHost {
       }
     }
     this.#loaded.clear();
+  }
+
+  listDecisionProviders(): DecisionModelProvider[] {
+    return this.decisionProviders.list();
+  }
+
+  getDecisionProvider(id: string): DecisionModelProvider | undefined {
+    return this.decisionProviders.get(id);
+  }
+
+  async decideWithDecisionProvider(
+    providerId: string,
+    request: DecisionRequest,
+    config: DecisionModelProviderConfig = {},
+  ) {
+    return this.decisionProviders.decide(providerId, request, config);
   }
 
   listManifests(): ExtensionManifest[] {

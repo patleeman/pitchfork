@@ -1,5 +1,6 @@
 export * from "./concurrent-main.js";
 export * from "./config.js";
+export * from "./decision-providers.js";
 export * from "./engine.js";
 export * from "./extensions.js";
 export * from "./hooks.js";
