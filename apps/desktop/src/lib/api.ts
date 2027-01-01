@@ -53,7 +53,6 @@ import type {
   SnapshotResponse,
   StatusBoardResponse,
   StatusSnapshot,
-  TasksPayload,
   ThreadEvent,
   ThreadRecord,
   Topic,
@@ -1275,65 +1274,13 @@ export class FkdClient {
     return this.post(`/api/v1/wiki/proposals/${encodeURIComponent(id)}/reject`, { reason });
   }
 
-  // ----- tasks & topics ----------------------------------------------------------
-
-  tasks() {
-    return this.mcp<TasksPayload>("tasks_list", { include_done: true, limit: 200 });
-  }
-
-  createTask(title: string, priority: string | number = "normal", notes = "") {
-    return this.mcp("tasks_create", { title, priority, ...(notes ? { notes } : {}) });
-  }
-
-  updateTask(taskId: string, patch: Record<string, unknown>) {
-    return this.mcp("tasks_update", { task_id: taskId, ...patch });
-  }
-
-  deleteTask(taskId: string) {
-    return this.mcp("tasks_delete", { task_id: taskId });
-  }
-
-  pullTask(taskId?: string) {
-    return this.mcp("tasks_pull", taskId ? { task_id: taskId } : {});
-  }
+  // ----- queue & topics ----------------------------------------------------------
 
   tasksAction(actionId: string, payload: Record<string, unknown>) {
     return this.post<{ ok?: boolean; message?: string; data?: Record<string, unknown> }>(
       `/api/v1/ext/tasks/actions/${encodeURIComponent(actionId)}`,
       payload,
     );
-  }
-
-  /**
-   * Dispatches a task immediately (or promotes it to run next) via the tasks extension's
-   * `run_now` action; falls back to `tasks_pull` on older daemons without the action route.
-   */
-  async runTaskNow(taskId: string) {
-    const out = await this.withFallback(
-      () => this.tasksAction("run_now", { id: taskId }),
-      async () => {
-        await this.pullTask(taskId);
-        return { ok: true, message: `Claimed ${taskId}.` };
-      },
-    );
-    if (out && out.ok === false) throw new Error(out.message ?? "Run task failed");
-    return out;
-  }
-
-  /**
-   * Marks a task done via the tasks extension's `mark_done` action; falls back to
-   * `tasks_update` on older daemons without the action route.
-   */
-  async markTaskDone(taskId: string) {
-    const out = await this.withFallback(
-      () => this.tasksAction("mark_done", { id: taskId }),
-      async () => {
-        await this.updateTask(taskId, { state: "done" });
-        return { ok: true, message: `Marked ${taskId} done.` };
-      },
-    );
-    if (out && out.ok === false) throw new Error(out.message ?? "Mark task done failed");
-    return out;
   }
 
   /**

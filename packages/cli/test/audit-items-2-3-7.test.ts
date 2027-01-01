@@ -153,15 +153,12 @@ describe("Item #2: tasks.ts graceful shutdown", () => {
     });
 
     const created = await extensions.runCommand("tasks", "tasks", [
-      "add",
-      "--title",
-      "Shutdown race task",
-      "--owner",
-      "main",
+      "hold",
+      "Shutdown race message",
     ]);
     expect(created.ok).toBe(true);
     const listRes = await extensions.runCommand("tasks", "tasks", ["list"]);
-    const taskId = String((listRes.data as { tasks: Array<{ id: string }> }).tasks[0]!.id);
+    const taskId = String((listRes.data as { items: Array<{ id: string }> }).items[0]!.id);
 
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => unhandled.push(reason);

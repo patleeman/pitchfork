@@ -83,7 +83,7 @@ it("drains a queued ephemeral user message on idle Main even with a pending non-
       text: "second message",
       held: true,
     });
-    const secondId = (queued2.data as { task: { id: string } }).task.id;
+    const secondId = (queued2.data as { item: { id: string } }).item.id;
     await vi.waitFor(() => expect(prompts).toContain("hello from the composer"));
     const run = await host.invokeAction("tasks", "run_now", { id: secondId });
     expect(run.data).toMatchObject({ dispatched: true });
@@ -141,7 +141,7 @@ it("Send Now dispatches (not just reorders) while a pending non-blocking ask_hum
       text: "parked two",
       held: true,
     });
-    const parkedId = (parked.data as { task: { id: string } }).task.id;
+    const parkedId = (parked.data as { item: { id: string } }).item.id;
 
     const res = await host.invokeAction("tasks", "run_now", { id: parkedId });
     expect(res.data).toMatchObject({ dispatched: true });

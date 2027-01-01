@@ -2680,47 +2680,6 @@ public final class PitchforkStore {
         }
     }
 
-    public func runTaskNow(id: String, boardItemId: String? = nil) async -> Bool {
-        PitchforkHaptics.medium()
-        if settings.demoMode {
-            if let boardItemId { statusBoard.needsYou.removeAll { $0.id == boardItemId } }
-            showToast("Started task")
-            return true
-        }
-        guard let client else { return false }
-        do {
-            try await client.runTaskNow(id: id)
-            await refreshStatusBoard()
-            showToast("Started task")
-            return true
-        } catch {
-            showToast("Run failed: \(error.localizedDescription)")
-            return false
-        }
-    }
-
-    public func markTaskDone(id: String, boardItemId: String? = nil) async -> Bool {
-        PitchforkHaptics.success()
-        if let boardItemId { hiddenStatusItemIds.insert(boardItemId) }
-        if settings.demoMode {
-            if let boardItemId { statusBoard.needsYou.removeAll { $0.id == boardItemId } }
-            showToast("Marked done")
-            return true
-        }
-        guard let client else { return false }
-        do {
-            try await client.markTaskDone(id: id)
-            await refreshStatusBoard()
-            if let boardItemId { hiddenStatusItemIds.remove(boardItemId) }
-            showToast("Marked done")
-            return true
-        } catch {
-            if let boardItemId { hiddenStatusItemIds.remove(boardItemId) }
-            showToast("Mark done failed: \(error.localizedDescription)")
-            return false
-        }
-    }
-
     public func resolveApproval(_ approval: ApprovalItem, decision: String) async {
         PitchforkHaptics.success()
         busyStatusItemIds.insert("approval:\(approval.id)")

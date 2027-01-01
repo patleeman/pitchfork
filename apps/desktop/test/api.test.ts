@@ -30,8 +30,8 @@ describe("FkdClient and DemoBackend", () => {
     const designs = await client.listDesigns();
     expect(designs.length).toBeGreaterThan(0);
 
-    const tasks = await client.tasks();
-    expect(tasks.tasks.length).toBeGreaterThan(0);
+    const queueState = await client.tasksAction("queue_state", { ownerId: "main" });
+    expect(queueState.ok).toBe(true);
 
     const topics = await client.topics();
     expect(topics.length).toBeGreaterThan(0);

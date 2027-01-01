@@ -20,7 +20,6 @@ import type { SettingsStore } from "./settings.js";
 
 const BURST_WINDOW_MS = 10_000;
 const RECENTLY_DONE_LIMIT = 15;
-const LEDGER_SEQ_MARKER_RE = /\[ledger_seq:(\d+)\]/;
 const TAIL_READ_BYTES = 32 * 1024;
 const MAX_TAIL_CACHE_ENTRIES = 256;
 const PROGRESS_EMIT_COALESCE_MS = 150;
@@ -989,21 +988,6 @@ export function attachStatusBoardProgressListener(runtime: PitchforkRuntime): ()
   };
 }
 
-function extractTaskLedgerSeq(notes: string): number | undefined {
-  const match = LEDGER_SEQ_MARKER_RE.exec(notes);
-  if (!match) return undefined;
-  const seq = Number(match[1]);
-  return Number.isSafeInteger(seq) && seq > 0 ? seq : undefined;
-}
-
-function cleanTaskSubtitle(notes: string): string | undefined {
-  const stripped = notes
-    .replace(/\[ledger_seq:\d+\]/g, "")
-    .replace(/^Topic:\s*top_\S+\s*/im, "")
-    .trim();
-  return stripped.length > 0 ? stripped.slice(0, 160) : undefined;
-}
-
 /**
  * True when a thread was forked by the human themselves (an interactive Branch), meaning
  * only the human can decide to land it. Threads forked by Main or a supervisor (Workers,
@@ -1206,12 +1190,10 @@ async function computeStatusBoardSnapshot(
       if (!threadToTopic.has(tid)) threadToTopic.set(tid, topic);
     }
   }
-  const seqToTopic = new Map<number, TopicRecord>();
   for (const tag of Object.values(ledgerTags)) {
     if (!tag.topicId) continue;
     const topic = topicById.get(tag.topicId);
     if (!topic) continue;
-    seqToTopic.set(tag.ledgerSeq, topic);
     if (tag.threadId && !threadToTopic.has(tag.threadId)) {
       threadToTopic.set(tag.threadId, topic);
     }
@@ -1316,35 +1298,23 @@ async function computeStatusBoardSnapshot(
     running.push(buildThreadItem(t, "running", threadToTopic.get(t.id), progress));
   }
 
-  // 4. Tasks -> needsYou / running / queued / recentlyDone
-  const allTasks =
-    tasksStore?.listTasks({ includeDone: true, includeEphemeral: true, limit: 120 }) ?? [];
-  const doneTaskItems: StatusBoardItem[] = [];
-  for (const task of allTasks) {
-    const ledgerSeq = extractTaskLedgerSeq(task.notes);
-    const topic = ledgerSeq !== undefined ? seqToTopic.get(ledgerSeq) : undefined;
-    const subtitle = cleanTaskSubtitle(task.notes);
-    const base = {
-      id: `task:${task.id}`,
-      kind: "task" as const,
-      title: task.title,
-      ...(subtitle !== undefined ? { subtitle } : {}),
-      ...(topic ? { topicId: topic.id, topicTitle: topic.title } : {}),
-      taskId: task.id,
-      ...(ledgerSeq !== undefined ? { ledgerSeq } : {}),
-      createdAt: task.createdAt,
-      updatedAt: task.closedAt ?? task.updatedAt,
-    };
-
-    if (task.state === "needs_you") {
-      coveredRefIds.add(task.id);
-      needsYou.push({ ...base, section: "needs_you", status: "needs_you" });
-    } else if (task.state === "in_progress") {
-      running.push({ ...base, section: "running", status: "in_progress" });
-    } else if (task.state === "open") {
-      queued.push({ ...base, section: "queued", status: task.held ? "held" : "open" });
-    } else if (task.state === "done" && !task.ephemeral) {
-      doneTaskItems.push({ ...base, section: "done", status: "done" });
+  // 4. Composer queued messages -> queued
+  const queuedByOwner = tasksStore?.listAllQueuedMessages() ?? {};
+  for (const [ownerId, items] of Object.entries(queuedByOwner)) {
+    for (const item of items) {
+      const topic = item.topicId ? topicById.get(item.topicId) : undefined;
+      queued.push({
+        id: `task:${item.id}`,
+        section: "queued",
+        kind: "task",
+        title: item.text,
+        ...(ownerId !== "main" ? { subtitle: `Queued on ${ownerId}` } : {}),
+        status: item.held ? "held" : "open",
+        taskId: item.id,
+        ...(topic ? { topicId: topic.id, topicTitle: topic.title } : {}),
+        createdAt: item.createdAt,
+        updatedAt: item.createdAt,
+      });
     }
   }
 
@@ -1397,7 +1367,7 @@ async function computeStatusBoardSnapshot(
     // Non-fatal: inbox extensions may not be loaded in minimal test setups.
   }
 
-  // 6. Recently done: landed threads (with parallel Worker burst rollup) + done tasks (top 15)
+  // 6. Recently done: landed threads (with parallel Worker burst rollup, top 15)
   const landedThreads = ledger
     .listThreads({ statuses: ["landed"], limit: 50 })
     .filter((t) => !isMonologueOrigin(t.origin));
@@ -1406,7 +1376,7 @@ async function computeStatusBoardSnapshot(
     [...activeThreads, ...attentionThreads],
     threadToTopic,
   );
-  const recentlyDone = [...rolledThreads, ...doneTaskItems]
+  const recentlyDone = [...rolledThreads]
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id))
     .slice(0, RECENTLY_DONE_LIMIT);
 

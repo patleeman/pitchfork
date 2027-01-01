@@ -102,7 +102,7 @@ describe("inline Project/Topic tag in MessageActions footer", () => {
     expect(html).toContain("#19077");
   });
 
-  it("renders auto_fork and capture_queued chips inline in the bottom metadata row", () => {
+  it("renders auto_fork chip inline in the bottom metadata row", () => {
     const autoForkHtml = renderToStaticMarkup(
       createElement(MessageActions, {
         alignment: "end",
@@ -130,34 +130,6 @@ describe("inline Project/Topic tag in MessageActions footer", () => {
     );
     expect(autoForkHtml).toContain("Forked → Local LLM");
     expect(autoForkHtml).toContain("Undo");
-
-    const queuedHtml = renderToStaticMarkup(
-      createElement(MessageActions, {
-        alignment: "end",
-        timeText: "8:01 PM",
-        copyText: "Queue note",
-        seq: 19076,
-        onFork: noop,
-        topicMeta: {
-          seq: 19076,
-          topicId: "top_llm",
-          topicTitle: "Local LLM",
-          topicFilter: null,
-          topics: SAMPLE_TOPICS,
-          tag: {
-            ledgerSeq: 19076,
-            topicId: "top_llm",
-            routing: "capture_queued",
-            confidence: 0.91,
-            reason: "Queued",
-            source: "decision",
-            updatedAt: "2026-12-31T20:00:00.000Z",
-          },
-        },
-      }),
-    );
-    expect(queuedHtml).toContain("Queued under Local LLM");
-    expect(queuedHtml).toContain("Dismiss");
   });
 
   it("hides empty/undone topic metadata so untagged messages stay hover-revealed", () => {
@@ -181,26 +153,13 @@ describe("inline Project/Topic tag in MessageActions footer", () => {
         },
       }),
     ).toBe(false);
-    // Active auto_fork / capture_queued without seq cannot render an Undo/Dismiss chip.
+    // Active auto_fork without seq cannot render an Undo chip.
     expect(
       hasVisibleMessageTopicMeta({
         tag: {
           ledgerSeq: 12,
           topicId: null,
           routing: "auto_fork",
-          confidence: 0.9,
-          reason: "Missing seq",
-          source: "decision",
-          updatedAt: "2026-12-31T20:00:00.000Z",
-        },
-      }),
-    ).toBe(false);
-    expect(
-      hasVisibleMessageTopicMeta({
-        tag: {
-          ledgerSeq: 13,
-          topicId: null,
-          routing: "capture_queued",
           confidence: 0.9,
           reason: "Missing seq",
           source: "decision",
@@ -215,7 +174,7 @@ describe("inline Project/Topic tag in MessageActions footer", () => {
         tag: {
           ledgerSeq: 0,
           topicId: null,
-          routing: "capture_queued",
+          routing: "auto_fork",
           confidence: 0.9,
           reason: "Seq zero",
           source: "decision",

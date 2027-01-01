@@ -66,7 +66,7 @@ token. Live tool sets in `packages/runtime/src/mcp.ts`:
   `inbox_list`, `inbox_resolve`.
 - Worker eager tools (9): `wiki_read`, `thread_read`, `thread_peers`,
   `thread_send`, `pages_read`, `pages_create`, `pages_edit`,
-  `board_post`, `tasks_update`.
+  `board_post`.
 - Lazy tools load on demand, including `ledger_read`, `ledger_search`,
   `wiki_tree`, `inbox_enqueue`, `inbox_claim`, `inbox_snooze`,
   `ask_human`, and extension tools.

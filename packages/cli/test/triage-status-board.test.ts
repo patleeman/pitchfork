@@ -276,9 +276,9 @@ describe("Single-trunk triage, quote-reply, and status-board backend", () => {
     }
   });
 
-  it("runs tag_only async tagging, Topic matching, shadow logging, capture_queued task creation, and WS broadcasts", async () => {
+  it("runs tag_only async tagging, Topic matching, shadow logging, and WS broadcasts", async () => {
     let activeTopicId = "";
-    let modeCase: "shadow" | "queued" | "short_create" = "shadow";
+    let modeCase: "shadow" | "short_create" = "shadow";
     const mockServer = await startMockDecisionServer(() => {
       if (modeCase === "shadow") {
         return {
@@ -289,18 +289,6 @@ describe("Single-trunk triage, quote-reply, and status-board backend", () => {
             forkTitle: "Parallel cache audit",
             confidence: 0.92,
             reason: "matches storage topic",
-          },
-        };
-      }
-      if (modeCase === "queued") {
-        return {
-          decision: {
-            topicAction: "match",
-            topicId: activeTopicId,
-            routing: "capture_queued",
-            forkTitle: "Fix mobile notification badge later",
-            confidence: 0.93,
-            reason: "explicitly deferred",
           },
         };
       }
@@ -390,39 +378,7 @@ describe("Single-trunk triage, quote-reply, and status-board backend", () => {
       await waitFor(() => wsEvents.some((e) => e["type"] === "ledger_tagged"));
       await waitFor(() => wsEvents.some((e) => e["type"] === "status_board_updated"));
 
-      // 2. capture_queued -> auto-creates queued task idempotently by ledger_seq.
-      modeCase = "queued";
-      await fetch(`${daemon.baseUrl}/api/v1/main/message`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ text: "Remind me to fix mobile notification badge later" }),
-      });
-
-      const humanEntry2 = daemon.runtime.store.ledger
-        .readRange({ limit: 10 })
-        .filter((e) => e.kind === "message" && e.role === "human")
-        .pop()!;
-      const tag2 = await waitFor(() =>
-        topicsStoreFor(daemon.runtime)!.getLedgerTag(humanEntry2.seq),
-      );
-      expect(tag2.routing).toBe("capture_queued");
-
-      const boardRes = await fetch(`${daemon.baseUrl}/api/v1/status-board`, { headers });
-      expect(boardRes.status).toBe(200);
-      const board = (await boardRes.json()) as StatusBoardSnapshot;
-      const queuedItem = board.queued.find((i) => i.ledgerSeq === humanEntry2.seq);
-      expect(queuedItem).toBeDefined();
-      expect(queuedItem!.title).toBe("Fix mobile notification badge later");
-      expect(queuedItem!.topicId).toBe(activeTopicId);
-
-      // Idempotency check on capture_queued helper
-      const dup = tasksStoreFor(daemon.runtime)!.createQueuedTaskForLedgerSeq({
-        ledgerSeq: humanEntry2.seq,
-        title: "Duplicate should not be inserted",
-      });
-      expect(dup.id).toBe(queuedItem!.taskId);
-
-      // 3. Conservative topic creation + shadow guard rejects short replies ("go").
+      // 2. Conservative topic creation + shadow guard rejects short replies ("go").
       modeCase = "short_create";
       await fetch(`${daemon.baseUrl}/api/v1/main/message`, {
         method: "POST",
@@ -675,18 +631,12 @@ describe("Single-trunk triage, quote-reply, and status-board backend", () => {
         summary: "Explore timeline and status layouts",
       });
 
-      // Seed a queued task and a done task.
-      const queuedTask = tasksStore.createQueuedTaskForLedgerSeq({
-        ledgerSeq: 1,
-        title: "Investigate offline sync queue",
+      // Seed a held composer queued message.
+      const { item: queuedItem } = tasksStore.enqueueMessage("main", {
+        text: "Investigate offline sync queue",
+        held: true,
+        topicId: researchTopic.id,
       });
-      await daemon.extensions.invokeAction("tasks", "create", {
-        title: "Completed benchmark note",
-        target: "global",
-      });
-      const allTasks = tasksStore.listTasks({ includeDone: true });
-      const doneCandidate = allTasks.find((t) => t.title === "Completed benchmark note")!;
-      await daemon.extensions.invokeAction("tasks", "mark_done", { id: doneCandidate.id });
 
       // Seed a pending wiki proposal -> needsYou.
       const prop = daemon.runtime.store.ledger.createWikiProposal({
@@ -754,7 +704,7 @@ describe("Single-trunk triage, quote-reply, and status-board backend", () => {
       expect(
         board.running.some((i) => i.kind === "worker" && i.threadId === runningWorker.id),
       ).toBe(true);
-      expect(board.queued.some((i) => i.kind === "task" && i.taskId === queuedTask.id)).toBe(true);
+      expect(board.queued.some((i) => i.kind === "task" && i.taskId === queuedItem.id)).toBe(true);
 
       // Parallel burst rollup check: 3 landed sibling workers collapsed into 1 burst with 3 children!
       const burst = board.recentlyDone.find((i) => i.kind === "burst");
@@ -763,9 +713,6 @@ describe("Single-trunk triage, quote-reply, and status-board backend", () => {
       expect(burst!.topicId).toBe(researchTopic.id);
       expect(burst!.title).toContain("3/3 landed");
       expect(burst!.children).toHaveLength(3);
-      expect(
-        board.recentlyDone.some((i) => i.kind === "task" && i.taskId === doneCandidate.id),
-      ).toBe(true);
 
       // Verify GET /api/v1/snapshot includes additive ledgerTags and statusBoard fields.
       const snapRes = await fetch(`${daemon.baseUrl}/api/v1/snapshot`, { headers });
@@ -787,7 +734,6 @@ describe("Single-trunk triage, quote-reply, and status-board backend", () => {
     const { daemon, headers, cleanup } = await startTestDaemon();
     try {
       const ledger = daemon.runtime.store.ledger;
-      const tasksStore = tasksStoreFor(daemon.runtime)!;
 
       // Supervisor-owned Worker ready to land (forked by Main) -> running, not needsYou.
       const supervisorWorker = ledger.createThread({
@@ -869,22 +815,6 @@ describe("Single-trunk triage, quote-reply, and status-board backend", () => {
         sourceEntries: ["e_test"],
       });
 
-      // needs_you task -> needsYou.
-      const createRes = await daemon.extensions.invokeAction("tasks", "create", {
-        title: "Task awaiting human input",
-        target: "global",
-      });
-      const task = (createRes.data as { task: { id: string } }).task;
-      const updateRes = await fetch(`${daemon.baseUrl}/api/v1/mcp/call`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          name: "tasks_update",
-          arguments: { task_id: task.id, state: "needs_you" },
-        }),
-      });
-      expect(updateRes.status).toBe(200);
-
       const res = await fetch(`${daemon.baseUrl}/api/v1/status-board`, { headers });
       expect(res.status).toBe(200);
       const board = (await res.json()) as StatusBoardSnapshot;
@@ -923,8 +853,6 @@ describe("Single-trunk triage, quote-reply, and status-board backend", () => {
       // Real human asks remain in needsYou.
       expect(board.needsYou.some((i) => i.approvalId === approval.id)).toBe(true);
       expect(board.needsYou.some((i) => i.proposalId === proposal.id)).toBe(true);
-      expect(board.needsYou.some((i) => i.taskId === task.id)).toBe(true);
-      expect(tasksStore.listTasks({ state: "needs_you" })).toHaveLength(1);
     } finally {
       await cleanup();
     }
@@ -979,46 +907,6 @@ describe("Single-trunk triage, quote-reply, and status-board backend", () => {
       const landEntry = entries.find((e) => e.kind === "thread_land" && e.threadId === worker.id)!;
       expect(topicsStore.getLedgerTag(forkEntry.seq)?.topicId).toBe(topic.id);
       expect(topicsStore.getLedgerTag(landEntry.seq)?.topicId).toBe(topic.id);
-    } finally {
-      await cleanup();
-    }
-  });
-
-  it("maps needs_you task priorities into canonical Inbox tiers (urgent=10, high/normal=20, low=30)", async () => {
-    const { daemon, headers, cleanup } = await startTestDaemon();
-    try {
-      const created: Record<string, string> = {};
-      for (const level of ["urgent", "high", "normal", "low"] as const) {
-        const createRes = await daemon.extensions.invokeAction("tasks", "create", {
-          title: `Needs input (${level})`,
-          priority: level,
-          target: "global",
-        });
-        const task = (createRes.data as { task: { id: string } }).task;
-        created[level] = task.id;
-        const updateRes = await fetch(`${daemon.baseUrl}/api/v1/mcp/call`, {
-          method: "POST",
-          headers,
-          body: JSON.stringify({
-            name: "tasks_update",
-            arguments: { task_id: task.id, state: "needs_you" },
-          }),
-        });
-        expect(updateRes.status).toBe(200);
-      }
-
-      const inboxRes = await fetch(`${daemon.baseUrl}/api/v1/inbox`, { headers });
-      expect(inboxRes.status).toBe(200);
-      const inbox = (await inboxRes.json()) as InboxSnapshot;
-
-      const byTaskId = new Map(inbox.canonicalItems.map((i) => [i.sourceId, i]));
-      expect(byTaskId.get(created["urgent"]!)?.priority).toBe(10);
-      expect(byTaskId.get(created["high"]!)?.priority).toBe(20);
-      expect(byTaskId.get(created["normal"]!)?.priority).toBe(20);
-      // Unified attention_items uses urgent (10) vs non-urgent notice (20).
-      expect(byTaskId.get(created["low"]!)?.priority).toBe(20);
-      expect(inbox.summary.blocking).toBe(1);
-      expect(inbox.summary.total).toBe(4);
     } finally {
       await cleanup();
     }

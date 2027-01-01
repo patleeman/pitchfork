@@ -2204,7 +2204,7 @@ export class PitchforkRuntime {
     };
     this.#concurrentMain.registerFork(activeTurn.turnId, forkState);
 
-    const forkPreamble = `[Concurrent Main fork at ledger #${humanEntry.seq}: Primary Main is currently mid-turn on an earlier message. Respond directly to the user right now, clarify if needed, fork workers, or sequence work in the global queue via tasks_create/thread_fork. Your reply and actions are recorded on Main's ledger and will automatically merge back into Primary Main's next turn.]`;
+    const forkPreamble = `[Concurrent Main fork at ledger #${humanEntry.seq}: Primary Main is currently mid-turn on an earlier message. Respond directly to the user right now, clarify if needed, or fork workers via thread_fork. Your reply and actions are recorded on Main's ledger and will automatically merge back into Primary Main's next turn.]`;
     const quotePrefix =
       quotedText !== undefined
         ? replyToEntryId !== undefined
@@ -2413,13 +2413,8 @@ export class PitchforkRuntime {
               case "tool_result": {
                 toolCollector.recordResult(event.callId, event.tool, event.ok, event.summary);
                 const toolName = pendingToolNames.get(event.callId) ?? event.tool;
-                if (
-                  event.ok &&
-                  (toolName.endsWith("thread_fork") || toolName.endsWith("tasks_create"))
-                ) {
-                  touchedActions.add(
-                    toolName.endsWith("thread_fork") ? "thread_fork" : "tasks_create",
-                  );
+                if (event.ok && toolName.endsWith("thread_fork")) {
+                  touchedActions.add("thread_fork");
                 }
                 this.#recordActiveTurnToolResult(
                   activeTurn,

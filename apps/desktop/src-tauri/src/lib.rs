@@ -150,7 +150,6 @@ const FORWARDED: &[(&str, &str, &str)] = &[
     ("expand_workbench", "Expand Workbench", "CmdOrCtrl+Shift+Enter"),
     ("command_palette", "Search and Commands", "CmdOrCtrl+K"),
     ("open_inbox", "Inbox", "CmdOrCtrl+Shift+I"),
-    ("open_tasks", "Tasks", "CmdOrCtrl+Shift+T"),
     ("open_wiki", "Tree Wiki", "CmdOrCtrl+Shift+K"),
     ("interrupt", "Interrupt Turn", "CmdOrCtrl+."),
 ];
@@ -217,7 +216,6 @@ fn build_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<Wry>> {
         .separator()
         .item(&item(app, "command_palette")?)
         .item(&item(app, "open_inbox")?)
-        .item(&item(app, "open_tasks")?)
         .item(&item(app, "open_wiki")?)
         .separator()
         .item(&item(app, "interrupt")?)

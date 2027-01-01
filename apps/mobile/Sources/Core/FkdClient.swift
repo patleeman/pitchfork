@@ -765,8 +765,6 @@ public final class FkdClient: Sendable {
                 try await decideApproval(id: approvalId, decision: "deny", reason: "Dismissed by user")
             } else if let proposalId = proposalId?.trimmingCharacters(in: .whitespacesAndNewlines), !proposalId.isEmpty {
                 try await rejectWikiProposal(id: proposalId, reason: "Dismissed by user")
-            } else if let taskId = taskId?.trimmingCharacters(in: .whitespacesAndNewlines), !taskId.isEmpty {
-                try await markTaskDone(id: taskId)
             }
         }
     }
@@ -792,38 +790,6 @@ public final class FkdClient: Sendable {
     public func rejectWikiProposal(id: String, reason: String = "Rejected by user") async throws {
         let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
         _ = try await postRaw("/api/v1/wiki/proposals/\(enc)/reject", body: ["reason": reason])
-    }
-
-    public func taskAction(_ actionId: String, payload: [String: Any]) async throws {
-        let enc = actionId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? actionId
-        let data = try await postRaw("/api/v1/ext/tasks/actions/\(enc)", body: payload)
-        if let parsed = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-           let ok = parsed["ok"] as? Bool, !ok {
-            let msg = (parsed["message"] as? String) ?? "Task action failed"
-            throw FkdAPIError(status: 400, message: msg, route: "POST /api/v1/ext/tasks/actions/\(enc)")
-        }
-    }
-
-    public func runTaskNow(id: String) async throws {
-        do {
-            try await taskAction("run_now", payload: ["id": id])
-        } catch let err as FkdAPIError where err.isMissingRoute {
-            _ = try await postRaw("/api/v1/mcp/call", body: ["name": "tasks_pull", "arguments": ["task_id": id]])
-        }
-    }
-
-    public func markTaskDone(id: String) async throws {
-        do {
-            try await taskAction("mark_done", payload: ["id": id])
-        } catch let err as FkdAPIError where err.isMissingRoute {
-            try await updateTask(id: id, patch: ["state": "done"])
-        }
-    }
-
-    public func updateTask(id: String, patch: [String: Any]) async throws {
-        var args = patch
-        args["task_id"] = id
-        _ = try await postRaw("/api/v1/mcp/call", body: ["name": "tasks_update", "arguments": args])
     }
 
     // MARK: - Blobs & Audio Transcription

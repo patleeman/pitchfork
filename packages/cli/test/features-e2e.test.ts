@@ -1614,7 +1614,7 @@ rl.on("line", (line) => {
     }
   });
 
-  it("runs global task backlog, atomic worker tasks_pull with dependencies, discard release, needs_you Inbox, and durable input queue auto-drain with holds", async () => {
+  it("retires global task-pool MCP tools and preserves composer queue auto-drain with holds and run_now", async () => {
     const dir = makeTempDir();
     const seenMainPrompts: string[] = [];
     const seenSystemInstructions: string[] = [];
@@ -1688,147 +1688,38 @@ rl.on("line", (line) => {
     const client = createHttpPitchforkClient({ baseUrl: daemon.baseUrl, apiToken: "tasks-tok" });
 
     try {
-      // 1. Create tasks with priority & dependency chain: T1 (normal), T2 (urgent, depends on T1), T3 (high).
-      const t1 = (
-        (await client.mcpCallTool!("tasks_create", {
-          title: "Build core schema",
-          priority: "normal",
-          wiki_path: "/projects/alpha/index.md",
-        })) as { task: { id: string } }
-      ).task;
-      const t2 = (
-        (await client.mcpCallTool!("tasks_create", {
-          title: "Deploy release",
-          priority: "urgent",
-          depends_on: [t1.id],
-        })) as { task: { id: string } }
-      ).task;
-      const t3 = (
-        (await client.mcpCallTool!("tasks_create", {
-          title: "Write API tests",
-          priority: "high",
-        })) as { task: { id: string } }
-      ).task;
-
-      // 2. Two parallel workers call `tasks_pull` simultaneously: T3 (high) and T1 (normal) are claimed atomically;
-      //    T2 (urgent) stays blocked because T1 is not done yet! Zero double-claims!
-      const [w1, w2] = await Promise.all([
-        client.forkThread!({
-          title: "W1",
-          goal: "Pull work",
-          role: "worker",
-          prompt: "ready",
-          wikiPaths: ["/root.md"],
-        }),
-        client.forkThread!({
-          title: "W2",
-          goal: "Pull work",
-          role: "worker",
-          prompt: "ready",
-          wikiPaths: ["/root.md"],
-        }),
-      ]);
-      await client.waitThreads!([w1.id, w2.id], 3000);
-      const tok1 = daemon.runtime.tokens.issue({
-        ownerId: w1.id,
-        role: "worker",
-        ownedWikiScopes: [],
+      // 1. All 5 retired global task-pool MCP tools are unregistered.
+      const supTok = daemon.runtime.tokens.issue({
+        ownerId: "main",
+        role: "supervisor",
+        ownedWikiScopes: ["/"],
       });
-      const tok2 = daemon.runtime.tokens.issue({
-        ownerId: w2.id,
-        role: "worker",
-        ownedWikiScopes: [],
-      });
-
-      const [p1, p2] = await Promise.all([
-        daemon.mcp.handleRequest(tok1, {
-          jsonrpc: "2.0",
-          id: 1,
-          method: "tools/call",
-          params: { name: "tasks_pull", arguments: {} },
-        }),
-        daemon.mcp.handleRequest(tok2, {
-          jsonrpc: "2.0",
-          id: 2,
-          method: "tools/call",
-          params: { name: "tasks_pull", arguments: {} },
-        }),
-      ]);
-      const claimed1 = (
-        p1.result as { structuredContent: { task: { id: string; claimedBy: string } | null } }
-      ).structuredContent.task;
-      const claimed2 = (
-        p2.result as { structuredContent: { task: { id: string; claimedBy: string } | null } }
-      ).structuredContent.task;
-      expect(claimed1?.id).toBe(t3.id);
-      expect(claimed2?.id).toBe(t1.id);
-      expect(claimed1?.id).not.toBe(claimed2?.id);
-
-      // Pulling again yields null because T2 is still blocked by T1!
-      const p3 = await daemon.mcp.handleRequest(tok1, {
+      const toolsResp = await daemon.mcp.handleRequest(supTok, {
         jsonrpc: "2.0",
-        id: 3,
-        method: "tools/call",
-        params: { name: "tasks_pull", arguments: {} },
+        id: 1,
+        method: "tools/list",
       });
-      expect(
-        (p3.result as { structuredContent: { task: unknown } }).structuredContent.task,
-      ).toBeNull();
-
-      // 3. Discarding w1 automatically releases T3 back to `open` (`claimedBy: null`)!
-      await client.discardThread(w1.id, "Worker crashed");
-      const afterDiscard = (await client.mcpCallTool!("tasks_list", { state: "open" })) as {
-        tasks: { id: string; claimedBy: string | null }[];
-      };
-      expect(afterDiscard.tasks.find((t) => t.id === t3.id)?.claimedBy).toBeNull();
-
-      // 4. Completing T1 unblocks T2 (urgent), which is now pulled first!
-      await client.mcpCallTool!("tasks_update", { task_id: t1.id, state: "done" });
-      const p4 = await daemon.mcp.handleRequest(tok2, {
-        jsonrpc: "2.0",
-        id: 4,
-        method: "tools/call",
-        params: { name: "tasks_pull", arguments: {} },
-      });
-      expect(
-        (p4.result as { structuredContent: { task: { id: string } | null } }).structuredContent.task
-          ?.id,
-      ).toBe(t2.id);
-
-      // 5. Marking T2 `needs_you` surfaces directly in attention_items!
-      await client.mcpCallTool!("tasks_update", {
-        task_id: t2.id,
-        state: "needs_you",
-        notes: "Need prod sign-off",
-      });
-      const attAfterNeeds = daemon.runtime.store.ledger
-        .listAttentionItems({ status: "open" })
-        .find((i) => i.source === "tasks" && i.dedupeKey === `task:${t2.id}`);
-      expect(attAfterNeeds).toBeDefined();
-      expect((await client.invokeExtensionAction!("tasks", "mark_done", { id: t2.id })).ok).toBe(
-        true,
+      const toolNames = ((toolsResp.result as { tools: Array<{ name: string }> }).tools ?? []).map(
+        (t) => t.name,
       );
-      expect(
-        daemon.runtime.store.ledger
-          .listAttentionItems({ status: "open" })
-          .some((i) => i.id === attAfterNeeds!.id),
-      ).toBe(false);
-      await client.discardThread(w2.id, "done");
+      for (const retired of [
+        "tasks_list",
+        "tasks_create",
+        "tasks_update",
+        "tasks_delete",
+        "tasks_pull",
+      ]) {
+        expect(toolNames).not.toContain(retired);
+      }
 
-      // 6. Durable Input Queue while `main` is busy:
+      // 2. Composer Queue while `main` is busy:
       //    Start slow main turn -> enqueue 1 auto-advance follow-up + 1 held item -> release slow turn ->
       //    unheld follow-up auto-drains, held stays parked until `run_now`!
       const slowMainPromise = client.sendMain("HOLD_MAIN_BUSY");
       await new Promise((r) => setTimeout(r, 30));
 
-      // Verify hydration.extend kept volatile Global Task Queue out of static systemInstructions
-      // (preserving KV prefix caches) and placed it into dynamic hydrationInput.extraSections instead!
       expect(seenSystemInstructions.some((s) => s.includes("# Global Task Queue"))).toBe(false);
-      expect(
-        seenHydrationSections.some(
-          (s) => s.includes("# Global Task Queue") && s.includes("tasks_pull"),
-        ),
-      ).toBe(true);
+      expect(seenHydrationSections.some((s) => s.includes("# Global Task Queue"))).toBe(false);
 
       const enqAuto = await fetch(`${daemon.baseUrl}/ext/tasks/enqueue`, {
         method: "POST",
@@ -1837,7 +1728,6 @@ rl.on("line", (line) => {
           ownerId: "main",
           text: "FOLLOWUP_AUTO",
           held: false,
-          ephemeral: true,
         }),
       });
       expect(enqAuto.status).toBe(200);
@@ -1850,11 +1740,10 @@ rl.on("line", (line) => {
           ownerId: "main",
           text: "FOLLOWUP_HELD",
           held: true,
-          ephemeral: false,
         }),
       });
       expect(enqHeld.status).toBe(200);
-      const heldTaskId = ((await enqHeld.json()) as { task: { id: string } }).task.id;
+      const heldItemId = ((await enqHeld.json()) as { item: { id: string } }).item.id;
 
       // Release slow main turn -> FOLLOWUP_AUTO auto-drains cleanly, FOLLOWUP_HELD stays parked!
       releaseSlowMain?.();
@@ -1865,7 +1754,7 @@ rl.on("line", (line) => {
       expect(seenMainPrompts.some((p) => p.includes("FOLLOWUP_HELD"))).toBe(false);
 
       // Run Now on held item promotes and dispatches it immediately!
-      await client.invokeExtensionAction!("tasks", "run_now", { id: heldTaskId });
+      await client.invokeExtensionAction!("tasks", "run_now", { id: heldItemId });
       await new Promise((r) => setTimeout(r, 120));
       expect(seenMainPrompts.some((p) => p.includes("FOLLOWUP_HELD"))).toBe(true);
     } finally {

@@ -1,6 +1,6 @@
 import type { TriageMode } from "./settings.js";
 
-export type LedgerTagRouting = "stay_main" | "route_branch" | "auto_fork" | "capture_queued";
+export type LedgerTagRouting = "stay_main" | "route_branch" | "auto_fork";
 
 export type LedgerTagSource = "decision" | "human";
 

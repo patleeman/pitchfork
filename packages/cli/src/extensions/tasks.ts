@@ -12,7 +12,7 @@ import type {
   ThreadId,
   ThreadRecord,
 } from "@pitchfork/core";
-import { isBlobHash, isThreadId } from "@pitchfork/core";
+import { isBlobHash } from "@pitchfork/core";
 import type { ExtensionApi, PitchforkExtension, PitchforkRuntime } from "@pitchfork/runtime";
 import { topicsStoreFor } from "./topics.js";
 
@@ -31,22 +31,6 @@ export interface EnqueueMessageInput {
 }
 
 export interface TasksStoreHandle {
-  listTasks(filter?: {
-    readonly state?: TaskState;
-    readonly ownerId?: OwnerId | "global" | "any";
-    readonly wikiPath?: string;
-    readonly unclaimedOnly?: boolean;
-    readonly includeDone?: boolean;
-    readonly includeEphemeral?: boolean;
-    readonly limit?: number;
-  }): GlobalTaskRecord[];
-  createQueuedTaskForLedgerSeq(input: {
-    readonly ledgerSeq: number;
-    readonly title: string;
-    readonly notes?: string;
-    readonly topicId?: string;
-    readonly topicTitle?: string;
-  }): GlobalTaskRecord;
   listQueuedMessages(ownerId: OwnerId): QueuedMessageItem[];
   listAllQueuedMessages(): Record<string, QueuedMessageItem[]>;
   hasUnheldQueuedMessages(ownerId: OwnerId): boolean;
@@ -94,7 +78,11 @@ export interface TasksStoreHandle {
     readonly groupId: string;
     readonly items: QueuedMessageItem[];
   };
-  ungroupQueuedMessages(input: { readonly id?: string; readonly groupId?: string }): {
+  ungroupQueuedMessages(input: {
+    readonly id?: string;
+    readonly groupId?: string;
+    readonly ownerId?: OwnerId;
+  }): {
     readonly ownerId: OwnerId;
     readonly items: QueuedMessageItem[];
   } | null;
@@ -112,7 +100,7 @@ export function tasksStoreFor(runtime: PitchforkRuntime): TasksStoreHandle | und
   return taskHandles.get(runtime);
 }
 
-export type TaskState = "open" | "in_progress" | "needs_you" | "done";
+export type QueuedMessageState = "open" | "in_progress";
 
 export interface TaskMessageMeta {
   readonly provider?: string;
@@ -125,21 +113,13 @@ export interface TaskMessageMeta {
   readonly triageDecision?: QueuedTriageDecision;
 }
 
-export interface GlobalTaskRecord {
+export interface QueuedMessageRecord {
   readonly id: string;
-  readonly title: string;
-  readonly notes: string;
-  readonly state: TaskState;
-  readonly priority: number;
-  readonly ownerId: OwnerId | null;
-  readonly claimedBy: OwnerId | null;
-  readonly wikiPath: string | null;
-  readonly parentTaskId: string | null;
-  readonly dependsOn: readonly string[];
-  readonly queueOrder: number | null;
+  readonly ownerId: OwnerId;
+  readonly text: string;
+  readonly state: QueuedMessageState;
+  readonly queueOrder: number;
   readonly held: boolean;
-  readonly ephemeral: boolean;
-  readonly ledgerSeq: number | null;
   readonly attachments: readonly BlobHash[];
   readonly provider?: string;
   readonly model?: string;
@@ -151,43 +131,44 @@ export interface GlobalTaskRecord {
   readonly triageDecision?: QueuedTriageDecision;
   readonly createdAt: string;
   readonly updatedAt: string;
-  readonly closedAt: string | null;
 }
 
 export interface OwnerQueueSettings {
   readonly ownerId: OwnerId;
   readonly autoAdvance: boolean;
-  readonly autoPullGlobal: boolean;
   readonly pausedReason: string | null;
   readonly activeTaskId: string | null;
 }
 
-interface RawTaskRow {
+interface RawQueuedRow {
+  id: string;
+  owner_id: string;
+  text: string;
+  state: QueuedMessageState;
+  queue_order: number;
+  held: number;
+  attachments_json: string;
+  meta_json: string;
+  created_at: string;
+  updated_at: string;
+}
+
+interface RawLegacyTaskRow {
   id: string;
   title: string;
   notes: string;
-  state: TaskState;
-  priority: number;
-  owner_id: string | null;
-  claimed_by: string | null;
-  wiki_path: string | null;
-  parent_task_id: string | null;
-  depends_on_json: string;
+  owner_id: string;
   queue_order: number | null;
   held: number;
-  ephemeral: number;
-  ledger_seq?: number | null;
   attachments_json: string;
   meta_json?: string | null;
   created_at: string;
   updated_at: string;
-  closed_at: string | null;
 }
 
 interface RawQueueSettingsRow {
   owner_id: string;
   auto_advance: number;
-  auto_pull_global: number;
   paused_reason: string | null;
   active_task_id: string | null;
 }
@@ -275,39 +256,58 @@ function parseMetaJson(raw: string | null | undefined): TaskMessageMeta {
   }
 }
 
-function extractTaskMeta(task: GlobalTaskRecord): TaskMessageMeta {
+function sanitizeMeta(meta?: TaskMessageMeta): TaskMessageMeta {
+  if (!meta) return {};
+  const sanitizedTriage =
+    meta.triageDecision !== undefined ? sanitizeTriageDecision(meta.triageDecision) : undefined;
   return {
-    ...(task.provider !== undefined ? { provider: task.provider } : {}),
-    ...(task.model !== undefined ? { model: task.model } : {}),
-    ...(task.reasoningLevel !== undefined ? { reasoningLevel: task.reasoningLevel } : {}),
-    ...(task.replyToEntryId !== undefined ? { replyToEntryId: task.replyToEntryId } : {}),
-    ...(task.quotedText !== undefined ? { quotedText: task.quotedText } : {}),
-    ...(task.groupId !== undefined ? { groupId: task.groupId } : {}),
-    ...(task.topicId !== undefined ? { topicId: task.topicId } : {}),
-    ...(task.triageDecision !== undefined ? { triageDecision: task.triageDecision } : {}),
+    ...(meta.provider !== undefined ? { provider: meta.provider } : {}),
+    ...(meta.model !== undefined ? { model: meta.model } : {}),
+    ...(meta.reasoningLevel !== undefined ? { reasoningLevel: meta.reasoningLevel } : {}),
+    ...(meta.replyToEntryId !== undefined ? { replyToEntryId: meta.replyToEntryId } : {}),
+    ...(meta.quotedText !== undefined ? { quotedText: meta.quotedText.slice(0, 500) } : {}),
+    ...(meta.groupId !== undefined && meta.groupId.trim().length > 0
+      ? { groupId: meta.groupId.trim().slice(0, 64) }
+      : {}),
+    ...(meta.topicId !== undefined && meta.topicId.trim().length > 0
+      ? { topicId: meta.topicId.trim() }
+      : {}),
+    ...(sanitizedTriage !== undefined ? { triageDecision: sanitizedTriage } : {}),
   };
 }
 
-function hydrateTask(r: RawTaskRow): GlobalTaskRecord {
+function extractMeta(item: QueuedMessageRecord): TaskMessageMeta {
+  return {
+    ...(item.provider !== undefined ? { provider: item.provider } : {}),
+    ...(item.model !== undefined ? { model: item.model } : {}),
+    ...(item.reasoningLevel !== undefined ? { reasoningLevel: item.reasoningLevel } : {}),
+    ...(item.replyToEntryId !== undefined ? { replyToEntryId: item.replyToEntryId } : {}),
+    ...(item.quotedText !== undefined ? { quotedText: item.quotedText } : {}),
+    ...(item.groupId !== undefined ? { groupId: item.groupId } : {}),
+    ...(item.topicId !== undefined ? { topicId: item.topicId } : {}),
+    ...(item.triageDecision !== undefined ? { triageDecision: item.triageDecision } : {}),
+  };
+}
+
+function hydrateQueued(r: RawQueuedRow): QueuedMessageRecord {
   const meta = parseMetaJson(r.meta_json);
+  let rawAttachments: string[] = [];
+  try {
+    const parsed = JSON.parse(r.attachments_json) as unknown;
+    if (Array.isArray(parsed)) {
+      rawAttachments = parsed.filter((x): x is string => typeof x === "string");
+    }
+  } catch {
+    rawAttachments = [];
+  }
   return {
     id: r.id,
-    title: r.title,
-    notes: r.notes,
+    ownerId: r.owner_id as OwnerId,
+    text: r.text,
     state: r.state,
-    priority: r.priority,
-    ownerId: r.owner_id ? (r.owner_id as OwnerId) : null,
-    claimedBy: r.claimed_by ? (r.claimed_by as OwnerId) : null,
-    wikiPath: r.wiki_path,
-    parentTaskId: r.parent_task_id,
-    dependsOn: JSON.parse(r.depends_on_json) as string[],
     queueOrder: r.queue_order,
     held: r.held === 1,
-    ephemeral: r.ephemeral === 1,
-    ledgerSeq: typeof r.ledger_seq === "number" ? r.ledger_seq : null,
-    attachments: (JSON.parse(r.attachments_json) as string[]).filter((b): b is BlobHash =>
-      isBlobHash(b),
-    ),
+    attachments: rawAttachments.filter((b): b is BlobHash => isBlobHash(b)),
     ...(meta.provider !== undefined ? { provider: meta.provider } : {}),
     ...(meta.model !== undefined ? { model: meta.model } : {}),
     ...(meta.reasoningLevel !== undefined ? { reasoningLevel: meta.reasoningLevel } : {}),
@@ -318,135 +318,185 @@ function hydrateTask(r: RawTaskRow): GlobalTaskRecord {
     ...(meta.triageDecision !== undefined ? { triageDecision: meta.triageDecision } : {}),
     createdAt: r.created_at,
     updatedAt: r.updated_at,
-    closedAt: r.closed_at,
   };
 }
 
-function toQueuedMessageItem(task: GlobalTaskRecord): QueuedMessageItem {
+function toQueuedMessageItem(item: QueuedMessageRecord): QueuedMessageItem {
   return {
-    id: task.id,
-    text: task.ephemeral && task.notes ? `${task.title}\n\n${task.notes}` : task.title,
-    createdAt: task.createdAt,
-    ...(task.reasoningLevel !== undefined ? { reasoningLevel: task.reasoningLevel } : {}),
-    ...(task.attachments.length > 0 ? { attachments: task.attachments } : {}),
-    ...(task.replyToEntryId !== undefined ? { replyToEntryId: task.replyToEntryId } : {}),
-    ...(task.quotedText !== undefined ? { quotedText: task.quotedText } : {}),
-    ...(task.held ? { held: true } : {}),
-    ...(task.groupId !== undefined ? { groupId: task.groupId } : {}),
-    ...(task.topicId !== undefined ? { topicId: task.topicId } : {}),
-    ...(task.triageDecision !== undefined ? { triageDecision: task.triageDecision } : {}),
+    id: item.id,
+    text: item.text,
+    createdAt: item.createdAt,
+    ...(item.reasoningLevel !== undefined ? { reasoningLevel: item.reasoningLevel } : {}),
+    ...(item.attachments.length > 0 ? { attachments: item.attachments } : {}),
+    ...(item.replyToEntryId !== undefined ? { replyToEntryId: item.replyToEntryId } : {}),
+    ...(item.quotedText !== undefined ? { quotedText: item.quotedText } : {}),
+    ...(item.held ? { held: true } : {}),
+    ...(item.groupId !== undefined ? { groupId: item.groupId } : {}),
+    ...(item.topicId !== undefined ? { topicId: item.topicId } : {}),
+    ...(item.triageDecision !== undefined ? { triageDecision: item.triageDecision } : {}),
   };
 }
 
-function parsePriority(raw: unknown, fallback = 100): number {
-  if (typeof raw === "number" && Number.isFinite(raw)) {
-    return Math.max(1, Math.min(999, Math.floor(raw)));
+function rollbackQuietly(db: ReturnType<ExtensionApi["openSqlite"]>): void {
+  try {
+    db.exec("ROLLBACK");
+  } catch (err) {
+    // Transaction may already be aborted by SQLite after a constraint/I/O error.
+    if (err instanceof Error && err.message.includes("no transaction is active")) return;
+    console.warn("[tasks] rollback failed:", err);
   }
-  if (typeof raw === "string") {
-    const lower = raw.trim().toLowerCase();
-    if (lower === "urgent" || lower === "p0") return 10;
-    if (lower === "high" || lower === "p1") return 50;
-    if (lower === "normal" || lower === "medium" || lower === "p2") return 100;
-    if (lower === "low" || lower === "p3") return 200;
-    const n = Number(lower);
-    if (Number.isFinite(n)) return Math.max(1, Math.min(999, Math.floor(n)));
-  }
-  return fallback;
-}
-
-function formatPriorityLabel(p: number): string {
-  if (p <= 20) return "urgent";
-  if (p <= 60) return "high";
-  if (p <= 120) return "normal";
-  return "low";
-}
-
-function formatQueuedPrompt(task: GlobalTaskRecord): string {
-  if (task.ephemeral) {
-    return task.notes ? `${task.title}\n\n${task.notes}` : task.title;
-  }
-  const lines = [`[Task ${task.id} · ${formatPriorityLabel(task.priority)}]: ${task.title}`];
-  if (task.wikiPath) lines.push(`Scope: ${task.wikiPath}`);
-  if (task.notes.trim().length > 0) {
-    lines.push("", task.notes.trim());
-  }
-  lines.push(
-    "",
-    `When finished, call \`tasks_update\` with \`task_id: "${task.id}"\` and \`state: "done"\` (or \`state: "needs_you"\` if you need user input).`,
-  );
-  return lines.join("\n");
 }
 
 /**
- * Built-in `tasks` extension:
- * Unified durable Global Task System + Per-Owner Input Queue:
- * - One SQLite `tasks` table stores both durable backlog tasks (global pool or owner-queued)
- *   and transient (`ephemeral = 1`) busy-thread input queue follow-ups.
- * - Supports priorities, `held` items, `depends_on` prerequisites, pause/resume auto-advance,
- *   and optional `auto_pull_global` on idle.
- * - Exposes atomic `tasks_pull` so `main` or any worker can claim the next ready task safely
- *   when available without double-claiming.
- * - Releases claimed tasks automatically if a worker thread is discarded.
+ * Ensures the clean `queued_messages` and `queue_settings` schema exists and atomically
+ * migrates any legacy `tasks` table inside a single `BEGIN IMMEDIATE ... COMMIT` transaction.
+ *
+ * Legacy durable task-pool rows (`ephemeral = 0` or `owner_id IS NULL`) and closed rows are
+ * intentionally dropped; only open composer follow-ups (`owner_id IS NOT NULL AND ephemeral = 1
+ * AND state = 'open'`) carry over so old backlog items never leak into composer trays.
+ */
+function initializeAndMigrateQueueDb(db: ReturnType<ExtensionApi["openSqlite"]>): void {
+  const hasTable = (name: string): boolean => {
+    const row = db
+      .prepare("SELECT 1 AS hit FROM sqlite_master WHERE type = 'table' AND name = ?")
+      .get(name) as { hit: number } | undefined;
+    return row !== undefined;
+  };
+
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS queued_messages (
+        id               TEXT PRIMARY KEY,
+        owner_id         TEXT NOT NULL,
+        text             TEXT NOT NULL,
+        state            TEXT NOT NULL CHECK (state IN ('open', 'in_progress')) DEFAULT 'open',
+        queue_order      INTEGER NOT NULL DEFAULT 0,
+        held             INTEGER NOT NULL DEFAULT 0,
+        attachments_json TEXT NOT NULL DEFAULT '[]',
+        meta_json        TEXT NOT NULL DEFAULT '{}',
+        created_at       TEXT NOT NULL,
+        updated_at       TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_queued_messages_owner
+        ON queued_messages(owner_id, state, held, queue_order, created_at);
+    `);
+
+    if (hasTable("tasks")) {
+      const legacyCols = db.prepare("PRAGMA table_info(tasks)").all() as unknown as {
+        name: string;
+      }[];
+      const hasMetaJson = legacyCols.some((c) => c.name === "meta_json");
+      const metaSelect = hasMetaJson ? "meta_json" : "'{}' AS meta_json";
+      const rows = db
+        .prepare(
+          `SELECT id, title, notes, owner_id, queue_order, held, attachments_json, ${metaSelect},
+                  created_at, updated_at
+           FROM tasks
+           WHERE owner_id IS NOT NULL AND ephemeral = 1 AND state = 'open'
+           ORDER BY owner_id ASC, COALESCE(queue_order, 999999999) ASC, priority ASC, created_at ASC`,
+        )
+        .all() as unknown as RawLegacyTaskRow[];
+
+      const insertStmt = db.prepare(
+        `INSERT OR IGNORE INTO queued_messages (
+           id, owner_id, text, state, queue_order, held, attachments_json, meta_json,
+           created_at, updated_at
+         ) VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)`,
+      );
+      const nextOrderByOwner = new Map<string, number>();
+      for (const r of rows) {
+        const ord = nextOrderByOwner.get(r.owner_id) ?? 0;
+        nextOrderByOwner.set(r.owner_id, ord + 1);
+        const text = r.notes && r.notes.length > 0 ? `${r.title}\n\n${r.notes}` : r.title;
+        insertStmt.run(
+          r.id,
+          r.owner_id,
+          text,
+          ord,
+          r.held === 1 ? 1 : 0,
+          r.attachments_json || "[]",
+          r.meta_json || "{}",
+          r.created_at,
+          r.updated_at,
+        );
+      }
+      // Dropping the table also removes all legacy indexes (idx_tasks_queue, idx_tasks_pool, etc.).
+      db.exec("DROP TABLE tasks");
+    }
+
+    if (!hasTable("queue_settings")) {
+      db.exec(`
+        CREATE TABLE queue_settings (
+          owner_id       TEXT PRIMARY KEY,
+          auto_advance   INTEGER NOT NULL DEFAULT 1,
+          paused_reason  TEXT NULL,
+          active_task_id TEXT NULL
+        );
+      `);
+    } else {
+      const settingsCols = db.prepare("PRAGMA table_info(queue_settings)").all() as unknown as {
+        name: string;
+      }[];
+      if (settingsCols.some((c) => c.name === "auto_pull_global")) {
+        db.exec(`
+          CREATE TABLE queue_settings_new (
+            owner_id       TEXT PRIMARY KEY,
+            auto_advance   INTEGER NOT NULL DEFAULT 1,
+            paused_reason  TEXT NULL,
+            active_task_id TEXT NULL
+          );
+          INSERT INTO queue_settings_new (owner_id, auto_advance, paused_reason, active_task_id)
+          SELECT owner_id,
+                 auto_advance,
+                 paused_reason,
+                 CASE
+                   WHEN active_task_id IS NOT NULL
+                    AND EXISTS (SELECT 1 FROM queued_messages WHERE id = queue_settings.active_task_id)
+                   THEN active_task_id
+                   ELSE NULL
+                 END
+          FROM queue_settings;
+          DROP TABLE queue_settings;
+          ALTER TABLE queue_settings_new RENAME TO queue_settings;
+        `);
+      } else {
+        db.exec(`
+          UPDATE queue_settings
+          SET active_task_id = NULL
+          WHERE active_task_id IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM queued_messages WHERE id = queue_settings.active_task_id)
+        `);
+      }
+    }
+
+    db.exec("COMMIT");
+  } catch (err) {
+    rollbackQuietly(db);
+    throw err;
+  }
+}
+
+/**
+ * Built-in `tasks` extension — per-owner composer send-next message queue.
+ *
+ * Keeps queued and held chat messages isolated per owner (`main` or a thread ID) with
+ * reorder, batch grouping, fork-now, send-now preemption, and pause/resume auto-advance.
+ * Deferred multi-step work lives in Projects, Pages, or scheduled wakeups — there is no
+ * global backlog or agent claiming pool.
  */
 export function createTasksExtension(): PitchforkExtension {
   return {
     id: "tasks",
-    name: "Global Tasks & Queue",
-    version: "0.1.0",
+    name: "Composer Queue",
+    version: "0.2.0",
     description:
-      "Unified global task backlog, durable input queue with hold/reorder/auto-advance, and atomic agent task pulling.",
+      "Per-owner composer send-next message queue with hold, reorder, grouping, and auto-advance.",
 
     setup(api: ExtensionApi) {
       const db = api.openSqlite("tasks");
-      db.exec(`
-        CREATE TABLE IF NOT EXISTS tasks (
-          id               TEXT PRIMARY KEY,
-          title            TEXT NOT NULL,
-          notes            TEXT NOT NULL DEFAULT '',
-          state            TEXT NOT NULL CHECK (state IN ('open', 'in_progress', 'needs_you', 'done')) DEFAULT 'open',
-          priority         INTEGER NOT NULL DEFAULT 100,
-          owner_id         TEXT NULL,
-          claimed_by       TEXT NULL,
-          wiki_path        TEXT NULL,
-          parent_task_id   TEXT NULL,
-          depends_on_json  TEXT NOT NULL DEFAULT '[]',
-          queue_order      INTEGER NULL,
-          held             INTEGER NOT NULL DEFAULT 0,
-          ephemeral        INTEGER NOT NULL DEFAULT 0,
-          ledger_seq       INTEGER NULL,
-          attachments_json TEXT NOT NULL DEFAULT '[]',
-          meta_json        TEXT NOT NULL DEFAULT '{}',
-          created_at       TEXT NOT NULL,
-          updated_at       TEXT NOT NULL,
-          closed_at        TEXT NULL
-        );
-
-        CREATE INDEX IF NOT EXISTS idx_tasks_queue
-          ON tasks(owner_id, state, held, queue_order, priority, created_at);
-        CREATE INDEX IF NOT EXISTS idx_tasks_pool
-          ON tasks(state, held, priority, created_at);
-
-        CREATE TABLE IF NOT EXISTS queue_settings (
-          owner_id         TEXT PRIMARY KEY,
-          auto_advance     INTEGER NOT NULL DEFAULT 1,
-          auto_pull_global INTEGER NOT NULL DEFAULT 0,
-          paused_reason    TEXT NULL,
-          active_task_id   TEXT NULL
-        );
-      `);
-
-      const existingColumns = db.prepare("PRAGMA table_info(tasks)").all() as unknown as {
-        name: string;
-      }[];
-      if (!existingColumns.some((col) => col.name === "meta_json")) {
-        db.exec("ALTER TABLE tasks ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'");
-      }
-      if (!existingColumns.some((col) => col.name === "ledger_seq")) {
-        db.exec("ALTER TABLE tasks ADD COLUMN ledger_seq INTEGER NULL");
-      }
-      db.exec(
-        "CREATE INDEX IF NOT EXISTS idx_tasks_ledger_seq ON tasks(ledger_seq) WHERE ledger_seq IS NOT NULL",
-      );
+      initializeAndMigrateQueueDb(db);
 
       const drainingOwners = new Set<OwnerId>();
       const preemptingOwners = new Set<OwnerId>();
@@ -469,20 +519,12 @@ export function createTasksExtension(): PitchforkExtension {
             key: "autoAdvance",
             label: "Auto-advance input queue",
             description:
-              "Automatically run the next unheld queued item when Main or a Worker becomes idle.",
+              "Automatically send the next unheld queued message when Main or a Worker becomes idle.",
             type: "boolean",
             default: true,
           },
-          {
-            key: "autoPullGlobal",
-            label: "Auto-pull global backlog",
-            description:
-              "Automatically pull the top ready task from the global backlog when Main is idle.",
-            type: "boolean",
-            default: false,
-          },
         ],
-        "Default queue auto-advance and global backlog pulling behavior stored in settings.json.",
+        "Default composer queue auto-advance behavior stored in settings.json.",
       );
 
       api.settings.onChange(() => {
@@ -490,16 +532,16 @@ export function createTasksExtension(): PitchforkExtension {
         api.emitUpdate("queue");
       });
 
-      const listOwnerQueue = (ownerId: OwnerId): GlobalTaskRecord[] => {
+      const listOwnerQueue = (ownerId: OwnerId): QueuedMessageRecord[] => {
         if (stopped) return [];
         const rows = db
           .prepare(
-            `SELECT * FROM tasks
+            `SELECT * FROM queued_messages
              WHERE owner_id = ? AND state = 'open'
-             ORDER BY COALESCE(queue_order, 999999999) ASC, priority ASC, created_at ASC`,
+             ORDER BY queue_order ASC, created_at ASC`,
           )
-          .all(ownerId) as unknown as RawTaskRow[];
-        return rows.map(hydrateTask);
+          .all(ownerId) as unknown as RawQueuedRow[];
+        return rows.map(hydrateQueued);
       };
 
       const listQueuedMessages = (ownerId: OwnerId): QueuedMessageItem[] => {
@@ -511,18 +553,17 @@ export function createTasksExtension(): PitchforkExtension {
         if (stopped) return {};
         const rows = db
           .prepare(
-            `SELECT * FROM tasks
-             WHERE owner_id IS NOT NULL AND state = 'open'
-             ORDER BY COALESCE(queue_order, 999999999) ASC, priority ASC, created_at ASC`,
+            `SELECT * FROM queued_messages
+             WHERE state = 'open'
+             ORDER BY owner_id ASC, queue_order ASC, created_at ASC`,
           )
-          .all() as unknown as RawTaskRow[];
+          .all() as unknown as RawQueuedRow[];
         const out: Record<string, QueuedMessageItem[]> = {};
         for (const raw of rows) {
-          const task = hydrateTask(raw);
-          if (!task.ownerId) continue;
-          const list = out[task.ownerId] ?? [];
-          list.push(toQueuedMessageItem(task));
-          out[task.ownerId] = list;
+          const item = hydrateQueued(raw);
+          const list = out[item.ownerId] ?? [];
+          list.push(toQueuedMessageItem(item));
+          out[item.ownerId] = list;
         }
         return out;
       };
@@ -531,17 +572,14 @@ export function createTasksExtension(): PitchforkExtension {
         if (stopped) return false;
         const row = db
           .prepare(
-            "SELECT 1 AS hit FROM tasks WHERE owner_id = ? AND state = 'open' AND held = 0 LIMIT 1",
+            "SELECT 1 AS hit FROM queued_messages WHERE owner_id = ? AND state = 'open' AND held = 0 LIMIT 1",
           )
           .get(ownerId) as { hit: number } | undefined;
         return row !== undefined;
       };
 
-      let syncNeedsYouAttention = () => {};
-
       const emitChanged = (affectedOwners?: readonly (OwnerId | null | undefined)[]) => {
         if (stopped) return;
-        syncNeedsYouAttention();
         api.emitUpdate("tasks");
         api.emitUpdate("queue");
         api.runtime.emitStatusBoardUpdated();
@@ -557,11 +595,16 @@ export function createTasksExtension(): PitchforkExtension {
         }
       };
 
-      const getTask = (id: string): GlobalTaskRecord | null => {
-        const row = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id) as
-          | RawTaskRow
-          | undefined;
-        return row ? hydrateTask(row) : null;
+      const getMessage = (id: string, ownerId?: OwnerId): QueuedMessageRecord | null => {
+        if (stopped) return null;
+        const row = (
+          ownerId
+            ? db
+                .prepare("SELECT * FROM queued_messages WHERE id = ? AND owner_id = ?")
+                .get(id, ownerId)
+            : db.prepare("SELECT * FROM queued_messages WHERE id = ?").get(id)
+        ) as RawQueuedRow | undefined;
+        return row ? hydrateQueued(row) : null;
       };
 
       const getQueueSettings = (ownerId: OwnerId): OwnerQueueSettings => {
@@ -569,12 +612,11 @@ export function createTasksExtension(): PitchforkExtension {
           return {
             ownerId,
             autoAdvance: false,
-            autoPullGlobal: false,
             pausedReason: "shutting down",
             activeTaskId: null,
           };
         }
-        const defaults = api.settings.get<{ autoAdvance?: boolean; autoPullGlobal?: boolean }>();
+        const defaults = api.settings.get<{ autoAdvance?: boolean }>();
         const row = db.prepare("SELECT * FROM queue_settings WHERE owner_id = ?").get(ownerId) as
           | RawQueueSettingsRow
           | undefined;
@@ -582,7 +624,6 @@ export function createTasksExtension(): PitchforkExtension {
           return {
             ownerId,
             autoAdvance: defaults.autoAdvance !== false,
-            autoPullGlobal: defaults.autoPullGlobal === true,
             pausedReason: null,
             activeTaskId: null,
           };
@@ -590,7 +631,6 @@ export function createTasksExtension(): PitchforkExtension {
         return {
           ownerId: row.owner_id as OwnerId,
           autoAdvance: row.auto_advance === 1,
-          autoPullGlobal: row.auto_pull_global === 1,
           pausedReason: row.paused_reason,
           activeTaskId: row.active_task_id,
         };
@@ -604,327 +644,101 @@ export function createTasksExtension(): PitchforkExtension {
         const next: OwnerQueueSettings = {
           ownerId,
           autoAdvance: patch.autoAdvance ?? cur.autoAdvance,
-          autoPullGlobal: patch.autoPullGlobal ?? cur.autoPullGlobal,
           pausedReason: patch.pausedReason !== undefined ? patch.pausedReason : cur.pausedReason,
           activeTaskId: patch.activeTaskId !== undefined ? patch.activeTaskId : cur.activeTaskId,
         };
         db.prepare(
-          `INSERT INTO queue_settings (owner_id, auto_advance, auto_pull_global, paused_reason, active_task_id)
-           VALUES (?, ?, ?, ?, ?)
+          `INSERT INTO queue_settings (owner_id, auto_advance, paused_reason, active_task_id)
+           VALUES (?, ?, ?, ?)
            ON CONFLICT(owner_id) DO UPDATE SET
              auto_advance = excluded.auto_advance,
-             auto_pull_global = excluded.auto_pull_global,
              paused_reason = excluded.paused_reason,
              active_task_id = excluded.active_task_id`,
-        ).run(
-          ownerId,
-          next.autoAdvance ? 1 : 0,
-          next.autoPullGlobal ? 1 : 0,
-          next.pausedReason,
-          next.activeTaskId,
-        );
+        ).run(ownerId, next.autoAdvance ? 1 : 0, next.pausedReason, next.activeTaskId);
         return next;
       };
 
       const nextQueueOrder = (ownerId: OwnerId): number => {
         const row = db
           .prepare(
-            "SELECT COALESCE(MAX(queue_order), -1) + 1 AS next_ord FROM tasks WHERE owner_id = ? AND state = 'open'",
+            "SELECT COALESCE(MAX(queue_order), -1) + 1 AS next_ord FROM queued_messages WHERE owner_id = ? AND state = 'open'",
           )
           .get(ownerId) as { next_ord: number } | undefined;
         return row?.next_ord ?? 0;
-      };
-
-      const areDependenciesSatisfied = (task: GlobalTaskRecord): boolean => {
-        if (task.dependsOn.length === 0) return true;
-        for (const depId of task.dependsOn) {
-          const dep = getTask(depId);
-          if (!dep || dep.state !== "done") return false;
-        }
-        return true;
-      };
-
-      const listTasks = (filter?: {
-        readonly state?: TaskState;
-        readonly ownerId?: OwnerId | "global" | "any";
-        readonly wikiPath?: string;
-        readonly unclaimedOnly?: boolean;
-        readonly includeDone?: boolean;
-        readonly includeEphemeral?: boolean;
-        readonly limit?: number;
-      }): GlobalTaskRecord[] => {
-        if (stopped) return [];
-        const clauses: string[] = [];
-        const params: (string | number)[] = [];
-
-        if (!filter?.includeEphemeral) {
-          clauses.push("(ephemeral = 0 OR state = 'open' OR state = 'in_progress')");
-        }
-        if (filter?.state) {
-          clauses.push("state = ?");
-          params.push(filter.state);
-        } else if (filter?.includeDone === false) {
-          clauses.push("state != 'done'");
-        }
-        if (filter?.ownerId === "global") {
-          clauses.push("owner_id IS NULL");
-        } else if (filter?.ownerId && filter.ownerId !== "any") {
-          clauses.push("owner_id = ?");
-          params.push(filter.ownerId);
-        }
-        if (filter?.wikiPath) {
-          clauses.push("(wiki_path = ? OR wiki_path LIKE ?)");
-          params.push(filter.wikiPath, `${filter.wikiPath.replace(/\/+$/, "")}/%`);
-        }
-        if (filter?.unclaimedOnly) {
-          clauses.push("claimed_by IS NULL");
-        }
-
-        const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
-        const limit = Math.max(1, Math.min(200, filter?.limit ?? 100));
-        const rows = db
-          .prepare(
-            `SELECT * FROM tasks ${where}
-             ORDER BY
-               CASE state WHEN 'in_progress' THEN 0 WHEN 'needs_you' THEN 1 WHEN 'open' THEN 2 ELSE 3 END ASC,
-               held ASC,
-               COALESCE(queue_order, 999999999) ASC,
-               priority ASC,
-               created_at ASC
-             LIMIT ?`,
-          )
-          .all(...params, limit) as unknown as RawTaskRow[];
-        return rows.map(hydrateTask);
       };
 
       const isOwnerBusy = (ownerId: OwnerId): boolean => {
         return api.runtime.listActiveTurns().some((t) => t.ownerId === ownerId);
       };
 
-      const hasPendingOwnerInteraction = (ownerId: OwnerId): boolean => {
-        return api.runtime.store.ledger.listApprovals("pending").some(
-          (a) =>
-            a.threadId === ownerId &&
-            // Non-blocking ask_human notifications (e.g. automation failures) are
-            // Inbox drips; they never hold an owner's queue.
-            !(a.source === "ask_human" && a.request["blocking"] === false),
-        );
-      };
-
-      /** Ephemeral (user chat) flag of the next unheld open task for an owner, if any. */
-      const nextUnheldEphemeral = (ownerId: OwnerId): boolean => {
-        const row = db
-          .prepare(
-            `SELECT ephemeral FROM tasks
-             WHERE owner_id = ? AND state = 'open' AND held = 0
-             ORDER BY
-               COALESCE(queue_order, 999999999) ASC,
-               priority ASC,
-               created_at ASC
-             LIMIT 1`,
-          )
-          .get(ownerId) as { ephemeral: number } | undefined;
-        return row?.ephemeral === 1;
-      };
-
-      const createTask = (input: {
-        readonly title: string;
-        readonly notes?: string;
-        readonly priority?: unknown;
-        readonly ownerId?: OwnerId | null;
-        readonly wikiPath?: string | null;
-        readonly parentTaskId?: string | null;
-        readonly dependsOn?: readonly string[];
+      const createMessage = (input: {
+        readonly ownerId: OwnerId;
+        readonly text: string;
         readonly held?: boolean;
-        readonly ephemeral?: boolean;
-        readonly ledgerSeq?: number | null;
         readonly attachments?: readonly BlobHash[];
-        readonly queueOrder?: number | null;
+        readonly queueOrder?: number;
         readonly meta?: TaskMessageMeta;
-      }): GlobalTaskRecord => {
-        const cleanTitle = input.title.trim();
-        if (!cleanTitle) throw new Error("title is required");
-        const id = `tsk_${crypto.randomBytes(6).toString("hex")}`;
-        const ownerId = input.ownerId ?? null;
-        const priority = parsePriority(input.priority, 100);
+      }): QueuedMessageRecord => {
+        const cleanText = input.text.trim();
+        if (!cleanText) throw new Error("text is required");
+        const id = `msg_${crypto.randomBytes(6).toString("hex")}`;
         const queueOrder =
-          input.queueOrder !== undefined
-            ? input.queueOrder
-            : ownerId !== null
-              ? nextQueueOrder(ownerId)
-              : null;
-        const dependsOn = (input.dependsOn ?? []).filter(
-          (d) => typeof d === "string" && d.trim().length > 0,
-        );
+          input.queueOrder !== undefined ? input.queueOrder : nextQueueOrder(input.ownerId);
         const attachments = (input.attachments ?? []).filter((b): b is BlobHash => isBlobHash(b));
-        const sanitizedTriage =
-          input.meta?.triageDecision !== undefined
-            ? sanitizeTriageDecision(input.meta.triageDecision)
-            : undefined;
-        const cleanMeta: TaskMessageMeta = input.meta
-          ? {
-              ...(input.meta.provider !== undefined ? { provider: input.meta.provider } : {}),
-              ...(input.meta.model !== undefined ? { model: input.meta.model } : {}),
-              ...(input.meta.reasoningLevel !== undefined
-                ? { reasoningLevel: input.meta.reasoningLevel }
-                : {}),
-              ...(input.meta.replyToEntryId !== undefined
-                ? { replyToEntryId: input.meta.replyToEntryId }
-                : {}),
-              ...(input.meta.quotedText !== undefined
-                ? { quotedText: input.meta.quotedText.slice(0, 500) }
-                : {}),
-              ...(input.meta.groupId !== undefined && input.meta.groupId.trim().length > 0
-                ? { groupId: input.meta.groupId.trim().slice(0, 64) }
-                : {}),
-              ...(input.meta.topicId !== undefined && input.meta.topicId.trim().length > 0
-                ? { topicId: input.meta.topicId.trim() }
-                : {}),
-              ...(sanitizedTriage !== undefined ? { triageDecision: sanitizedTriage } : {}),
-            }
-          : {};
-        const ledgerSeq =
-          typeof input.ledgerSeq === "number" && Number.isSafeInteger(input.ledgerSeq)
-            ? input.ledgerSeq
-            : null;
+        const cleanMeta = sanitizeMeta(input.meta);
         const now = new Date().toISOString();
 
         db.prepare(
-          `INSERT INTO tasks (
-             id, title, notes, state, priority, owner_id, claimed_by, wiki_path,
-             parent_task_id, depends_on_json, queue_order, held, ephemeral, ledger_seq,
-             attachments_json, meta_json, created_at, updated_at, closed_at
-           ) VALUES (?, ?, ?, 'open', ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+          `INSERT INTO queued_messages (
+             id, owner_id, text, state, queue_order, held, attachments_json, meta_json,
+             created_at, updated_at
+           ) VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)`,
         ).run(
           id,
-          cleanTitle,
-          (input.notes ?? "").trim(),
-          priority,
-          ownerId,
-          input.wikiPath ?? null,
-          input.parentTaskId ?? null,
-          JSON.stringify(dependsOn),
+          input.ownerId,
+          cleanText,
           queueOrder,
           input.held ? 1 : 0,
-          input.ephemeral ? 1 : 0,
-          ledgerSeq,
           JSON.stringify(attachments),
           JSON.stringify(cleanMeta),
           now,
           now,
         );
 
-        emitChanged(ownerId ? [ownerId] : undefined);
-        return getTask(id)!;
+        emitChanged([input.ownerId]);
+        return getMessage(id)!;
       };
 
-      const createQueuedTaskForLedgerSeq = (input: {
-        readonly ledgerSeq: number;
-        readonly title: string;
-        readonly notes?: string;
-        readonly topicId?: string;
-        readonly topicTitle?: string;
-      }): GlobalTaskRecord => {
-        const existing = db
-          .prepare("SELECT * FROM tasks WHERE ledger_seq = ? LIMIT 1")
-          .get(input.ledgerSeq) as RawTaskRow | undefined;
-        if (existing) return hydrateTask(existing);
-        const marker = `[ledger_seq:${input.ledgerSeq}]`;
-        const noteBody = input.notes?.trim() ? `${input.notes.trim()}\n\n${marker}` : marker;
-        const cleanTopicId = input.topicId?.trim() || undefined;
-        const cleanTopicTitle = input.topicTitle?.trim() || undefined;
-        const meta: TaskMessageMeta | undefined = cleanTopicId
-          ? {
-              topicId: cleanTopicId,
-              triageDecision: {
-                action: "none",
-                topicId: cleanTopicId,
-                ...(cleanTopicTitle ? { topicTitle: cleanTopicTitle } : {}),
-                reason: "Captured queued task",
-                decidedAt: new Date().toISOString(),
-              },
-            }
-          : undefined;
-        return createTask({
-          title: input.title.trim().slice(0, 140) || `Follow-up #${input.ledgerSeq}`,
-          notes: noteBody,
-          priority: "normal",
-          ownerId: null,
-          held: false,
-          ephemeral: false,
-          ledgerSeq: input.ledgerSeq,
-          ...(meta ? { meta } : {}),
-        });
-      };
-
-      const updateTask = (
+      const updateMessage = (
         id: string,
         patch: {
-          readonly title?: string;
-          readonly notes?: string;
-          readonly state?: TaskState;
-          readonly priority?: unknown;
-          readonly ownerId?: OwnerId | null;
-          readonly claimedBy?: OwnerId | null;
-          readonly wikiPath?: string | null;
-          readonly dependsOn?: readonly string[];
-          readonly queueOrder?: number | null;
+          readonly text?: string;
           readonly held?: boolean;
-          readonly release?: boolean;
+          readonly queueOrder?: number;
+          readonly state?: QueuedMessageState;
           readonly skipDrain?: boolean;
         },
-      ): GlobalTaskRecord => {
-        const cur = getTask(id);
-        if (!cur) throw new Error(`Task not found: ${id}`);
+      ): QueuedMessageRecord => {
+        const cur = getMessage(id);
+        if (!cur) throw new Error(`Queued message not found: ${id}`);
 
-        const nextState: TaskState = patch.release ? "open" : (patch.state ?? cur.state);
-        const nextOwner = patch.ownerId !== undefined ? patch.ownerId : cur.ownerId;
-        const nextClaimed = patch.release
-          ? null
-          : patch.claimedBy !== undefined
-            ? patch.claimedBy
-            : nextState === "open"
-              ? null
-              : cur.claimedBy;
-        const updatedQueueOrder =
-          patch.queueOrder !== undefined
-            ? patch.queueOrder
-            : nextOwner !== cur.ownerId && nextOwner !== null && nextState === "open"
-              ? nextQueueOrder(nextOwner)
-              : cur.queueOrder;
+        const nextText = patch.text !== undefined ? patch.text.trim() || cur.text : cur.text;
+        const nextHeld = patch.held !== undefined ? patch.held : cur.held;
+        const nextOrder = patch.queueOrder !== undefined ? patch.queueOrder : cur.queueOrder;
+        const nextState = patch.state ?? cur.state;
         const now = new Date().toISOString();
-        const closedAt = nextState === "done" ? (cur.closedAt ?? now) : null;
 
         db.prepare(
-          `UPDATE tasks SET
-             title = ?, notes = ?, state = ?, priority = ?, owner_id = ?, claimed_by = ?,
-             wiki_path = ?, depends_on_json = ?, queue_order = ?, held = ?,
-             updated_at = ?, closed_at = ?
+          `UPDATE queued_messages
+           SET text = ?, held = ?, queue_order = ?, state = ?, updated_at = ?
            WHERE id = ?`,
-        ).run(
-          patch.title !== undefined ? patch.title.trim() || cur.title : cur.title,
-          patch.notes !== undefined ? patch.notes.trim() : cur.notes,
-          nextState,
-          patch.priority !== undefined ? parsePriority(patch.priority, cur.priority) : cur.priority,
-          nextOwner,
-          nextClaimed,
-          patch.wikiPath !== undefined ? patch.wikiPath : cur.wikiPath,
-          patch.dependsOn !== undefined
-            ? JSON.stringify(patch.dependsOn)
-            : JSON.stringify(cur.dependsOn),
-          updatedQueueOrder,
-          patch.held !== undefined ? (patch.held ? 1 : 0) : cur.held ? 1 : 0,
-          now,
-          closedAt,
-          id,
-        );
+        ).run(nextText, nextHeld ? 1 : 0, nextOrder, nextState, now, id);
 
-        const updated = getTask(id)!;
-        emitChanged([cur.ownerId, updated.ownerId]);
+        const updated = getMessage(id)!;
+        emitChanged([updated.ownerId]);
 
         if (
           !stopped &&
-          cur.ephemeral &&
           cur.held &&
           patch.held === false &&
           updated.ownerId === "main" &&
@@ -933,27 +747,35 @@ export function createTasksExtension(): PitchforkExtension {
           api.runtime.notifyMainHumanQueued();
         }
 
-        // If a task completed, dependent tasks might now be unblocked; check main queue if idle.
-        if (
-          !patch.skipDrain &&
-          (nextState === "done" || (patch.held === false && updated.ownerId))
-        ) {
-          const targetOwner = updated.ownerId ?? "main";
-          void drainOwnerQueueIfIdle(targetOwner);
+        if (!patch.skipDrain && patch.held === false) {
+          void drainOwnerQueueIfIdle(updated.ownerId);
         }
         return updated;
       };
 
-      const deleteTask = (id: string): boolean => {
-        const existing = getTask(id);
-        db.prepare("UPDATE tasks SET parent_task_id = NULL WHERE parent_task_id = ?").run(id);
-        const info = db.prepare("DELETE FROM tasks WHERE id = ?").run(id);
-        emitChanged(existing?.ownerId ? [existing.ownerId] : undefined);
+      const deleteMessage = (id: string): boolean => {
+        const existing = getMessage(id);
+        const info = db.prepare("DELETE FROM queued_messages WHERE id = ?").run(id);
+        if (existing) {
+          if (existing.groupId) {
+            const remaining = listOwnerQueue(existing.ownerId).filter(
+              (m) => m.groupId === existing.groupId,
+            );
+            if (remaining.length === 1) {
+              const lone = remaining[0]!;
+              const { groupId: _removed, ...rest } = extractMeta(lone);
+              db.prepare(
+                "UPDATE queued_messages SET meta_json = ?, updated_at = ? WHERE id = ?",
+              ).run(JSON.stringify(rest), new Date().toISOString(), lone.id);
+            }
+          }
+          emitChanged([existing.ownerId]);
+        }
         return Number(info.changes ?? 0) > 0;
       };
 
-      const mergeBatchMetadata = (tasks: readonly GlobalTaskRecord[]) => {
-        const prompt = tasks.map(formatQueuedPrompt).join("\n\n");
+      const mergeBatchMetadata = (items: readonly QueuedMessageRecord[]) => {
+        const prompt = items.map((i) => i.text).join("\n\n");
         const seenBlobs = new Set<BlobHash>();
         const attachments: BlobHash[] = [];
         let provider: string | undefined;
@@ -962,24 +784,26 @@ export function createTasksExtension(): PitchforkExtension {
         let replyToEntryId: string | undefined;
         let quotedText: string | undefined;
         let topicId: string | undefined;
-        for (const t of tasks) {
-          for (const blob of t.attachments) {
+        for (const item of items) {
+          for (const blob of item.attachments) {
             if (!seenBlobs.has(blob)) {
               seenBlobs.add(blob);
               attachments.push(blob);
             }
           }
-          if (provider === undefined && t.provider !== undefined) provider = t.provider;
-          if (model === undefined && t.model !== undefined) model = t.model;
-          if (reasoningLevel === undefined && t.reasoningLevel !== undefined) {
-            reasoningLevel = t.reasoningLevel;
+          if (provider === undefined && item.provider !== undefined) provider = item.provider;
+          if (model === undefined && item.model !== undefined) model = item.model;
+          if (reasoningLevel === undefined && item.reasoningLevel !== undefined) {
+            reasoningLevel = item.reasoningLevel;
           }
-          if (replyToEntryId === undefined && t.replyToEntryId !== undefined) {
-            replyToEntryId = t.replyToEntryId;
+          if (replyToEntryId === undefined && item.replyToEntryId !== undefined) {
+            replyToEntryId = item.replyToEntryId;
           }
-          if (quotedText === undefined && t.quotedText !== undefined) quotedText = t.quotedText;
+          if (quotedText === undefined && item.quotedText !== undefined) {
+            quotedText = item.quotedText;
+          }
           if (topicId === undefined) {
-            const candidate = t.topicId ?? t.triageDecision?.topicId;
+            const candidate = item.topicId ?? item.triageDecision?.topicId;
             if (candidate) topicId = candidate;
           }
         }
@@ -995,125 +819,76 @@ export function createTasksExtension(): PitchforkExtension {
         };
       };
 
-      const pullNextTaskBatch = (
-        claimerId: OwnerId,
-        opts?: {
-          readonly taskId?: string;
-          readonly wikiPath?: string;
-          readonly includeGlobal?: boolean;
-          readonly includeGroup?: boolean;
-        },
-      ): { readonly tasks: GlobalTaskRecord[]; readonly remainingReadyCount: number } => {
-        const includeGlobal = opts?.includeGlobal !== false;
+      const claimNextBatch = (
+        ownerId: OwnerId,
+        opts?: { readonly itemId?: string; readonly includeGroup?: boolean },
+      ): QueuedMessageRecord[] => {
         const includeGroup = opts?.includeGroup !== false;
-        let claimed: GlobalTaskRecord[] = [];
-        let remaining = 0;
+        let claimed: QueuedMessageRecord[] = [];
 
         db.exec("BEGIN IMMEDIATE");
         try {
-          const candidates = (opts?.taskId
-            ? db.prepare("SELECT * FROM tasks WHERE id = ? AND state = 'open'").all(opts.taskId)
+          const candidates = (opts?.itemId
+            ? db
+                .prepare(
+                  "SELECT * FROM queued_messages WHERE id = ? AND owner_id = ? AND state = 'open'",
+                )
+                .all(opts.itemId, ownerId)
             : db
                 .prepare(
-                  `SELECT * FROM tasks
-                     WHERE state = 'open' AND held = 0
-                       AND (owner_id = ? OR (? = 1 AND owner_id IS NULL))
-                     ORDER BY
-                       CASE WHEN owner_id = ? THEN 0 ELSE 1 END ASC,
-                       COALESCE(queue_order, 999999999) ASC,
-                       priority ASC,
-                       created_at ASC`,
+                  `SELECT * FROM queued_messages
+                   WHERE owner_id = ? AND state = 'open' AND held = 0
+                   ORDER BY queue_order ASC, created_at ASC
+                   LIMIT 1`,
                 )
-                .all(claimerId, includeGlobal ? 1 : 0, claimerId)) as unknown as RawTaskRow[];
+                .all(ownerId)) as unknown as RawQueuedRow[];
 
-          const ready: GlobalTaskRecord[] = [];
-          for (const raw of candidates) {
-            const t = hydrateTask(raw);
-            if (opts?.wikiPath) {
-              const norm = opts.wikiPath.replace(/\/+$/, "");
-              if (!t.wikiPath || (t.wikiPath !== norm && !t.wikiPath.startsWith(`${norm}/`))) {
-                continue;
-              }
-            }
-            if (!areDependenciesSatisfied(t)) continue;
-            ready.push(t);
-          }
-
-          if (ready.length > 0) {
-            const pick = ready[0]!;
-            let batch: GlobalTaskRecord[] = [pick];
-            if (includeGroup && pick.groupId && pick.ownerId) {
-              const ownerQueue = listOwnerQueue(pick.ownerId).filter(
-                (t) =>
-                  t.groupId === pick.groupId &&
-                  (!t.held || t.id === pick.id) &&
-                  areDependenciesSatisfied(t),
+          if (candidates.length > 0) {
+            const pick = hydrateQueued(candidates[0]!);
+            let batch: QueuedMessageRecord[] = [pick];
+            if (includeGroup && pick.groupId) {
+              const members = listOwnerQueue(ownerId).filter(
+                (m) => m.groupId === pick.groupId && (!m.held || m.id === pick.id),
               );
-              if (ownerQueue.length > 0) {
-                batch = ownerQueue;
-              }
+              if (members.length > 0) batch = members;
             }
             const now = new Date().toISOString();
             const claimStmt = db.prepare(
-              `UPDATE tasks SET state = 'in_progress', claimed_by = ?, held = 0, updated_at = ?
+              `UPDATE queued_messages SET state = 'in_progress', held = 0, updated_at = ?
                WHERE id = ? AND state = 'open'`,
             );
-            const claimedNow: GlobalTaskRecord[] = [];
+            const claimedNow: QueuedMessageRecord[] = [];
             for (const member of batch) {
-              claimStmt.run(claimerId, now, member.id);
-              const fresh = getTask(member.id);
-              if (fresh) claimedNow.push(fresh);
+              const info = claimStmt.run(now, member.id);
+              if (Number(info.changes ?? 0) > 0) {
+                const fresh = getMessage(member.id);
+                if (fresh) claimedNow.push(fresh);
+              }
             }
             claimed = claimedNow;
-            const claimedIds = new Set(claimedNow.map((t) => t.id));
-            remaining = ready.filter((t) => !claimedIds.has(t.id)).length;
           }
           db.exec("COMMIT");
         } catch (err) {
-          try {
-            db.exec("ROLLBACK");
-          } catch {
-            // ignore
-          }
+          rollbackQuietly(db);
           throw err;
         }
 
         if (claimed.length > 0) {
-          emitChanged([claimed[0]!.ownerId ?? claimerId]);
+          emitChanged([ownerId]);
         }
-        return { tasks: claimed, remainingReadyCount: remaining };
+        return claimed;
       };
 
-      /**
-       * Atomically claims the next eligible ready task for `claimerId` inside a SQLite
-       * IMMEDIATE transaction so parallel workers can never double-claim the same task.
-       */
-      const pullNextTask = (
-        claimerId: OwnerId,
-        opts?: {
-          readonly taskId?: string;
-          readonly wikiPath?: string;
-          readonly includeGlobal?: boolean;
-        },
-      ): { readonly task: GlobalTaskRecord | null; readonly remainingReadyCount: number } => {
-        const res = pullNextTaskBatch(claimerId, { ...opts, includeGroup: false });
-        return { task: res.tasks[0] ?? null, remainingReadyCount: res.remainingReadyCount };
-      };
-
-      /**
-       * Dispatches a popped task (or grouped batch) on `ownerId` (`main` or a live child thread).
-       * Never blocks callers; rolls tasks back to `open` if dispatch itself rejects immediately.
-       */
-      const dispatchTaskBatchToOwner = async (
+      const dispatchBatchToOwner = async (
         ownerId: OwnerId,
-        tasks: readonly GlobalTaskRecord[],
+        batch: readonly QueuedMessageRecord[],
       ): Promise<void> => {
-        if (stopped || tasks.length === 0) return;
-        const primary = tasks[0]!;
-        const merged = mergeBatchMetadata(tasks);
+        if (stopped || batch.length === 0) return;
+        const primary = batch[0]!;
+        const merged = mergeBatchMetadata(batch);
         activeBatchIdsByOwner.set(
           ownerId,
-          tasks.map((t) => t.id),
+          batch.map((m) => m.id),
         );
         saveQueueSettings(ownerId, { activeTaskId: primary.id, pausedReason: null });
         emitChanged([ownerId]);
@@ -1142,31 +917,27 @@ export function createTasksExtension(): PitchforkExtension {
             );
           }
           if (stopped) return;
-          // Mark all ephemeral items in this dispatched batch done once its turn finishes.
-          for (const task of tasks) {
-            if (stopped) return;
-            const current = getTask(task.id);
-            if (current && current.state === "in_progress" && current.ephemeral) {
-              updateTask(task.id, { state: "done", skipDrain: true });
-            }
+          const delStmt = db.prepare(
+            "DELETE FROM queued_messages WHERE id = ? AND state = 'in_progress'",
+          );
+          for (const item of batch) {
+            delStmt.run(item.id);
           }
-          if (stopped) return;
           if (getQueueSettings(ownerId).activeTaskId === primary.id) {
             saveQueueSettings(ownerId, { activeTaskId: null });
           }
           activeBatchIdsByOwner.delete(ownerId);
+          emitChanged([ownerId]);
         } catch (err) {
-          // Roll back if dispatch failed before turn ran; pause auto-advance so failures don't cascade.
           activeBatchIdsByOwner.delete(ownerId);
           if (stopped) return;
-          for (const task of tasks) {
-            if (stopped) return;
-            const current = getTask(task.id);
-            if (current && current.state === "in_progress") {
-              updateTask(task.id, { state: "open", claimedBy: null, skipDrain: true });
-            }
+          const now = new Date().toISOString();
+          const resetStmt = db.prepare(
+            "UPDATE queued_messages SET state = 'open', updated_at = ? WHERE id = ? AND state = 'in_progress'",
+          );
+          for (const item of batch) {
+            resetStmt.run(now, item.id);
           }
-          if (stopped) return;
           saveQueueSettings(ownerId, {
             activeTaskId: null,
             pausedReason: err instanceof Error ? err.message.slice(0, 160) : String(err),
@@ -1177,13 +948,12 @@ export function createTasksExtension(): PitchforkExtension {
         }
       };
 
-      const drainOwnerQueueIfIdle = async (ownerId: OwnerId): Promise<GlobalTaskRecord | null> => {
+      const drainOwnerQueueIfIdle = async (
+        ownerId: OwnerId,
+      ): Promise<QueuedMessageRecord | null> => {
         if (stopped || drainingOwners.has(ownerId)) return null;
         if (ownerId === "main" && !api.runtime.canDrainMainTasks()) return null;
         if (isOwnerBusy(ownerId)) return null;
-        // Ephemeral user chat messages are never held behind pending interactions:
-        // human chat outranks queued Inbox drips and ask_human notifications.
-        if (!nextUnheldEphemeral(ownerId) && hasPendingOwnerInteraction(ownerId)) return null;
         if (ownerId !== "main") {
           const t = api.runtime.store.ledger.getThread(ownerId as ThreadId);
           if (!t || t.status === "landed" || t.status === "discarded") return null;
@@ -1193,68 +963,49 @@ export function createTasksExtension(): PitchforkExtension {
         if (!settings.autoAdvance || settings.pausedReason) return null;
 
         drainingOwners.add(ownerId);
-        let picked: GlobalTaskRecord[] = [];
+        let picked: QueuedMessageRecord[] = [];
         try {
-          const pulled = pullNextTaskBatch(ownerId, {
-            includeGlobal: settings.autoPullGlobal,
-            includeGroup: true,
-          });
-          picked = pulled.tasks;
+          picked = claimNextBatch(ownerId, { includeGroup: true });
         } finally {
           drainingOwners.delete(ownerId);
         }
 
         if (picked.length === 0 || stopped) return null;
-        // Dispatch asynchronously so event listeners / callers return cleanly.
-        void trackDispatch(dispatchTaskBatchToOwner(ownerId, picked));
+        void trackDispatch(dispatchBatchToOwner(ownerId, picked));
         return picked[0]!;
       };
 
-      /**
-       * Promotes a task (or its entire groupId batch) and dispatches it immediately.
-       * If `ownerId` is currently running a turn, preempts/interrupts it cleanly so the
-       * sent item/batch runs immediately.
-       */
-      const runTaskNow = async (
-        taskId: string,
+      const sendItemNow = async (
+        itemId: string,
         fallbackOwner: OwnerId = "main",
       ): Promise<{
         readonly dispatched: boolean;
         readonly steered: boolean;
         readonly batchSize: number;
-        readonly task: GlobalTaskRecord;
+        readonly item: QueuedMessageRecord;
       }> => {
-        const cur = getTask(taskId);
-        if (!cur) throw new Error(`Task not found: ${taskId}`);
+        const cur = getMessage(itemId);
+        if (!cur) throw new Error(`Queued message not found: ${itemId}`);
         const targetOwner = cur.ownerId ?? fallbackOwner;
         const minRow = db
           .prepare(
-            "SELECT COALESCE(MIN(queue_order), 0) AS min_ord FROM tasks WHERE owner_id = ? AND state = 'open'",
+            "SELECT COALESCE(MIN(queue_order), 0) AS min_ord FROM queued_messages WHERE owner_id = ? AND state = 'open'",
           )
           .get(targetOwner) as { min_ord: number } | undefined;
         const frontOrder = (minRow?.min_ord ?? 0) - 1;
 
-        const promoted = updateTask(cur.id, {
+        const promoted = updateMessage(cur.id, {
           state: "open",
-          ownerId: targetOwner,
           held: false,
           queueOrder: frontOrder,
           skipDrain: true,
         });
         saveQueueSettings(targetOwner, { pausedReason: null });
 
-        // On "main", an explicit Send Now always dispatches — a pending non-blocking
-        // ask_human notification must never silently degrade it into a reorder. Worker
-        // threads still hold behind genuine pending tool approvals.
-        if (targetOwner !== "main" && hasPendingOwnerInteraction(targetOwner)) {
+        const batch = claimNextBatch(targetOwner, { itemId: promoted.id, includeGroup: true });
+        if (batch.length === 0) {
           emitChanged([targetOwner]);
-          return { dispatched: false, steered: false, batchSize: 1, task: promoted };
-        }
-
-        const pulled = pullNextTaskBatch(targetOwner, { taskId: promoted.id, includeGroup: true });
-        if (pulled.tasks.length === 0) {
-          emitChanged([targetOwner]);
-          return { dispatched: false, steered: false, batchSize: 1, task: promoted };
+          return { dispatched: false, steered: false, batchSize: 1, item: promoted };
         }
 
         const wasBusy = isOwnerBusy(targetOwner);
@@ -1274,34 +1025,36 @@ export function createTasksExtension(): PitchforkExtension {
           return {
             dispatched: false,
             steered: wasBusy,
-            batchSize: pulled.tasks.length,
-            task: pulled.tasks[0]!,
+            batchSize: batch.length,
+            item: batch[0]!,
           };
         }
 
-        void trackDispatch(dispatchTaskBatchToOwner(targetOwner, pulled.tasks));
+        void trackDispatch(dispatchBatchToOwner(targetOwner, batch));
         return {
           dispatched: true,
           steered: wasBusy,
-          batchSize: pulled.tasks.length,
-          task: pulled.tasks[0]!,
+          batchSize: batch.length,
+          item: batch[0]!,
         };
       };
 
-      const reorderQueuedTask = (taskId: string, delta: -1 | 1): boolean => {
-        const cur = getTask(taskId);
-        if (!cur || !cur.ownerId || cur.state !== "open") return false;
+      const reorderSingleItem = (itemId: string, delta: -1 | 1): boolean => {
+        const cur = getMessage(itemId);
+        if (!cur || cur.state !== "open") return false;
         const queue = listOwnerQueue(cur.ownerId);
-        const idx = queue.findIndex((t) => t.id === taskId);
+        const idx = queue.findIndex((m) => m.id === itemId);
         const targetIdx = idx + delta;
         if (idx < 0 || targetIdx < 0 || targetIdx >= queue.length) return false;
         const reordered = [...queue];
         const [moved] = reordered.splice(idx, 1);
         reordered.splice(targetIdx, 0, moved!);
         const now = new Date().toISOString();
-        const stmt = db.prepare("UPDATE tasks SET queue_order = ?, updated_at = ? WHERE id = ?");
-        reordered.forEach((t, i) => {
-          stmt.run(i, now, t.id);
+        const stmt = db.prepare(
+          "UPDATE queued_messages SET queue_order = ?, updated_at = ? WHERE id = ?",
+        );
+        reordered.forEach((m, i) => {
+          stmt.run(i, now, m.id);
         });
         emitChanged([cur.ownerId]);
         return true;
@@ -1317,8 +1070,8 @@ export function createTasksExtension(): PitchforkExtension {
         let ownerId = explicitOwnerId;
         if (!ownerId) {
           for (const rawId of orderedIds) {
-            const found = getTask(rawId);
-            if (found?.ownerId && found.state === "open") {
+            const found = getMessage(rawId);
+            if (found && found.state === "open") {
               ownerId = found.ownerId;
               break;
             }
@@ -1326,8 +1079,8 @@ export function createTasksExtension(): PitchforkExtension {
           ownerId ??= "main";
         }
         const currentQueue = listOwnerQueue(ownerId);
-        const byId = new Map(currentQueue.map((t) => [t.id, t]));
-        const nextOrder: GlobalTaskRecord[] = [];
+        const byId = new Map(currentQueue.map((m) => [m.id, m]));
+        const nextOrder: QueuedMessageRecord[] = [];
         const seen = new Set<string>();
         for (const id of orderedIds) {
           const item = byId.get(id);
@@ -1344,17 +1097,15 @@ export function createTasksExtension(): PitchforkExtension {
         const now = new Date().toISOString();
         db.exec("BEGIN IMMEDIATE");
         try {
-          const stmt = db.prepare("UPDATE tasks SET queue_order = ?, updated_at = ? WHERE id = ?");
-          nextOrder.forEach((t, i) => {
-            stmt.run(i, now, t.id);
+          const stmt = db.prepare(
+            "UPDATE queued_messages SET queue_order = ?, updated_at = ? WHERE id = ?",
+          );
+          nextOrder.forEach((m, i) => {
+            stmt.run(i, now, m.id);
           });
           db.exec("COMMIT");
         } catch (err) {
-          try {
-            db.exec("ROLLBACK");
-          } catch {
-            // ignore
-          }
+          rollbackQuietly(db);
           throw err;
         }
         emitChanged([ownerId]);
@@ -1375,17 +1126,17 @@ export function createTasksExtension(): PitchforkExtension {
         if (cleanIds.length === 0) {
           throw new Error("ids must contain at least one queued item ID");
         }
-        const resolvedTasks: GlobalTaskRecord[] = [];
+        const resolved: QueuedMessageRecord[] = [];
         for (const id of cleanIds) {
-          const t = getTask(id);
-          if (!t || !t.ownerId || t.state !== "open") {
+          const m = getMessage(id);
+          if (!m || m.state !== "open") {
             throw new Error(`Queued message not found: ${id}`);
           }
-          resolvedTasks.push(t);
+          resolved.push(m);
         }
-        const ownerId = resolvedTasks[0]!.ownerId!;
-        for (const t of resolvedTasks) {
-          if (t.ownerId !== ownerId) {
+        const ownerId = resolved[0]!.ownerId;
+        for (const m of resolved) {
+          if (m.ownerId !== ownerId) {
             throw new Error("All grouped items must belong to the same queue owner");
           }
         }
@@ -1396,11 +1147,11 @@ export function createTasksExtension(): PitchforkExtension {
             ? requestedGroupId.trim().slice(0, 64)
             : undefined;
         const existingGroupMembers = cleanGroupId
-          ? queue.filter((t) => t.groupId === cleanGroupId)
+          ? queue.filter((m) => m.groupId === cleanGroupId)
           : [];
 
         const memberIdSet = new Set<string>([
-          ...existingGroupMembers.map((t) => t.id),
+          ...existingGroupMembers.map((m) => m.id),
           ...cleanIds,
         ]);
         if (memberIdSet.size < 2) {
@@ -1409,35 +1160,30 @@ export function createTasksExtension(): PitchforkExtension {
 
         const groupId = cleanGroupId ?? `grp_${crypto.randomBytes(6).toString("hex")}`;
 
-        // Place all members of the group contiguously starting at the earliest member's index.
-        const firstIdx = queue.findIndex((t) => memberIdSet.has(t.id));
-        const groupedMembers = queue.filter((t) => memberIdSet.has(t.id));
+        const firstIdx = queue.findIndex((m) => memberIdSet.has(m.id));
+        const groupedMembers = queue.filter((m) => memberIdSet.has(m.id));
         const othersBefore = queue
           .slice(0, Math.max(0, firstIdx))
-          .filter((t) => !memberIdSet.has(t.id));
+          .filter((m) => !memberIdSet.has(m.id));
         const othersAfter = queue
           .slice(Math.max(0, firstIdx))
-          .filter((t) => !memberIdSet.has(t.id));
+          .filter((m) => !memberIdSet.has(m.id));
         const reordered = [...othersBefore, ...groupedMembers, ...othersAfter];
 
         const now = new Date().toISOString();
         db.exec("BEGIN IMMEDIATE");
         try {
           const updateStmt = db.prepare(
-            "UPDATE tasks SET queue_order = ?, meta_json = ?, updated_at = ? WHERE id = ?",
+            "UPDATE queued_messages SET queue_order = ?, meta_json = ?, updated_at = ? WHERE id = ?",
           );
-          reordered.forEach((t, i) => {
-            const meta = extractTaskMeta(t);
-            const nextMeta: TaskMessageMeta = memberIdSet.has(t.id) ? { ...meta, groupId } : meta;
-            updateStmt.run(i, JSON.stringify(nextMeta), now, t.id);
+          reordered.forEach((m, i) => {
+            const meta = extractMeta(m);
+            const nextMeta: TaskMessageMeta = memberIdSet.has(m.id) ? { ...meta, groupId } : meta;
+            updateStmt.run(i, JSON.stringify(nextMeta), now, m.id);
           });
           db.exec("COMMIT");
         } catch (err) {
-          try {
-            db.exec("ROLLBACK");
-          } catch {
-            // ignore
-          }
+          rollbackQuietly(db);
           throw err;
         }
         emitChanged([ownerId]);
@@ -1447,6 +1193,7 @@ export function createTasksExtension(): PitchforkExtension {
       const ungroupQueuedMessages = (input: {
         readonly id?: string;
         readonly groupId?: string;
+        readonly ownerId?: OwnerId;
       }): { readonly ownerId: OwnerId; readonly items: QueuedMessageItem[] } | null => {
         const targetId =
           typeof input.id === "string" && input.id.trim().length > 0 ? input.id.trim() : undefined;
@@ -1454,19 +1201,20 @@ export function createTasksExtension(): PitchforkExtension {
           typeof input.groupId === "string" && input.groupId.trim().length > 0
             ? input.groupId.trim()
             : undefined;
+        const scopedOwnerId = input.ownerId;
         if (!targetId && !targetGroupId) {
           throw new Error("Specify id or groupId to ungroup");
         }
 
         const now = new Date().toISOString();
-        const clearMetaGroup = (t: GlobalTaskRecord): string => {
-          const { groupId: _removed, ...rest } = extractTaskMeta(t);
+        const clearMetaGroup = (m: QueuedMessageRecord): string => {
+          const { groupId: _removed, ...rest } = extractMeta(m);
           return JSON.stringify(rest);
         };
 
         if (targetId) {
-          const cur = getTask(targetId);
-          if (!cur || !cur.ownerId || cur.state !== "open") return null;
+          const cur = getMessage(targetId, scopedOwnerId);
+          if (!cur || cur.state !== "open") return null;
           const ownerId = cur.ownerId;
           const oldGroupId = cur.groupId;
           if (!oldGroupId) {
@@ -1474,48 +1222,53 @@ export function createTasksExtension(): PitchforkExtension {
           }
           const queue = listOwnerQueue(ownerId);
           const remainingSiblings = queue.filter(
-            (t) => t.groupId === oldGroupId && t.id !== cur.id,
+            (m) => m.groupId === oldGroupId && m.id !== cur.id,
           );
           const toClear = remainingSiblings.length <= 1 ? [cur, ...remainingSiblings] : [cur];
           db.exec("BEGIN IMMEDIATE");
           try {
-            const stmt = db.prepare("UPDATE tasks SET meta_json = ?, updated_at = ? WHERE id = ?");
+            const stmt = db.prepare(
+              "UPDATE queued_messages SET meta_json = ?, updated_at = ? WHERE id = ? AND owner_id = ?",
+            );
             for (const item of toClear) {
-              stmt.run(clearMetaGroup(item), now, item.id);
+              stmt.run(clearMetaGroup(item), now, item.id, ownerId);
             }
             db.exec("COMMIT");
           } catch (err) {
-            try {
-              db.exec("ROLLBACK");
-            } catch {
-              // ignore
-            }
+            rollbackQuietly(db);
             throw err;
           }
           emitChanged([ownerId]);
           return { ownerId, items: listQueuedMessages(ownerId) };
         }
 
-        // Dissolve an entire group by groupId across open queued items.
-        const allOpenRows = db
-          .prepare("SELECT * FROM tasks WHERE owner_id IS NOT NULL AND state = 'open'")
-          .all() as unknown as RawTaskRow[];
-        const matching = allOpenRows.map(hydrateTask).filter((t) => t.groupId === targetGroupId);
+        const openRows = (scopedOwnerId
+          ? db
+              .prepare("SELECT * FROM queued_messages WHERE owner_id = ? AND state = 'open'")
+              .all(scopedOwnerId)
+          : db
+              .prepare("SELECT * FROM queued_messages WHERE state = 'open'")
+              .all()) as unknown as RawQueuedRow[];
+        const matching = openRows.map(hydrateQueued).filter((m) => m.groupId === targetGroupId);
         if (matching.length === 0) return null;
-        const ownerId = matching[0]!.ownerId!;
+        const distinctOwners = new Set(matching.map((m) => m.ownerId));
+        if (distinctOwners.size > 1) {
+          throw new Error(
+            `Group ${targetGroupId} exists on multiple owners; specify ownerId to ungroup`,
+          );
+        }
+        const ownerId = matching[0]!.ownerId;
         db.exec("BEGIN IMMEDIATE");
         try {
-          const stmt = db.prepare("UPDATE tasks SET meta_json = ?, updated_at = ? WHERE id = ?");
+          const stmt = db.prepare(
+            "UPDATE queued_messages SET meta_json = ?, updated_at = ? WHERE id = ? AND owner_id = ?",
+          );
           for (const item of matching) {
-            stmt.run(clearMetaGroup(item), now, item.id);
+            stmt.run(clearMetaGroup(item), now, item.id, ownerId);
           }
           db.exec("COMMIT");
         } catch (err) {
-          try {
-            db.exec("ROLLBACK");
-          } catch {
-            // ignore
-          }
+          rollbackQuietly(db);
           throw err;
         }
         emitChanged([ownerId]);
@@ -1529,14 +1282,13 @@ export function createTasksExtension(): PitchforkExtension {
         readonly thread: ThreadRecord;
         readonly items: QueuedMessageItem[];
       } | null> => {
-        const cur = getTask(id);
-        if (!cur || !cur.ownerId || cur.state !== "open") return null;
+        const cur = getMessage(id);
+        if (!cur || cur.state !== "open") return null;
         const ownerId = cur.ownerId;
 
-        const pulled = pullNextTaskBatch(ownerId, { taskId: cur.id, includeGroup: true });
-        if (pulled.tasks.length === 0) return null;
+        const batch = claimNextBatch(ownerId, { itemId: cur.id, includeGroup: true });
+        if (batch.length === 0) return null;
 
-        const batch = pulled.tasks;
         const merged = mergeBatchMetadata(batch);
         const promptWithAttachments =
           merged.attachments.length > 0
@@ -1569,34 +1321,27 @@ export function createTasksExtension(): PitchforkExtension {
           );
         } catch (err) {
           if (stopped) throw err;
-          for (const task of batch) {
-            updateTask(task.id, { state: "open", claimedBy: null, skipDrain: true });
+          const now = new Date().toISOString();
+          const resetStmt = db.prepare(
+            "UPDATE queued_messages SET state = 'open', updated_at = ? WHERE id = ?",
+          );
+          for (const item of batch) {
+            resetStmt.run(now, item.id);
           }
           emitChanged([ownerId]);
           throw err;
         }
 
         if (stopped) return null;
-        // Remove ephemeral items cleanly and bind durable tasks to the new worker.
-        const now = new Date().toISOString();
         db.exec("BEGIN IMMEDIATE");
         try {
-          for (const task of batch) {
-            if (task.ephemeral) {
-              db.prepare("DELETE FROM tasks WHERE id = ?").run(task.id);
-            } else {
-              db.prepare(
-                "UPDATE tasks SET state = 'in_progress', claimed_by = ?, updated_at = ? WHERE id = ?",
-              ).run(thread.id, now, task.id);
-            }
+          const delStmt = db.prepare("DELETE FROM queued_messages WHERE id = ?");
+          for (const item of batch) {
+            delStmt.run(item.id);
           }
           db.exec("COMMIT");
         } catch (err) {
-          try {
-            db.exec("ROLLBACK");
-          } catch {
-            // ignore
-          }
+          rollbackQuietly(db);
           throw err;
         }
 
@@ -1616,18 +1361,14 @@ export function createTasksExtension(): PitchforkExtension {
       };
 
       const tasksHandle: TasksStoreHandle = {
-        listTasks,
-        createQueuedTaskForLedgerSeq,
         listQueuedMessages,
         listAllQueuedMessages,
         hasUnheldQueuedMessages,
         enqueueMessage(ownerId, input) {
-          const task = createTask({
-            title: input.text,
-            notes: "",
+          const item = createMessage({
             ownerId,
+            text: input.text,
             held: input.held === true,
-            ephemeral: true,
             attachments: input.attachmentBlobs ?? [],
             meta: {
               ...(input.provider !== undefined ? { provider: input.provider } : {}),
@@ -1650,20 +1391,16 @@ export function createTasksExtension(): PitchforkExtension {
             api.runtime.notifyMainHumanQueued();
           }
           return {
-            item: toQueuedMessageItem(task),
+            item: toQueuedMessageItem(item),
             items: listQueuedMessages(ownerId),
           };
         },
         editQueuedMessage(id, text) {
-          const cur = getTask(id);
-          if (!cur || !cur.ownerId || cur.state !== "open") return null;
+          const cur = getMessage(id);
+          if (!cur || cur.state !== "open") return null;
           const clean = text.trim();
           if (!clean) throw new Error("text is required");
-          const updated = updateTask(id, {
-            title: clean,
-            ...(cur.ephemeral ? { notes: "" } : {}),
-            skipDrain: true,
-          });
+          const updated = updateMessage(id, { text: clean, skipDrain: true });
           return {
             ownerId: cur.ownerId,
             item: toQueuedMessageItem(updated),
@@ -1671,24 +1408,10 @@ export function createTasksExtension(): PitchforkExtension {
           };
         },
         deleteQueuedMessage(id) {
-          const cur = getTask(id);
-          if (!cur || !cur.ownerId) return null;
+          const cur = getMessage(id);
+          if (!cur) return null;
           const ownerId = cur.ownerId;
-          const oldGroupId = cur.groupId;
-          const ok = deleteTask(id);
-          if (ok && oldGroupId) {
-            const remaining = listOwnerQueue(ownerId).filter((t) => t.groupId === oldGroupId);
-            if (remaining.length === 1) {
-              const lone = remaining[0]!;
-              const { groupId: _removed, ...rest } = extractTaskMeta(lone);
-              db.prepare("UPDATE tasks SET meta_json = ?, updated_at = ? WHERE id = ?").run(
-                JSON.stringify(rest),
-                new Date().toISOString(),
-                lone.id,
-              );
-              emitChanged([ownerId]);
-            }
-          }
+          const ok = deleteMessage(id);
           return {
             ownerId,
             ok,
@@ -1696,10 +1419,10 @@ export function createTasksExtension(): PitchforkExtension {
           };
         },
         moveQueuedMessageUp(id) {
-          const cur = getTask(id);
-          if (!cur || !cur.ownerId || cur.state !== "open") return null;
+          const cur = getMessage(id);
+          if (!cur || cur.state !== "open") return null;
           const ownerId = cur.ownerId;
-          const moved = reorderQueuedTask(id, -1);
+          const moved = reorderSingleItem(id, -1);
           return {
             ownerId,
             moved,
@@ -1708,10 +1431,10 @@ export function createTasksExtension(): PitchforkExtension {
         },
         async sendQueuedMessageNow(id) {
           if (stopped) return null;
-          const cur = getTask(id);
+          const cur = getMessage(id);
           if (!cur) return null;
-          const ownerId = cur.ownerId ?? "main";
-          const res = await runTaskNow(id, ownerId);
+          const ownerId = cur.ownerId;
+          const res = await sendItemNow(id, ownerId);
           if (stopped) {
             return {
               ownerId,
@@ -1737,6 +1460,7 @@ export function createTasksExtension(): PitchforkExtension {
           return [...recentAutoForks];
         },
       };
+
       taskHandles.set(api.runtime, tasksHandle);
       api.registerService({
         start() {
@@ -1746,8 +1470,6 @@ export function createTasksExtension(): PitchforkExtension {
             startupDrainTimer = null;
           }
           taskHandles.set(api.runtime, tasksHandle);
-          // After a daemon restart, drain any unheld queued messages left on Main's
-          // queue once the runtime has settled idle.
           startupDrainTimer = setTimeout(() => {
             startupDrainTimer = null;
             if (!stopped) void drainOwnerQueueIfIdle("main");
@@ -1782,22 +1504,18 @@ export function createTasksExtension(): PitchforkExtension {
           return {
             ownerId,
             settings: getQueueSettings(ownerId),
-            items: [] as GlobalTaskRecord[],
-            globalReadyCount: 0,
+            items: [] as QueuedMessageRecord[],
           };
         }
         return {
           ownerId,
           settings: getQueueSettings(ownerId),
           items: listOwnerQueue(ownerId),
-          globalReadyCount: listTasks({ state: "open", ownerId: "global" }).filter(
-            (t) => !t.held && areDependenciesSatisfied(t),
-          ).length,
         };
       };
 
       // -----------------------------------------------------------------------
-      // Lifecycle Events & Hooks
+      // Lifecycle Events
       // -----------------------------------------------------------------------
       api.onEvent((event) => {
         if (stopped) return;
@@ -1807,11 +1525,8 @@ export function createTasksExtension(): PitchforkExtension {
           return;
         }
         if (event.type === "turn_finished") {
-          // Presentations never own a task. Snoozing one already triggers inbox_updated.
           if (event.inboxPresentation) return;
           const ownerId = event.ownerId;
-          // If this interrupt was triggered by `send-now` preempting the previous turn,
-          // don't pause the queue or clear the newly dispatched batch!
           if (event.status === "interrupted" && preemptingOwners.has(ownerId)) {
             preemptingOwners.delete(ownerId);
             return;
@@ -1821,16 +1536,16 @@ export function createTasksExtension(): PitchforkExtension {
           if (settings.activeTaskId) batchIds.add(settings.activeTaskId);
           activeBatchIdsByOwner.delete(ownerId);
           if (batchIds.size > 0) {
+            const delStmt = db.prepare(
+              "DELETE FROM queued_messages WHERE id = ? AND state = 'in_progress'",
+            );
             for (const tid of batchIds) {
-              const activeTask = getTask(tid);
-              if (activeTask && activeTask.state === "in_progress" && activeTask.ephemeral) {
-                updateTask(activeTask.id, { state: "done", skipDrain: true });
-              }
+              delStmt.run(tid);
             }
             saveQueueSettings(ownerId, { activeTaskId: null });
           }
           if (event.status === "failed" || event.status === "interrupted") {
-            const queued = listOwnerQueue(ownerId).filter((t) => !t.held);
+            const queued = listOwnerQueue(ownerId).filter((m) => !m.held);
             if (queued.length > 0) {
               saveQueueSettings(ownerId, {
                 pausedReason:
@@ -1842,7 +1557,6 @@ export function createTasksExtension(): PitchforkExtension {
             }
             return;
           }
-          // Turn completed cleanly -> drain next unheld queued task on the next tick.
           setTimeout(() => {
             void drainOwnerQueueIfIdle(ownerId);
           }, 25).unref?.();
@@ -1855,111 +1569,20 @@ export function createTasksExtension(): PitchforkExtension {
         }
       });
 
-      // If a worker thread is discarded while holding claimed tasks, release them back to the pool.
-      api.onHook("thread.after_seal", (ctx) => {
-        if (stopped || ctx.outcome !== "discarded") return;
-        const stuck = db
-          .prepare("SELECT id FROM tasks WHERE claimed_by = ? AND state = 'in_progress'")
-          .all(ctx.thread.id) as unknown as { id: string }[];
-        if (stuck.length === 0) return;
-        const now = new Date().toISOString();
-        const stmt = db.prepare(
-          "UPDATE tasks SET state = 'open', claimed_by = NULL, updated_at = ? WHERE id = ?",
-        );
-        for (const r of stuck) {
-          stmt.run(now, r.id);
-        }
-        emitChanged();
-      });
-
-      // Hydrate active queue + global backlog awareness into dynamic turn-1 hydration context
-      // (NOT static systemInstructions) so task queue mutations never bust prompt KV caches.
-      api.onHook("hydration.extend", (ctx) => {
-        if (stopped) return;
-        const openGlobal = listTasks({ state: "open", ownerId: "global" }).filter(
-          (t) => !t.held && areDependenciesSatisfied(t),
-        );
-        const ownedQueue = listOwnerQueue(ctx.ownerId);
-        if (openGlobal.length === 0 && ownedQueue.length === 0) return;
-        const lines = ["# Global Task Queue"];
-        if (openGlobal.length > 0) {
-          lines.push(
-            `- ${openGlobal.length} ready task(s) waiting in the global pool (call \`tasks_pull\` when available to claim the highest-priority task atomically):`,
-            ...openGlobal
-              .slice(0, 5)
-              .map((t) => `  - ${t.id} [${formatPriorityLabel(t.priority)}]: ${t.title}`),
-          );
-        }
-        if (ownedQueue.length > 0) {
-          lines.push(`- ${ownedQueue.length} item(s) currently queued on \`${ctx.ownerId}\`.`);
-        }
-        return { hydrationSections: [lines.join("\n")] };
-      });
-
-      // Provide live task summary counts directly without registerInboxProvider fan-in.
       api.registerTasksSummaryProvider?.(() => {
         if (stopped) return { running: 0, queued: 0, needsYou: 0 };
-        return db
+        const row = db
           .prepare(`
             SELECT COUNT(*) FILTER (WHERE state = 'in_progress') AS running,
-                   COUNT(*) FILTER (WHERE state = 'open') AS queued,
-                   COUNT(*) FILTER (WHERE state = 'needs_you') AS needsYou
-            FROM tasks
+                   COUNT(*) FILTER (WHERE state = 'open') AS queued
+            FROM queued_messages
           `)
-          .get() as { running: number; queued: number; needsYou: number };
-      });
-
-      syncNeedsYouAttention = () => {
-        if (stopped) return;
-        const rows = db
-          .prepare("SELECT * FROM tasks WHERE state = 'needs_you' ORDER BY priority, created_at")
-          .all();
-        const blocked = (rows as unknown as RawTaskRow[]).map(hydrateTask);
-        const blockedIds = new Set(blocked.map((t) => `task:${t.id}`));
-        for (const t of blocked) {
-          api.runtime.createAttention({
-            kind: "notice",
-            source: "tasks",
-            threadId: "main",
-            title: `Task needs you: ${t.title}`,
-            body:
-              t.notes ||
-              `Task ${t.id} was marked needs_you${t.claimedBy ? ` by ${t.claimedBy}` : ""}.`,
-            blocking: false,
-            urgent: t.priority <= 20,
-            dedupeKey: `task:${t.id}`,
-          });
-        }
-        // Resolve task attention items whose task left needs_you.
-        const openTaskItems = api.runtime.store.ledger
-          .listAttentionItems({ status: "open" })
-          .filter((item) => item.source === "tasks" && item.dedupeKey);
-        for (const item of openTaskItems) {
-          if (item.dedupeKey && !blockedIds.has(item.dedupeKey)) {
-            void api.runtime
-              .resolveAttention(item.id, "acknowledged", {
-                actor: "tasks",
-                method: "task_state_changed",
-              })
-              .catch((err) => {
-                console.warn("[tasks] failed to resolve task attention item:", err);
-              });
-          }
-        }
-      };
-
-      // Sync needs_you tasks on startup.
-      api.registerService({
-        start() {
-          syncNeedsYouAttention();
-        },
-        stop() {
-          // handled by existing stop hook
-        },
+          .get() as { running: number; queued: number };
+        return { running: row.running, queued: row.queued, needsYou: 0 };
       });
 
       // -----------------------------------------------------------------------
-      // HTTP Routes (for TUI, Desktop, and Mobile input queue sync)
+      // HTTP Routes (per-owner composer queue sync)
       // -----------------------------------------------------------------------
       api.registerRoute({
         method: "GET",
@@ -1972,26 +1595,6 @@ export function createTasksExtension(): PitchforkExtension {
       });
 
       api.registerRoute({
-        method: "GET",
-        path: "/list",
-        handler: (req) => {
-          const includeDone = req.query.get("include_done") === "1";
-          const rawState = req.query.get("state") as TaskState | null;
-          const tasks = listTasks({
-            ...(rawState ? { state: rawState } : {}),
-            includeDone,
-          });
-          return {
-            status: 200,
-            body: {
-              tasks,
-              mainQueue: getOwnerQueuePayload("main"),
-            },
-          };
-        },
-      });
-
-      api.registerRoute({
         method: "POST",
         path: "/enqueue",
         handler: async (req) => {
@@ -2000,326 +1603,78 @@ export function createTasksExtension(): PitchforkExtension {
           const text = String(req.body["text"] ?? req.body["title"] ?? "").trim();
           if (!text) return { status: 400, body: { error: "text is required" } };
           const held = req.body["held"] === true;
-          const ephemeral = req.body["ephemeral"] !== false;
-          const notes = typeof req.body["notes"] === "string" ? req.body["notes"] : "";
           const attachments = Array.isArray(req.body["attachments"])
             ? req.body["attachments"].filter((b): b is BlobHash => isBlobHash(b))
             : [];
-          const task = createTask({
-            title: text,
-            notes,
+          const item = createMessage({
             ownerId,
+            text,
             held,
-            ephemeral,
             attachments,
-            ...(req.body["priority"] !== undefined ? { priority: req.body["priority"] } : {}),
-            ...(typeof req.body["wikiPath"] === "string" ? { wikiPath: req.body["wikiPath"] } : {}),
           });
+          if (ownerId === "main" && !held && !stopped) {
+            api.runtime.notifyMainHumanQueued();
+          }
           let dispatched = false;
-          if (!held && !isOwnerBusy(ownerId) && !hasPendingOwnerInteraction(ownerId)) {
+          if (!held && !isOwnerBusy(ownerId)) {
             const drained = await drainOwnerQueueIfIdle(ownerId);
             if (stopped) {
-              return { status: 503, body: { error: "Tasks extension is shutting down" } };
+              return { status: 503, body: { error: "Composer queue is shutting down" } };
             }
-            dispatched = drained?.id === task.id;
+            dispatched = drained?.id === item.id;
           }
           if (stopped) {
-            return { status: 503, body: { error: "Tasks extension is shutting down" } };
+            return { status: 503, body: { error: "Composer queue is shutting down" } };
           }
           return {
             status: 200,
-            body: { task, dispatched, queue: getOwnerQueuePayload(ownerId) },
+            body: { item, dispatched, queue: getOwnerQueuePayload(ownerId) },
           };
         },
       });
 
       // -----------------------------------------------------------------------
-      // Agent MCP Tools (available to main, supervisors, workers, and reviewers)
+      // Declarative View & Actions (composer queue only)
       // -----------------------------------------------------------------------
-      api.registerTool(
-        {
-          name: "tasks_list",
-          description:
-            "List global backlog tasks and queued items (filter by state, owner, wiki_path, or unclaimed_only).",
-          supervisorOnly: false,
-          inputSchema: {
-            type: "object",
-            properties: {
-              state: { type: "string", enum: ["open", "in_progress", "needs_you", "done"] },
-              owner: {
-                type: "string",
-                description: "'main', a thread ID, 'global' (pool only), or 'any'.",
-              },
-              wiki_path: { type: "string" },
-              unclaimed_only: { type: "boolean" },
-              include_done: { type: "boolean" },
-              limit: { type: "integer" },
-            },
-          },
-        },
-        (_claims, args) => {
-          const state =
-            typeof args["state"] === "string" ? (args["state"] as TaskState) : undefined;
-          const ownerRaw = typeof args["owner"] === "string" ? args["owner"].trim() : undefined;
-          const ownerId =
-            ownerRaw === "global" || ownerRaw === "any" || ownerRaw === "main"
-              ? ownerRaw
-              : ownerRaw && isThreadId(ownerRaw)
-                ? ownerRaw
-                : undefined;
-          const wikiPath = typeof args["wiki_path"] === "string" ? args["wiki_path"] : undefined;
-          const tasks = listTasks({
-            ...(state ? { state } : {}),
-            ...(ownerId ? { ownerId } : {}),
-            ...(wikiPath ? { wikiPath } : {}),
-            unclaimedOnly: args["unclaimed_only"] === true,
-            includeDone: args["include_done"] === true,
-            ...(typeof args["limit"] === "number" ? { limit: args["limit"] } : {}),
-          });
-          return {
-            tasks: tasks.map((t) => ({
-              ...t,
-              priorityLabel: formatPriorityLabel(t.priority),
-              ready: t.state === "open" && !t.held && areDependenciesSatisfied(t),
-            })),
-            mainQueue: getOwnerQueuePayload("main"),
-          };
-        },
-      );
-
-      api.registerTool(
-        {
-          name: "tasks_pull",
-          description:
-            "Atomically claim the highest-priority ready, unheld, dependency-satisfied task when you are available to work on it. Transitions the task to `in_progress` and prevents double-claiming across parallel agents.",
-          supervisorOnly: false,
-          inputSchema: {
-            type: "object",
-            properties: {
-              task_id: { type: "string", description: "Optional specific task ID to claim." },
-              wiki_path: { type: "string", description: "Optional wiki scope prefix to match." },
-              include_global: {
-                type: "boolean",
-                description: "Include unassigned global pool tasks (default true).",
-              },
-            },
-          },
-        },
-        (claims, args) => {
-          const res = pullNextTask(claims.ownerId, {
-            ...(typeof args["task_id"] === "string" ? { taskId: args["task_id"] } : {}),
-            ...(typeof args["wiki_path"] === "string" ? { wikiPath: args["wiki_path"] } : {}),
-            ...(typeof args["include_global"] === "boolean"
-              ? { includeGlobal: args["include_global"] }
-              : {}),
-          });
-          return {
-            ...res,
-            ...(res.task
-              ? {
-                  note: `Claimed ${res.task.id}. Call tasks_update(task_id="${res.task.id}", state="done") when finished, or release=true if you cannot complete it.`,
-                }
-              : { note: "No ready tasks available right now." }),
-          };
-        },
-      );
-
-      api.registerTool(
-        {
-          name: "tasks_create",
-          description:
-            "Create a durable task in the global pool (omit owner) or queued onto main / a thread (owner='main' or thread ID). Supports priority, held flag, and depends_on prerequisites.",
-          supervisorOnly: false,
-          inputSchema: {
-            type: "object",
-            required: ["title"],
-            properties: {
-              title: { type: "string" },
-              notes: { type: "string" },
-              priority: {
-                oneOf: [
-                  { type: "integer" },
-                  { type: "string", enum: ["urgent", "high", "normal", "low"] },
-                ],
-              },
-              owner: {
-                type: ["string", "null"],
-                description: "'main', thread ID, or null for the global pool.",
-              },
-              wiki_path: { type: "string" },
-              parent_task_id: { type: "string" },
-              depends_on: { type: "array", items: { type: "string" } },
-              held: {
-                type: "boolean",
-                description: "If true, stays queued without auto-dispatching.",
-              },
-            },
-          },
-        },
-        (_claims, args) => {
-          const rawOwner = args["owner"];
-          const ownerId: OwnerId | null =
-            rawOwner === "main"
-              ? "main"
-              : typeof rawOwner === "string" && isThreadId(rawOwner)
-                ? rawOwner
-                : null;
-          const task = createTask({
-            title: String(args["title"] ?? ""),
-            ...(typeof args["notes"] === "string" ? { notes: args["notes"] } : {}),
-            ...(args["priority"] !== undefined ? { priority: args["priority"] } : {}),
-            ownerId,
-            ...(typeof args["wiki_path"] === "string" ? { wikiPath: args["wiki_path"] } : {}),
-            ...(typeof args["parent_task_id"] === "string"
-              ? { parentTaskId: args["parent_task_id"] }
-              : {}),
-            ...(Array.isArray(args["depends_on"])
-              ? { dependsOn: args["depends_on"].filter((d): d is string => typeof d === "string") }
-              : {}),
-            held: args["held"] === true,
-            ephemeral: false,
-          });
-          if (ownerId && !task.held) {
-            void drainOwnerQueueIfIdle(ownerId);
-          }
-          return { task };
-        },
-      );
-
-      api.registerTool(
-        {
-          name: "tasks_update",
-          description:
-            "Update a task's state (open, in_progress, needs_you, done), notes, priority, held flag, owner, or release a claimed task back to open.",
-          supervisorOnly: false,
-          inputSchema: {
-            type: "object",
-            required: ["task_id"],
-            properties: {
-              task_id: { type: "string" },
-              title: { type: "string" },
-              notes: { type: "string" },
-              state: { type: "string", enum: ["open", "in_progress", "needs_you", "done"] },
-              priority: {
-                oneOf: [
-                  { type: "integer" },
-                  { type: "string", enum: ["urgent", "high", "normal", "low"] },
-                ],
-              },
-              owner: { type: ["string", "null"] },
-              wiki_path: { type: ["string", "null"] },
-              held: { type: "boolean" },
-              release: { type: "boolean" },
-            },
-          },
-        },
-        (_claims, args) => {
-          const taskId = String(args["task_id"] ?? "").trim();
-          const patch: Parameters<typeof updateTask>[1] = {
-            ...(typeof args["title"] === "string" ? { title: args["title"] } : {}),
-            ...(typeof args["notes"] === "string" ? { notes: args["notes"] } : {}),
-            ...(typeof args["state"] === "string" ? { state: args["state"] as TaskState } : {}),
-            ...(args["priority"] !== undefined ? { priority: args["priority"] } : {}),
-            ...(args["owner"] === null
-              ? { ownerId: null }
-              : args["owner"] === "main"
-                ? { ownerId: "main" }
-                : typeof args["owner"] === "string" && isThreadId(args["owner"])
-                  ? { ownerId: args["owner"] }
-                  : {}),
-            ...(args["wiki_path"] === null || typeof args["wiki_path"] === "string"
-              ? { wikiPath: args["wiki_path"] as string | null }
-              : {}),
-            ...(typeof args["held"] === "boolean" ? { held: args["held"] } : {}),
-            ...(args["release"] === true ? { release: true } : {}),
-          };
-          return { task: updateTask(taskId, patch) };
-        },
-      );
-
-      api.registerTool(
-        {
-          name: "tasks_delete",
-          description: "Delete a task permanently from the global task system.",
-          supervisorOnly: true,
-          inputSchema: {
-            type: "object",
-            required: ["task_id"],
-            properties: { task_id: { type: "string" } },
-          },
-        },
-        (_claims, args) => ({ deleted: deleteTask(String(args["task_id"] ?? "").trim()) }),
-      );
-
-      // -----------------------------------------------------------------------
-      // Declarative Views & Actions (TUI, Desktop, Mobile)
-      // -----------------------------------------------------------------------
-      const renderTaskItem = (t: GlobalTaskRecord, isQueueView = false): ExtensionViewItem => {
-        const depsReady = areDependenciesSatisfied(t);
-        const stateTag =
-          t.state === "open" && t.held
-            ? "held"
-            : t.state === "open" && !depsReady
-              ? "blocked"
-              : t.state;
-        const badge = `${stateTag} · ${formatPriorityLabel(t.priority)}${t.ownerId ? ` · ${t.ownerId}` : " · global"}`;
+      const renderQueuedItem = (m: QueuedMessageRecord): ExtensionViewItem => {
+        const title = m.text.length > 96 ? `${m.text.slice(0, 95).trimEnd()}…` : m.text;
         return {
-          id: t.id,
-          label: `${t.ephemeral ? "[queued] " : ""}${t.title}`,
-          badge,
-          description: t.notes || (t.wikiPath ?? t.id),
+          id: m.id,
+          label: title,
+          badge: m.held ? "held" : m.state,
+          description: m.ownerId,
           detailMarkdown: [
-            `## ${t.title}`,
-            `- ID: \`${t.id}\``,
-            `- State: \`${t.state}\`${t.held ? " (held)" : ""}${!depsReady ? " (waiting on dependencies)" : ""}`,
-            `- Priority: \`${formatPriorityLabel(t.priority)}\` (${t.priority})`,
-            `- Queue owner: \`${t.ownerId ?? "global pool"}\``,
-            ...(t.claimedBy ? [`- Claimed by: \`${t.claimedBy}\``] : []),
-            ...(t.wikiPath ? [`- Wiki scope: \`${t.wikiPath}\``] : []),
-            ...(t.dependsOn.length > 0
-              ? [`- Depends on: ${t.dependsOn.map((d) => `\`${d}\``).join(", ")}`]
-              : []),
-            `- Created: ${t.createdAt}`,
-            ...(t.notes ? ["", "### Notes", t.notes] : []),
+            `## Queued Message`,
+            `- ID: \`${m.id}\``,
+            `- Owner: \`${m.ownerId}\``,
+            `- State: \`${m.state}\`${m.held ? " (held)" : ""}`,
+            `- Created: ${m.createdAt}`,
+            "",
+            m.text,
           ].join("\n"),
           actions: [
-            ...(t.state !== "done"
-              ? [
-                  {
-                    id: "run_now",
-                    label: "Run Now",
-                    key: "r",
-                    style: "primary" as const,
-                    payload: { id: t.id },
-                  },
-                ]
-              : []),
-            ...(t.state === "open"
-              ? [
-                  {
-                    id: "toggle_hold",
-                    label: t.held ? "Unhold" : "Hold",
-                    key: "h",
-                    payload: { id: t.id, held: !t.held },
-                  },
-                ]
-              : []),
-            ...(isQueueView && t.state === "open"
-              ? [
-                  { id: "move_up", label: "Up", key: "k", payload: { id: t.id } },
-                  { id: "move_down", label: "Down", key: "j", payload: { id: t.id } },
-                ]
-              : []),
-            ...(t.state !== "done"
-              ? [{ id: "mark_done", label: "Done", key: "x", payload: { id: t.id } }]
-              : [{ id: "reopen", label: "Reopen", key: "o", payload: { id: t.id } }]),
+            {
+              id: "run_now",
+              label: "Send Now",
+              key: "r",
+              style: "primary",
+              payload: { id: m.id },
+            },
+            {
+              id: "toggle_hold",
+              label: m.held ? "Unhold" : "Hold",
+              key: "h",
+              payload: { id: m.id, held: !m.held },
+            },
+            { id: "move_up", label: "Up", key: "k", payload: { id: m.id } },
+            { id: "move_down", label: "Down", key: "j", payload: { id: m.id } },
             {
               id: "delete",
               label: "Delete",
               key: "d",
-              style: "danger" as const,
-              confirm: `Delete task '${t.title}'?`,
-              payload: { id: t.id },
+              style: "danger",
+              confirm: "Delete this queued message?",
+              payload: { id: m.id },
             },
           ],
         };
@@ -2327,91 +1682,9 @@ export function createTasksExtension(): PitchforkExtension {
 
       api.registerView(
         {
-          id: "tasks",
-          title: "Global Tasks",
-          description: "Global task backlog and per-owner input queue",
-          kind: "list_detail",
-        },
-        (): ExtensionViewPayload => {
-          const all = listTasks({ includeDone: false, limit: 80 });
-          const doneCount =
-            (
-              db
-                .prepare("SELECT COUNT(*) AS c FROM tasks WHERE state = 'done' AND ephemeral = 0")
-                .get() as { c: number } | undefined
-            )?.c ?? 0;
-          const mainSettings = getQueueSettings("main");
-          const globalReady = all.filter(
-            (t) =>
-              t.ownerId === null && t.state === "open" && !t.held && areDependenciesSatisfied(t),
-          ).length;
-          return {
-            kind: "list_detail",
-            title: "Global Tasks",
-            summary: `${all.length} open/active · ${globalReady} ready in pool · ${doneCount} done · auto-advance=${mainSettings.autoAdvance ? (mainSettings.pausedReason ? "paused" : "on") : "off"} · auto-pull=${mainSettings.autoPullGlobal ? "on" : "off"}`,
-            emptyMessage:
-              "No open tasks. Press [n] to create a task, or use `/tasks <title>`, `/queue <prompt>`, or `/queue hold <prompt>`.",
-            items: all.map((t) => renderTaskItem(t, false)),
-            globalActions: [
-              {
-                id: "create",
-                label: "New Task",
-                key: "n",
-                style: "primary",
-                fields: [
-                  {
-                    name: "title",
-                    label: "Title",
-                    kind: "text",
-                    required: true,
-                    placeholder: "What needs to be done?",
-                  },
-                  { name: "notes", label: "Notes / instructions", kind: "textarea" },
-                  {
-                    name: "priority",
-                    label: "Priority",
-                    kind: "select",
-                    options: ["urgent", "high", "normal", "low"],
-                    defaultValue: "normal",
-                  },
-                  {
-                    name: "target",
-                    label: "Placement",
-                    kind: "select",
-                    options: ["global", "main", "main_held"],
-                    defaultValue: "global",
-                  },
-                  {
-                    name: "wikiPath",
-                    label: "Wiki scope (optional)",
-                    kind: "text",
-                    placeholder: "/projects/...",
-                  },
-                ],
-              },
-              {
-                id: "toggle_pause",
-                label:
-                  mainSettings.pausedReason || !mainSettings.autoAdvance
-                    ? "Resume Queue"
-                    : "Pause Queue",
-                key: "p",
-              },
-              {
-                id: "toggle_auto_pull",
-                label: mainSettings.autoPullGlobal ? "Disable Auto-Pull" : "Enable Auto-Pull",
-                key: "a",
-              },
-            ],
-          };
-        },
-      );
-
-      api.registerView(
-        {
           id: "queue",
           title: "Input Queue",
-          description: "Live queued and held prompts waiting on main",
+          description: "Live queued and held messages waiting on Main",
           kind: "list_detail",
         },
         (): ExtensionViewPayload => {
@@ -2422,19 +1695,19 @@ export function createTasksExtension(): PitchforkExtension {
             title: "Main Input Queue",
             summary: `${items.length} queued (${items.filter((i) => i.held).length} held) · ${settings.pausedReason ? `PAUSED: ${settings.pausedReason}` : settings.autoAdvance ? "auto-advance ON" : "auto-advance OFF"}`,
             emptyMessage:
-              "Input queue is empty. Type while main is busy, or run `/queue <text>` / `/queue hold <text>`.",
-            items: items.map((t) => renderTaskItem(t, true)),
+              "Input queue is empty. Type while Main is busy, or run `/tasks add <text>` / `/tasks hold <text>`.",
+            items: items.map(renderQueuedItem),
             globalActions: [
               {
                 id: "enqueue",
-                label: "Queue Prompt",
+                label: "Queue Message",
                 key: "n",
                 style: "primary",
                 fields: [
-                  { name: "text", label: "Prompt", kind: "textarea", required: true },
+                  { name: "text", label: "Message", kind: "textarea", required: true },
                   {
                     name: "held",
-                    label: "Hold (wait for Run Now)",
+                    label: "Hold (wait for Send Now)",
                     kind: "boolean",
                     defaultValue: false,
                   },
@@ -2451,68 +1724,43 @@ export function createTasksExtension(): PitchforkExtension {
         },
       );
 
-      api.registerAction("create", (payload) => {
-        const target = String(payload["target"] ?? "global");
-        const ownerId: OwnerId | null = target === "main" || target === "main_held" ? "main" : null;
-        const held = target === "main_held" || payload["held"] === true;
-        const task = createTask({
-          title: String(payload["title"] ?? ""),
-          notes: typeof payload["notes"] === "string" ? payload["notes"] : "",
-          priority: payload["priority"] ?? "normal",
-          ownerId,
-          held,
-          ...(typeof payload["wikiPath"] === "string" && payload["wikiPath"].trim()
-            ? { wikiPath: payload["wikiPath"].trim() }
-            : {}),
-        });
-        if (ownerId && !held) {
-          void drainOwnerQueueIfIdle(ownerId);
-        }
-        return {
-          ok: true,
-          message: `Created task ${task.id}: ${task.title}`,
-          data: { task },
-          refresh: true,
-        };
-      });
-
       api.registerAction("enqueue", async (payload) => {
         const rawOwner = String(payload["ownerId"] ?? "main").trim() || "main";
         const ownerId: OwnerId = rawOwner === "main" ? "main" : (rawOwner as ThreadId);
         const text = String(payload["text"] ?? payload["title"] ?? "").trim();
         if (!text) return { ok: false, message: "text is required" };
         const held = payload["held"] === true;
-        const ephemeral = payload["ephemeral"] !== false;
         const attachments = Array.isArray(payload["attachments"])
           ? payload["attachments"].filter((b): b is BlobHash => isBlobHash(b))
           : [];
-        const task = createTask({
-          title: text,
+        const item = createMessage({
           ownerId,
+          text,
           held,
-          ephemeral,
           attachments,
-          ...(typeof payload["notes"] === "string" ? { notes: payload["notes"] } : {}),
         });
+        if (ownerId === "main" && !held && !stopped) {
+          api.runtime.notifyMainHumanQueued();
+        }
         let dispatched = false;
-        if (!held && !isOwnerBusy(ownerId) && !hasPendingOwnerInteraction(ownerId)) {
+        if (!held && !isOwnerBusy(ownerId)) {
           const drained = await drainOwnerQueueIfIdle(ownerId);
           if (stopped) {
-            return { ok: false, message: "Tasks extension is shutting down", refresh: false };
+            return { ok: false, message: "Composer queue is shutting down", refresh: false };
           }
-          dispatched = drained?.id === task.id;
+          dispatched = drained?.id === item.id;
         }
         if (stopped) {
-          return { ok: false, message: "Tasks extension is shutting down", refresh: false };
+          return { ok: false, message: "Composer queue is shutting down", refresh: false };
         }
         return {
           ok: true,
           message: dispatched
-            ? `Dispatched immediately (${task.id}).`
+            ? `Dispatched immediately (${item.id}).`
             : held
-              ? `Held in queue (${task.id}).`
-              : `Queued on ${ownerId} (${task.id}).`,
-          data: { task, dispatched, queue: getOwnerQueuePayload(ownerId) },
+              ? `Held in queue (${item.id}).`
+              : `Queued on ${ownerId} (${item.id}).`,
+          data: { item, dispatched, queue: getOwnerQueuePayload(ownerId) },
           refresh: true,
         };
       });
@@ -2523,26 +1771,18 @@ export function createTasksExtension(): PitchforkExtension {
         return { ok: true, data: getOwnerQueuePayload(ownerId) };
       });
 
-      const staleRequest = (id: string, expected: unknown) => {
-        if (expected === undefined) return false;
-        const task = getTask(id);
-        return task?.state !== "needs_you" || task.updatedAt !== expected;
-      };
-
       api.registerAction("run_now", async (payload) => {
         const id = String(payload["id"] ?? "").trim();
-        if (staleRequest(id, payload["expectedRequest"]))
-          return { ok: false, message: "Task request changed" };
         if (!id) return { ok: false, message: "id is required" };
-        const res = await runTaskNow(id, "main");
+        const res = await sendItemNow(id, "main");
         if (stopped) {
-          return { ok: false, message: "Tasks extension is shutting down", refresh: false };
+          return { ok: false, message: "Composer queue is shutting down", refresh: false };
         }
         return {
           ok: true,
           message: res.dispatched
-            ? `Running ${res.task.id} now.`
-            : `Promoted ${res.task.id} to run next once current turn finishes.`,
+            ? `Sending ${res.item.id} now.`
+            : `Promoted ${res.item.id} to send next once current turn finishes.`,
           data: res,
           refresh: true,
         };
@@ -2550,60 +1790,44 @@ export function createTasksExtension(): PitchforkExtension {
 
       api.registerAction("toggle_hold", (payload) => {
         const id = String(payload["id"] ?? "").trim();
-        const cur = getTask(id);
-        if (!cur) return { ok: false, message: `Task not found: ${id}` };
+        const cur = getMessage(id);
+        if (!cur) return { ok: false, message: `Queued message not found: ${id}` };
         const held = typeof payload["held"] === "boolean" ? payload["held"] : !cur.held;
-        const updated = updateTask(id, { held });
+        const updated = updateMessage(id, { held });
         return {
           ok: true,
           message: updated.held ? `Held ${id}.` : `Released hold on ${id}.`,
-          data: { task: updated },
+          data: { item: updated },
           refresh: true,
         };
       });
 
       api.registerAction("move_up", (payload) => {
-        const ok = reorderQueuedTask(String(payload["id"] ?? ""), -1);
-        return { ok, message: ok ? "Moved task up." : "Already at top of queue.", refresh: true };
+        const ok = reorderSingleItem(String(payload["id"] ?? ""), -1);
+        return {
+          ok,
+          message: ok ? "Moved message up." : "Already at top of queue.",
+          refresh: true,
+        };
       });
 
       api.registerAction("move_down", (payload) => {
-        const ok = reorderQueuedTask(String(payload["id"] ?? ""), 1);
+        const ok = reorderSingleItem(String(payload["id"] ?? ""), 1);
         return {
           ok,
-          message: ok ? "Moved task down." : "Already at bottom of queue.",
-          refresh: true,
-        };
-      });
-
-      api.registerAction("mark_done", (payload) => {
-        const id = String(payload["id"] ?? "").trim();
-        if (staleRequest(id, payload["expectedRequest"]))
-          return { ok: false, message: "Task request changed" };
-        const updated = updateTask(id, { state: "done" });
-        return {
-          ok: true,
-          message: `Marked ${updated.id} done.`,
-          data: { task: updated },
-          refresh: true,
-        };
-      });
-
-      api.registerAction("reopen", (payload) => {
-        const id = String(payload["id"] ?? "").trim();
-        const updated = updateTask(id, { state: "open", claimedBy: null });
-        return {
-          ok: true,
-          message: `Reopened ${updated.id}.`,
-          data: { task: updated },
+          message: ok ? "Moved message down." : "Already at bottom of queue.",
           refresh: true,
         };
       });
 
       api.registerAction("delete", (payload) => {
         const id = String(payload["id"] ?? "").trim();
-        deleteTask(id);
-        return { ok: true, message: `Deleted ${id}.`, refresh: true };
+        const ok = deleteMessage(id);
+        return {
+          ok,
+          message: ok ? `Deleted ${id}.` : `Queued message not found: ${id}`,
+          refresh: true,
+        };
       });
 
       api.registerAction("toggle_pause", (payload) => {
@@ -2618,7 +1842,7 @@ export function createTasksExtension(): PitchforkExtension {
           autoAdvance: !shouldPause,
           pausedReason: shouldPause ? String(payload["reason"] ?? "Paused by user") : null,
         });
-        emitChanged();
+        emitChanged([ownerId]);
         if (!shouldPause) {
           void drainOwnerQueueIfIdle(ownerId);
         }
@@ -2648,7 +1872,7 @@ export function createTasksExtension(): PitchforkExtension {
           autoAdvance,
           pausedReason: autoAdvance ? null : String(payload["reason"] ?? "Paused by user"),
         });
-        emitChanged();
+        emitChanged([ownerId]);
         if (autoAdvance) {
           void drainOwnerQueueIfIdle(ownerId);
         }
@@ -2662,173 +1886,95 @@ export function createTasksExtension(): PitchforkExtension {
         };
       });
 
-      api.registerAction("toggle_auto_pull", (payload) => {
-        const rawOwner = String(payload["ownerId"] ?? "main").trim() || "main";
-        const ownerId: OwnerId = rawOwner === "main" ? "main" : (rawOwner as ThreadId);
-        const cur = getQueueSettings(ownerId);
-        const enabled =
-          typeof payload["enabled"] === "boolean" ? payload["enabled"] : !cur.autoPullGlobal;
-        const next = saveQueueSettings(ownerId, { autoPullGlobal: enabled });
-        emitChanged();
-        if (enabled) {
-          void drainOwnerQueueIfIdle(ownerId);
-        }
-        return {
-          ok: true,
-          message: enabled
-            ? `Enabled automatic global task pull on ${ownerId}.`
-            : `Disabled automatic global task pull on ${ownerId}.`,
-          data: { settings: next },
-          refresh: true,
-        };
-      });
-
       // -----------------------------------------------------------------------
-      // First-class CLI (`fk tasks ...`)
+      // CLI (`fk tasks ...` — composer queue controls only)
       // -----------------------------------------------------------------------
       api.registerCommand(
         {
           name: "tasks",
-          description: "Manage global tasks, the main input queue, holds, and agent task pulling",
+          description: "Manage the Main composer send-next message queue",
           usage:
-            "fk tasks [list [--all] | add <title> [--notes N] [--priority urgent|high|normal|low] [--queue] [--hold] [--wiki /p] | pull | queue [list | add <text> | hold <text> | pause | resume] | run <id> | done <id> | hold <id> | unhold <id> | delete <id>]",
+            "fk tasks [list | add <text> | hold <text|id> | unhold <id> | run <id> | pause | resume | delete <id>]",
         },
         async (args) => {
-          const sub = args[0] ?? "list";
+          const sub = args[0] === "queue" ? (args[1] ?? "list") : (args[0] ?? "list");
+          const rest = args[0] === "queue" ? args.slice(2) : args.slice(1);
 
-          if (sub === "add" && args[1]) {
-            const titleParts: string[] = [];
-            let notes = "";
-            let priority: string = "normal";
-            let queueOnMain = false;
-            let held = false;
-            let wikiPath: string | undefined;
-            for (let i = 1; i < args.length; i++) {
-              const a = args[i]!;
-              if (a === "--notes" && args[i + 1]) notes = args[++i]!;
-              else if (a === "--priority" && args[i + 1]) priority = args[++i]!;
-              else if (a === "--queue") queueOnMain = true;
-              else if (a === "--hold") {
-                queueOnMain = true;
-                held = true;
-              } else if (a === "--wiki" && args[i + 1]) wikiPath = args[++i]!;
-              else titleParts.push(a);
-            }
-            const task = createTask({
-              title: titleParts.join(" "),
-              notes,
-              priority,
-              ownerId: queueOnMain ? "main" : null,
-              held,
-              ...(wikiPath ? { wikiPath } : {}),
-            });
-            if (queueOnMain && !held) {
-              void drainOwnerQueueIfIdle("main");
-            }
+          if (sub === "pause") {
+            saveQueueSettings("main", { autoAdvance: false, pausedReason: "Paused via CLI" });
+            emitChanged(["main"]);
+            return { ok: true, output: "Paused Main composer queue." };
+          }
+          if (sub === "resume") {
+            saveQueueSettings("main", { autoAdvance: true, pausedReason: null });
+            emitChanged(["main"]);
+            void drainOwnerQueueIfIdle("main");
+            return { ok: true, output: "Resumed Main composer queue." };
+          }
+          if (sub === "add" && rest.length > 0) {
+            const text = rest.join(" ").trim();
+            const item = createMessage({ ownerId: "main", text, held: false });
+            api.runtime.notifyMainHumanQueued();
+            void drainOwnerQueueIfIdle("main");
             return {
               ok: true,
-              output: `Created ${task.id} [${formatPriorityLabel(task.priority)}${held ? ", held" : ""}${queueOnMain ? ", queued on main" : ", global pool"}]: ${task.title}`,
-              data: { task },
+              output: `Queued ${item.id} on Main.`,
+              data: { item },
             };
           }
-
-          if (sub === "pull") {
-            const res = pullNextTask("main");
+          if (sub === "hold" && rest.length > 0) {
+            const candidate = rest[0]!;
+            if (rest.length === 1 && getMessage(candidate)) {
+              const updated = updateMessage(candidate, { held: true });
+              return { ok: true, output: `Held ${updated.id}.`, data: { item: updated } };
+            }
+            const text = rest.join(" ").trim();
+            const item = createMessage({ ownerId: "main", text, held: true });
             return {
               ok: true,
-              output: res.task
-                ? `Claimed ${res.task.id} [${formatPriorityLabel(res.task.priority)}]: ${res.task.title}`
-                : "No ready tasks available to pull.",
-              data: res,
+              output: `Held ${item.id} in Main queue.`,
+              data: { item },
             };
           }
-
-          if (sub === "queue") {
-            const qSub = args[1] ?? "list";
-            if (qSub === "pause") {
-              saveQueueSettings("main", { autoAdvance: false, pausedReason: "Paused via CLI" });
-              emitChanged();
-              return { ok: true, output: "Paused main input queue." };
-            }
-            if (qSub === "resume") {
-              saveQueueSettings("main", { autoAdvance: true, pausedReason: null });
-              emitChanged();
-              void drainOwnerQueueIfIdle("main");
-              return { ok: true, output: "Resumed main input queue." };
-            }
-            if ((qSub === "add" || qSub === "hold") && args[2]) {
-              const text = args.slice(2).join(" ");
-              const held = qSub === "hold";
-              const task = createTask({ title: text, ownerId: "main", held, ephemeral: true });
-              if (!held) void drainOwnerQueueIfIdle("main");
-              return {
-                ok: true,
-                output: held ? `Held ${task.id} in main queue.` : `Queued ${task.id} on main.`,
-                data: { task },
-              };
-            }
-            const payload = getOwnerQueuePayload("main");
-            if (payload.items.length === 0) {
-              return {
-                ok: true,
-                output: `Main queue empty (${payload.settings.pausedReason ? `paused: ${payload.settings.pausedReason}` : "auto-advance on"}, ${payload.globalReadyCount} global ready).`,
-              };
-            }
-            return {
-              ok: true,
-              output: payload.items
-                .map((t, i) => `${i + 1}. ${t.id}  ${t.held ? "[held] " : ""}${t.title}`)
-                .join("\n"),
-              data: payload,
-            };
+          if (sub === "unhold" && rest[0]) {
+            const updated = updateMessage(rest[0], { held: false });
+            return { ok: true, output: `Unheld ${updated.id}.`, data: { item: updated } };
           }
-
-          if (sub === "run" && args[1]) {
-            const res = await runTaskNow(args[1]!, "main");
+          if (sub === "run" && rest[0]) {
+            const res = await sendItemNow(rest[0], "main");
             if (stopped) {
-              return { ok: false, output: "Tasks extension is shutting down." };
+              return { ok: false, output: "Composer queue is shutting down." };
             }
             return {
               ok: true,
               output: res.dispatched
-                ? `Running ${res.task.id} now.`
-                : `Promoted ${res.task.id} to run next.`,
+                ? `Sending ${res.item.id} now.`
+                : `Promoted ${res.item.id} to send next.`,
               data: res,
             };
           }
-          if (sub === "done" && args[1]) {
-            const t = updateTask(args[1]!, { state: "done" });
-            return { ok: true, output: `Marked ${t.id} done.` };
-          }
-          if (sub === "open" && args[1]) {
-            const t = updateTask(args[1]!, { state: "open", claimedBy: null });
-            return { ok: true, output: `Reopened ${t.id}.` };
-          }
-          if (sub === "hold" && args[1]) {
-            const t = updateTask(args[1]!, { held: true });
-            return { ok: true, output: `Held ${t.id}.` };
-          }
-          if (sub === "unhold" && args[1]) {
-            const t = updateTask(args[1]!, { held: false });
-            return { ok: true, output: `Unheld ${t.id}.` };
-          }
-          if (sub === "delete" && args[1]) {
-            const ok = deleteTask(args[1]!);
-            return { ok, output: ok ? `Deleted ${args[1]}.` : `Task not found: ${args[1]}` };
+          if (sub === "delete" && rest[0]) {
+            const ok = deleteMessage(rest[0]);
+            return {
+              ok,
+              output: ok ? `Deleted ${rest[0]}.` : `Queued message not found: ${rest[0]}`,
+            };
           }
 
-          const includeDone = args.includes("--all");
-          const rows = listTasks({ includeDone });
-          if (rows.length === 0) return { ok: true, output: "No tasks." };
+          const payload = getOwnerQueuePayload("main");
+          if (payload.items.length === 0) {
+            return {
+              ok: true,
+              output: `Main queue empty (${payload.settings.pausedReason ? `paused: ${payload.settings.pausedReason}` : payload.settings.autoAdvance ? "auto-advance on" : "auto-advance off"}).`,
+              data: payload,
+            };
+          }
           return {
             ok: true,
-            output: rows
-              .map(
-                (t) =>
-                  `${t.id}  [${t.state}${t.held ? ",held" : ""}]  ${formatPriorityLabel(t.priority).padEnd(6)}  ${(t.ownerId ?? "global").padEnd(8)}  ${t.title}`,
-              )
+            output: payload.items
+              .map((m, i) => `${i + 1}. ${m.id}  ${m.held ? "[held] " : ""}${m.text}`)
               .join("\n"),
-            data: { tasks: rows },
+            data: payload,
           };
         },
       );

@@ -216,9 +216,6 @@ function handleMenuCommand(id: string) {
     case "open_inbox":
       setMainSurface("main");
       break;
-    case "open_tasks":
-      setMainViewMode("ledger");
-      break;
     case "open_library":
       setMainSurface("library");
       break;

@@ -835,7 +835,7 @@ describe("decision providers", () => {
               type: "choice",
               choice: "auto_fork",
               confidence: 0.95,
-              probabilities: { stay_main: 0.05, auto_fork: 0.95, capture_queued: 0 },
+              probabilities: { stay_main: 0.05, auto_fork: 0.95 },
             },
           },
         };
@@ -1055,7 +1055,7 @@ describe("decision providers", () => {
         routing: {
           type: "choice",
           instructions: "routing",
-          criteria: { stay_main: "Stay", auto_fork: "Fork", capture_queued: "Queue" },
+          criteria: { stay_main: "Stay", auto_fork: "Fork" },
         },
       },
     };

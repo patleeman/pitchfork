@@ -46,7 +46,7 @@ it("pauses tasks after task failure and leaves queue intact", async () => {
     }
     await vi.advanceTimersByTimeAsync(100);
     expect(await queue()).toMatchObject({
-      items: expect.arrayContaining([expect.objectContaining({ title: "second", state: "open" })]),
+      items: expect.arrayContaining([expect.objectContaining({ text: "second", state: "open" })]),
       settings: { pausedReason: "Paused after error: task failed" },
     });
   } finally {

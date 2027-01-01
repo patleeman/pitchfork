@@ -526,7 +526,7 @@ describe("CLI extensions tech-debt regressions", () => {
     retryHarness.closeDbs();
   });
 
-  it("preserves structured topicId through capture_queued -> forkQueuedMessageNow, dedupes by ledger_seq, and shuts down cleanly", async () => {
+  it("preserves structured topicId through enqueueMessage -> forkQueuedMessageNow and shuts down cleanly", async () => {
     const dataDir = makeTmpDir("pf-daemon-ext-td-");
     const providers = new ProviderRegistry();
     providers.register(new MockProviderAdapter("mock"));
@@ -567,29 +567,13 @@ describe("CLI extensions tech-debt regressions", () => {
     });
     expect(detached.ok).toBe(true);
 
-    // Structured ledger_seq dedupe + topicId preservation into forkQueuedMessageNow.
-    const created = tasksStore.createQueuedTaskForLedgerSeq({
-      ledgerSeq: 42,
-      title: "Deferred background work",
-      notes: `Topic: ${topic.id}`,
+    // Structured topicId preservation from held composer queue item into forkQueuedMessageNow.
+    const { item: created } = tasksStore.enqueueMessage("main", {
+      text: "Deferred background work",
+      held: true,
       topicId: topic.id,
-      topicTitle: topic.title,
     });
-    expect(created.ledgerSeq).toBe(42);
     expect(created.topicId).toBe(topic.id);
-    expect(created.triageDecision?.topicId).toBe(topic.id);
-
-    const dup = tasksStore.createQueuedTaskForLedgerSeq({
-      ledgerSeq: 42,
-      title: "Duplicate should dedupe",
-    });
-    expect(dup.id).toBe(created.id);
-
-    // Move task onto main queue (held) so we can fork it deterministically.
-    await daemon.extensions.invokeAction("tasks", "toggle_hold", { id: created.id, held: true });
-    const tasksDb = new DatabaseSync(path.join(dataDir, "ext", "tasks", "tasks.db"));
-    tasksDb.prepare("UPDATE tasks SET owner_id = 'main' WHERE id = ?").run(created.id);
-    tasksDb.close();
 
     const forked = await tasksStore.forkQueuedMessageNow(created.id);
     expect(forked).not.toBeNull();
@@ -608,6 +592,5 @@ describe("CLI extensions tech-debt regressions", () => {
     expect(tasksStore.listQueuedMessages("main")).toEqual([]);
     expect(tasksStore.listAllQueuedMessages()).toEqual({});
     expect(tasksStore.hasUnheldQueuedMessages("main")).toBe(false);
-    expect(tasksStore.listTasks()).toEqual([]);
   });
 });

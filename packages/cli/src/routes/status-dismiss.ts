@@ -81,7 +81,7 @@ export async function dismissStatusTarget(
     taskId?: string | undefined;
   },
 ): Promise<DismissStatusResult> {
-  const { runtime, extensions } = ctx;
+  const { runtime } = ctx;
   const store = runtime.store;
 
   let inboxId = input.inboxId?.trim() || undefined;
@@ -233,21 +233,14 @@ export async function dismissStatusTarget(
     }
   }
 
-  // 4. Mark needs_you tasks done/dismissed cleanly.
+  // 4. Dismiss a queued composer message cleanly if present.
   if (taskId) {
     try {
       const tasksHandle = tasksStoreFor(runtime);
-      const task = tasksHandle
-        ?.listTasks({ includeDone: true, includeEphemeral: true })
-        .find((t) => t.id === taskId);
-      if (task && task.state !== "done") {
-        const actionRes = await extensions.invokeAction("tasks", "mark_done", { id: taskId });
-        if (actionRes && typeof actionRes === "object" && "ok" in actionRes && !actionRes.ok) {
-          recordFailure(`task:${taskId}`, new Error(actionRes.message ?? "Failed to dismiss task"));
-        } else {
-          settled.push(`task:${taskId}`);
-          settledSourceIds.add(taskId);
-        }
+      const removed = tasksHandle?.deleteQueuedMessage(taskId);
+      if (removed?.ok) {
+        settled.push(`task:${taskId}`);
+        settledSourceIds.add(taskId);
       }
     } catch (err) {
       recordFailure(`task:${taskId}`, err);
@@ -435,7 +428,7 @@ export async function handleStatusDismissRoutes(
       } else if (existing.sourceKind === "task") {
         const tasksHandle = tasksStoreFor(ctx.runtime);
         if (tasksHandle && action === "done") {
-          await ctx.extensions.invokeAction("tasks", "mark_done", { id: existing.sourceId });
+          tasksHandle.deleteQueuedMessage(existing.sourceId);
         }
         if (rawText) {
           const humanEntry = ctx.runtime.appendMainHumanEntry(

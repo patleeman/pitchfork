@@ -17,7 +17,6 @@ import type {
   ProviderStatus,
   QueuedMessage,
   ServerEvent,
-  TaskRecord,
   ThreadEvent,
   ThreadRecord,
   Topic,
@@ -611,9 +610,9 @@ export function createDemoBackend(options?: DemoBackendOptions): DemoBackend {
     19076: {
       ledgerSeq: 19076,
       topicId: "top_workbench",
-      routing: "capture_queued",
+      routing: "stay_main",
       confidence: 0.91,
-      reason: "Parked follow-up: wire iOS APNs push badges later",
+      reason: "Desktop Workbench follow-up",
       source: "decision",
       updatedAt: nowIso(-6),
     },
@@ -675,64 +674,6 @@ export function createDemoBackend(options?: DemoBackendOptions): DemoBackend {
     },
   ];
 
-  let tasks: TaskRecord[] = [
-    {
-      id: "tsk_01",
-      title: "Verify smooth Right ⇄ Left Workbench swap transitions",
-      notes: "Check 50/50 right split and 60/40 left split with subtle thin scrollbar clearance.",
-      state: "in_progress",
-      priority: 1,
-      ownerId: "main",
-      claimedBy: "main",
-      wikiPath: "/projects/pitchfork/desktop.md",
-      queueOrder: 1,
-      held: false,
-      createdAt: nowIso(-60),
-      updatedAt: nowIso(-4),
-    },
-    {
-      id: "tsk_02",
-      title: "Resolve provider skills parity decision in Inbox",
-      notes: "Waiting on human decision between MCP skills server vs prompt injection.",
-      state: "needs_you",
-      priority: 1,
-      ownerId: "main",
-      claimedBy: null,
-      wikiPath: "/projects/pitchfork/index.md",
-      queueOrder: 2,
-      held: false,
-      createdAt: nowIso(-25),
-      updatedAt: nowIso(-24),
-    },
-    {
-      id: "tsk_03",
-      title: "Package macOS .app bundle with Tauri v2 release profile",
-      notes: "Build universal DMG once Playwright and verve lint gates pass.",
-      state: "open",
-      priority: 2,
-      ownerId: null,
-      claimedBy: null,
-      wikiPath: "/projects/pitchfork/desktop.md",
-      queueOrder: 3,
-      held: false,
-      createdAt: nowIso(-15),
-      updatedAt: nowIso(-15),
-    },
-    {
-      id: "tsk_04",
-      title: "Audit 5-theme OKLCH contrast ratios",
-      notes: "All body pairings verified >= 7:1 in dark and light modes.",
-      state: "done",
-      priority: 2,
-      ownerId: "main",
-      claimedBy: "main",
-      wikiPath: "/domains/design/visual-craft.md",
-      queueOrder: null,
-      held: false,
-      createdAt: nowIso(-95),
-      updatedAt: nowIso(-30),
-    },
-  ];
   let autoAdvance = true;
 
   const topics: Topic[] = [
@@ -1194,7 +1135,6 @@ Select any sentence in this document to trigger the **floating selection bubble 
   let daemonSettings: Record<string, unknown> = {
     defaultProvider: "antigravity",
     defaultModel: "gemini-3-neon-high",
-    autoAdvanceTasks: true,
     workbenchDefaultSide: "right",
     triage: {
       enabled: true,
@@ -1584,17 +1524,14 @@ Select any sentence in this document to trigger the **floating selection bubble 
     },
     {
       id: "tasks",
-      name: "Tasks Queue",
-      version: "1.0.0",
-      description: "Backlog and prioritized work queue with auto-advance.",
+      name: "Composer Queue",
+      version: "0.2.0",
+      description: "Per-owner composer send-next message queue with auto-advance.",
       views: [
-        { id: "queue", title: "Task Queue", description: "Manage queued tasks", kind: "list" },
+        { id: "queue", title: "Input Queue", description: "Manage queued messages", kind: "list" },
       ],
-      commands: [{ name: "/tasks", description: "Open Tasks tab" }],
-      tools: [
-        { name: "tasks_list", description: "List queued tasks" },
-        { name: "tasks_create", description: "Add a new task" },
-      ],
+      commands: [{ name: "/tasks", description: "Manage composer queue" }],
+      tools: [],
     },
     {
       id: "topics",
@@ -1653,9 +1590,9 @@ Select any sentence in this document to trigger the **floating selection bubble 
         total: blocking + review,
       },
       tasksSummary: {
-        running: tasks.filter((t) => t.state === "in_progress").length,
-        queued: tasks.filter((t) => t.state === "open").length,
-        needsYou: tasks.filter((t) => t.state === "needs_you").length,
+        running: 0,
+        queued: Object.values(demoQueues).reduce((sum, list) => sum + list.length, 0),
+        needsYou: 0,
       },
     };
   }
@@ -1677,7 +1614,6 @@ Select any sentence in this document to trigger the **floating selection bubble 
       proposals,
       inbox: buildInbox(),
       threads,
-      tasks,
       topics,
       ledger,
       ledgerTags,
@@ -2451,7 +2387,9 @@ Select any sentence in this document to trigger the **floating selection bubble 
           settled.push(`thread:${threadId}`);
         }
         if (taskId) {
-          tasks = tasks.map((t) => (t.id === taskId ? { ...t, state: "done" } : t));
+          for (const owner of Object.keys(demoQueues)) {
+            demoQueues[owner] = (demoQueues[owner] ?? []).filter((m) => m.id !== taskId);
+          }
           settled.push(`task:${taskId}`);
         }
         emit({ type: "inbox_updated" });
@@ -3312,65 +3250,6 @@ Select any sentence in this document to trigger the **floating selection bubble 
       if (p === "/api/v1/mcp/call") {
         const name = String(body.name ?? "");
         const args = (body.arguments as Record<string, unknown>) ?? {};
-        if (name === "tasks_list") {
-          return json({
-            result: { tasks, mainQueue: { settings: { autoAdvance, autoPullGlobal: false } } },
-          });
-        }
-        if (name === "tasks_create") {
-          const item: TaskRecord = {
-            id: `tsk_${Date.now().toString(36)}`,
-            title: String(args.title ?? "Untitled task"),
-            notes: String(args.notes ?? ""),
-            state: "open",
-            priority: Number(args.priority === "high" ? 1 : args.priority === "low" ? 3 : 2),
-            ownerId: null,
-            claimedBy: null,
-            wikiPath: null,
-            queueOrder: tasks.length + 1,
-            held: false,
-            createdAt: nowIso(0),
-            updatedAt: nowIso(0),
-          };
-          tasks = [item, ...tasks];
-          emit({ type: "extension_updated", extensionId: "tasks" });
-          return json({ result: { task: item } });
-        }
-        if (name === "tasks_update") {
-          const tid = String(args.task_id ?? "");
-          tasks = tasks.map((t) =>
-            t.id === tid
-              ? {
-                  ...t,
-                  ...(args.state ? { state: args.state as TaskRecord["state"] } : {}),
-                  ...(args.priority !== undefined ? { priority: Number(args.priority) } : {}),
-                  ...(args.held !== undefined ? { held: Boolean(args.held) } : {}),
-                  ...(args.title ? { title: String(args.title) } : {}),
-                  updatedAt: nowIso(0),
-                }
-              : t,
-          );
-          emit({ type: "extension_updated", extensionId: "tasks" });
-          return json({ result: { ok: true } });
-        }
-        if (name === "tasks_delete") {
-          const tid = String(args.task_id ?? "");
-          tasks = tasks.filter((t) => t.id !== tid);
-          emit({ type: "extension_updated", extensionId: "tasks" });
-          return json({ result: { ok: true } });
-        }
-        if (name === "tasks_pull") {
-          const tid = args.task_id
-            ? String(args.task_id)
-            : tasks.find((t) => t.state === "open")?.id;
-          if (tid) {
-            tasks = tasks.map((t) =>
-              t.id === tid ? { ...t, state: "in_progress", ownerId: "main" } : t,
-            );
-          }
-          emit({ type: "extension_updated", extensionId: "tasks" });
-          return json({ result: { ok: true, taskId: tid } });
-        }
         if (name === "topics_list") {
           return json({ result: { topics } });
         }
@@ -3425,48 +3304,32 @@ Select any sentence in this document to trigger the **floating selection bubble 
 
       if (p.startsWith("/api/v1/ext/tasks/actions/")) {
         const action = decodeURIComponent(p.split("/").pop() ?? "");
-        if (action === "run_now") {
-          const id = String(body.id ?? "").trim();
-          const target = tasks.find((t) => t.id === id);
-          if (!target) return json({ ok: false, message: `Task not found: ${id}` });
-          tasks = tasks.map((t) =>
-            t.id === id ? { ...t, state: "in_progress", held: false, updatedAt: nowIso() } : t,
-          );
-          emit({ type: "extension_updated", extensionId: "tasks" });
-          emit({ type: "status_board_updated" });
+        if (action === "queue_state") {
+          const ownerId = typeof body.ownerId === "string" ? body.ownerId : "main";
           return json({
             ok: true,
-            message: `Running ${id} now.`,
-            data: { dispatched: true, task: tasks.find((t) => t.id === id) },
-            refresh: true,
+            data: {
+              ownerId,
+              settings: { ownerId, autoAdvance, pausedReason: null, activeTaskId: null },
+              items: demoQueues[ownerId] ?? [],
+            },
           });
         }
-        if (action === "mark_done") {
-          const id = String(body.id ?? "").trim();
-          const target = tasks.find((t) => t.id === id);
-          if (!target) return json({ ok: false, message: `Task not found: ${id}` });
-          tasks = tasks.map((t) =>
-            t.id === id ? { ...t, state: "done", updatedAt: nowIso() } : t,
-          );
-          emit({ type: "extension_updated", extensionId: "tasks" });
-          emit({ type: "status_board_updated" });
-          return json({
-            ok: true,
-            message: `Marked ${id} done.`,
-            data: { task: tasks.find((t) => t.id === id) },
-            refresh: true,
-          });
-        }
-        if (action !== "toggle_pause") {
+        if (action !== "toggle_pause" && action !== "set_auto_advance") {
           return json({ error: `Unknown action: ${action}` }, 404);
         }
-        const paused = typeof body.paused === "boolean" ? body.paused : autoAdvance;
+        const paused =
+          typeof body.paused === "boolean"
+            ? body.paused
+            : typeof body.autoAdvance === "boolean"
+              ? !body.autoAdvance
+              : autoAdvance;
         autoAdvance = !paused;
         emit({ type: "extension_updated", extensionId: "tasks" });
         return json({
           ok: true,
           message: paused ? "Paused queue on main." : "Resumed queue on main.",
-          data: { settings: { autoAdvance, autoPullGlobal: false } },
+          data: { settings: { autoAdvance } },
           refresh: true,
         });
       }

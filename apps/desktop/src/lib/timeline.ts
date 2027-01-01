@@ -1562,9 +1562,7 @@ export function buildMainTimeline(input: MainTimelineInput): TimelineItem[] {
               ? plainTruncate(replyTarget.text, 88)
               : previewForEntry(replyTarget))
           : undefined;
-        const hasRoutingChip = Boolean(
-          tag && !tag.undone && (tag.routing === "auto_fork" || tag.routing === "capture_queued"),
-        );
+        const hasRoutingChip = Boolean(tag && !tag.undone && tag.routing === "auto_fork");
         const isTopicClusterStart = Boolean(topic && topic.id !== lastMessageTopicId);
         const isExplicitTag = Boolean(tag && !tag.undone && tag.topicId);
         if (topic) lastMessageTopicId = topic.id;

@@ -782,28 +782,6 @@ export interface ProactiveAttentionActionResponse {
   pill: ProactiveMonologuePill;
 }
 
-export type TaskState = "open" | "in_progress" | "needs_you" | "done";
-
-export interface TaskRecord {
-  id: string;
-  title: string;
-  notes: string;
-  state: TaskState;
-  priority: number;
-  ownerId: string | null;
-  claimedBy: string | null;
-  wikiPath: string | null;
-  queueOrder: number | null;
-  held: boolean;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface TasksPayload {
-  tasks: TaskRecord[];
-  mainQueue?: { settings?: { autoAdvance: boolean; autoPullGlobal: boolean } };
-}
-
 export type TopicOwnershipMode = "pairing" | "delegated";
 export type TopicDelegationState = "moving" | "waiting_on_you" | "healthy" | "stalled" | "done";
 

@@ -1458,10 +1458,12 @@ describe("Pitchfork Desktop backend support", () => {
         data: { settings: { autoAdvance: false } },
       });
 
-      const listOff = (await client.mcpCallTool!("tasks_list", { include_done: true })) as {
-        mainQueue: { settings: { autoAdvance: boolean } };
-      };
-      expect(listOff.mainQueue.settings.autoAdvance).toBe(false);
+      const stateOff = (await fetch(`${daemon.baseUrl}/api/v1/ext/tasks/actions/queue_state`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ ownerId: "main" }),
+      }).then((r) => r.json())) as { data: { settings: { autoAdvance: boolean } } };
+      expect(stateOff.data.settings.autoAdvance).toBe(false);
 
       const onRes = await fetch(`${daemon.baseUrl}/api/v1/ext/tasks/actions/set_auto_advance`, {
         method: "POST",

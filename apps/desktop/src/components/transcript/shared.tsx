@@ -455,14 +455,10 @@ export function getMessageTopicMetaFlags(
   const showAutoFork = Boolean(
     hasSeq && topicMeta?.tag && !topicMeta.tag.undone && topicMeta.tag.routing === "auto_fork",
   );
-  const showQueued = Boolean(
-    hasSeq && topicMeta?.tag && !topicMeta.tag.undone && topicMeta.tag.routing === "capture_queued",
-  );
   return {
     showTag,
     showAutoFork,
-    showQueued,
-    hasVisible: showTag || showAutoFork || showQueued,
+    hasVisible: showTag || showAutoFork,
   };
 }
 
@@ -581,7 +577,7 @@ export const MessageTopicMeta = memo(function MessageTopicMeta({
   /** Notify parent footer when the reassign popover opens/closes so the trigger stays visible. */
   onMenuOpenChange?: (open: boolean) => void;
 }) {
-  const { showTag, showAutoFork, showQueued, hasVisible } = getMessageTopicMetaFlags({
+  const { showTag, showAutoFork, hasVisible } = getMessageTopicMetaFlags({
     seq,
     topicId,
     topicTitle,
@@ -644,25 +640,6 @@ export const MessageTopicMeta = memo(function MessageTopicMeta({
             }}
           >
             Undo
-          </button>
-        </span>
-      )}
-
-      {showQueued && seq !== undefined && (
-        <span className="inline-flex h-5 max-w-full items-center gap-1 rounded-md border border-border-seam bg-surface-recessed px-2 text-[11px] text-muted-foreground">
-          <span className="min-w-0 truncate">Queued{topicTitle ? ` under ${topicTitle}` : ""}</span>
-          <span className="shrink-0 text-subtle-foreground" aria-hidden="true">
-            ·
-          </span>
-          <button
-            type="button"
-            className="shrink-0 cursor-pointer font-medium text-foreground hover:underline"
-            onClick={() => {
-              void tagLedgerEntry(seq, { undone: true });
-              notify(`Dismissed queued capture on #${seq}`);
-            }}
-          >
-            Dismiss
           </button>
         </span>
       )}

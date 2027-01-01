@@ -337,12 +337,7 @@ const ACTIVE_NON_QUIET_TAG_WHERE =
   "topic_id IS NOT NULL AND undone = 0 AND reason != 'quiet_update' AND NOT EXISTS (SELECT 1 FROM quiet_updates q WHERE q.ledger_seq = ledger_tags.ledger_seq)";
 
 function normalizeRouting(raw: unknown): LedgerTagRouting {
-  if (
-    raw === "stay_main" ||
-    raw === "route_branch" ||
-    raw === "auto_fork" ||
-    raw === "capture_queued"
-  ) {
+  if (raw === "stay_main" || raw === "route_branch" || raw === "auto_fork") {
     return raw;
   }
   return "stay_main";

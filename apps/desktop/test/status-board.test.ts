@@ -15,7 +15,6 @@ import type {
   LedgerTag,
   QueuedMessage,
   StatusBoardItem,
-  TaskRecord,
   ThreadRecord,
   Topic,
   WikiProposalRecord,
@@ -179,37 +178,6 @@ const PROPOSALS: WikiProposalRecord[] = [
   },
 ];
 
-const TASKS: TaskRecord[] = [
-  {
-    id: "tsk_open",
-    title: "Wire iOS push notifications",
-    notes: "Later",
-    state: "open",
-    priority: 2,
-    ownerId: null,
-    claimedBy: null,
-    wikiPath: "/projects/pitchfork/desktop.md",
-    queueOrder: 1,
-    held: false,
-    createdAt: t(-25),
-    updatedAt: t(-25),
-  },
-  {
-    id: "tsk_done",
-    title: "Port BB theme.css",
-    notes: "Done",
-    state: "done",
-    priority: 1,
-    ownerId: "main",
-    claimedBy: "main",
-    wikiPath: null,
-    queueOrder: null,
-    held: false,
-    createdAt: t(-90),
-    updatedAt: t(-50),
-  },
-];
-
 const LEDGER: LedgerEntry[] = [
   {
     seq: 22,
@@ -227,21 +195,20 @@ const LEDGER_TAGS: Record<number, LedgerTag> = {
   22: {
     ledgerSeq: 22,
     topicId: "top_llm",
-    routing: "capture_queued",
+    routing: "stay_main",
     confidence: 0.92,
-    reason: "Parked LLM follow-up",
+    reason: "LLM follow-up",
     source: "decision",
     updatedAt: t(-4),
   },
 };
 
 describe("deriveStatusBoard & topic filtering", () => {
-  it("populates all 4 sections, rolls up parallel worker bursts, and respects triage settings", () => {
+  it("populates sections, rolls up parallel worker bursts, and respects triage settings", () => {
     const board = deriveStatusBoard({
       approvals: APPROVALS,
       proposals: PROPOSALS,
       threads: THREADS,
-      tasks: TASKS,
       topics: TOPICS,
       ledger: LEDGER,
       ledgerTags: LEDGER_TAGS,
@@ -261,12 +228,10 @@ describe("deriveStatusBoard & topic filtering", () => {
     expect(board.running[0]?.threadId).toBe("thr_run");
     expect(board.running[0]?.topicId).toBe("top_desktop");
 
-    // Queued: explicit open task + auto-captured ledger tag
-    expect(board.queued).toHaveLength(2);
-    expect(board.queued.some((q) => q.taskId === "tsk_open")).toBe(true);
-    expect(board.queued.some((q) => q.ledgerSeq === 22 && q.topicId === "top_llm")).toBe(true);
+    // Queued: empty (no durable task pool)
+    expect(board.queued).toHaveLength(0);
 
-    // Recently done: 3 burst siblings rolled into 1 burst row + 1 solo worker + 1 done task
+    // Recently done: 3 burst siblings rolled into 1 burst row + 1 solo worker
     const burst = board.recentlyDone.find((i) => i.kind === "burst");
     expect(burst).toBeDefined();
     expect(burst?.title).toContain("2/3 landed");
@@ -283,20 +248,19 @@ describe("deriveStatusBoard & topic filtering", () => {
       approvals: APPROVALS,
       proposals: PROPOSALS,
       threads: THREADS,
-      tasks: TASKS,
       topics: TOPICS,
       ledger: LEDGER,
       ledgerTags: LEDGER_TAGS,
     });
 
     const counts = countStatusBoardByTopic(board);
-    expect(counts.get("top_desktop")).toBe(6);
-    expect(counts.get("top_llm")).toBe(2);
+    expect(counts.get("top_desktop")).toBe(5);
+    expect(counts.get("top_llm")).toBe(1);
 
     const llmOnly = filterStatusBoardByTopic(board, "top_llm");
     expect(llmOnly.needsYou).toHaveLength(0);
     expect(llmOnly.running).toHaveLength(0);
-    expect(llmOnly.queued).toHaveLength(1);
+    expect(llmOnly.queued).toHaveLength(0);
     expect(llmOnly.recentlyDone).toHaveLength(1);
     expect(llmOnly.recentlyDone[0]?.threadId).toBe("thr_solo_done");
   });
@@ -358,8 +322,8 @@ describe("status board wire types", () => {
   });
 });
 
-describe("Status Needs You inbox & task actions", () => {
-  it("dispatches runTaskNow and markTaskDone through extension actions and falls back cleanly on 404", async () => {
+describe("Status Needs You inbox & queue actions", () => {
+  it("pauses and resumes queue auto-advance through the tasks extension action", async () => {
     const seen: { method: string; url: string; body?: string }[] = [];
     const client = new FkdClient({
       baseUrl: "http://127.0.0.1:4790",
@@ -370,60 +334,18 @@ describe("Status Needs You inbox & task actions", () => {
             url: req.url,
             body: typeof req.body === "string" ? req.body : undefined,
           });
-          if (req.url.endsWith("/actions/run_now")) {
-            return {
-              status: 200,
-              contentType: "application/json",
-              body: JSON.stringify({ ok: true, message: "Running tsk_1 now." }),
-            };
-          }
-          if (req.url.endsWith("/actions/mark_done")) {
-            return {
-              status: 200,
-              contentType: "application/json",
-              body: JSON.stringify({ ok: false, message: "Task request changed" }),
-            };
-          }
-          return {
-            status: 404,
-            contentType: "application/json",
-            body: JSON.stringify({ error: "Unknown API route" }),
-          };
-        },
-      },
-    });
-
-    await client.runTaskNow("tsk_1");
-    expect(seen[0]?.url).toBe("http://127.0.0.1:4790/api/v1/ext/tasks/actions/run_now");
-    expect(JSON.parse(seen[0]?.body ?? "{}")).toEqual({ id: "tsk_1" });
-
-    await expect(client.markTaskDone("tsk_1")).rejects.toThrow("Task request changed");
-
-    // Older daemon without ext action route falls back to MCP tasks_pull.
-    const fallbackSeen: string[] = [];
-    const older = new FkdClient({
-      baseUrl: "http://127.0.0.1:4790",
-      transport: {
-        async request(req: RawRequest): Promise<RawResponse> {
-          fallbackSeen.push(`${req.method} ${req.url} ${String(req.body ?? "")}`);
-          if (req.url.includes("/ext/tasks/actions/")) {
-            return {
-              status: 404,
-              contentType: "application/json",
-              body: JSON.stringify({ error: "Unknown API route" }),
-            };
-          }
           return {
             status: 200,
             contentType: "application/json",
-            body: JSON.stringify({ result: { task: { id: "tsk_2" } } }),
+            body: JSON.stringify({ ok: true, data: { settings: { autoAdvance: false } } }),
           };
         },
       },
     });
-    await older.runTaskNow("tsk_2");
-    expect(fallbackSeen[1]).toContain("/api/v1/mcp/call");
-    expect(fallbackSeen[1]).toContain('"tasks_pull"');
+
+    await client.setQueuePaused(true);
+    expect(seen[0]?.url).toBe("http://127.0.0.1:4790/api/v1/ext/tasks/actions/toggle_pause");
+    expect(JSON.parse(seen[0]?.body ?? "{}")).toEqual({ ownerId: "main", paused: true });
   });
 });
 

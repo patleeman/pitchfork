@@ -38,7 +38,7 @@ describe("Phase 1 extensions: prefix-cache hygiene, managed skills, and perModel
     expect(matchesModelPattern("", "llmgw/*")).toBe(false);
   });
 
-  it("keeps static systemInstructions stable across /tasks mutations while still hydrating Global Task Queue", async () => {
+  it("retires global task-pool MCP tools and keeps static systemInstructions stable across queue mutations", async () => {
     const dir = makeTempDir();
     const seenMainConfigs: SegmentConfig[] = [];
 
@@ -97,29 +97,50 @@ describe("Phase 1 extensions: prefix-cache hygiene, managed skills, and perModel
     const client = createHttpPitchforkClient({ baseUrl: daemon.baseUrl, apiToken: "cache-tok" });
 
     try {
-      await client.sendMain("First turn before tasks");
-      const beforeTask = seenMainConfigs[0]!;
-      expect(beforeTask.systemInstructions).not.toContain("# Global Task Queue");
-      expect(beforeTask.hydrationInput?.extraSections).toBeUndefined();
+      const supTok = daemon.runtime.tokens.issue({
+        ownerId: "main",
+        role: "supervisor",
+        ownedWikiScopes: ["/"],
+      });
+      const toolsResp = await daemon.mcp.handleRequest(supTok, {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/list",
+      });
+      const toolNames = ((toolsResp.result as { tools: Array<{ name: string }> }).tools ?? []).map(
+        (t) => t.name,
+      );
+      for (const retired of [
+        "tasks_list",
+        "tasks_create",
+        "tasks_update",
+        "tasks_delete",
+        "tasks_pull",
+      ]) {
+        expect(toolNames).not.toContain(retired);
+      }
 
-      // Mutate /tasks and reset main segment so #buildSegmentConfig runs again.
-      const created = (await client.mcpCallTool!("tasks_create", {
-        title: "Verify Qwen4 prefix cache",
-        priority: "high",
-      })) as { task: { id: string } };
+      await client.sendMain("First turn before queue");
+      const beforeQueue = seenMainConfigs[0]!;
+      expect(beforeQueue.systemInstructions).not.toContain("# Global Task Queue");
+      expect(beforeQueue.hydrationInput?.extraSections).toBeUndefined();
+
+      // Enqueue a held message and reset main segment so #buildSegmentConfig runs again.
+      await daemon.extensions.invokeAction("tasks", "enqueue", {
+        ownerId: "main",
+        text: "Verify Qwen4 prefix cache",
+        held: true,
+      });
       await daemon.runtime.resetSegment("main");
-      await client.sendMain("Second turn after task created");
+      await client.sendMain("Second turn after message queued");
 
-      const afterTask = seenMainConfigs[1]!;
-      expect(afterTask.systemInstructions).toBe(beforeTask.systemInstructions);
-      expect(afterTask.systemInstructions).not.toContain("# Global Task Queue");
-      expect(afterTask.hydrationInput?.extraSections?.join("\n")).toContain("# Global Task Queue");
-      expect(afterTask.hydrationInput?.extraSections?.join("\n")).toContain(created.task.id);
+      const afterQueue = seenMainConfigs[1]!;
+      expect(afterQueue.systemInstructions).toBe(beforeQueue.systemInstructions);
+      expect(afterQueue.systemInstructions).not.toContain("# Global Task Queue");
 
-      // Rendered turn-1 hydrated prompt includes the task queue notes cleanly.
-      const rendered = buildHydratedTurnPrompt("Hello", afterTask.hydrationInput);
-      expect(rendered).toContain("<hydration_notes>");
-      expect(rendered).toContain("# Global Task Queue");
+      // Rendered turn-1 hydrated prompt never injects the retired Global Task Queue section.
+      const rendered = buildHydratedTurnPrompt("Hello", afterQueue.hydrationInput);
+      expect(rendered).not.toContain("# Global Task Queue");
 
       // Verify skills extension materialized bootstrap skill on startup and exposes extraDirs.
       const extraSkillsDir = path.join(dir, "custom-skills");

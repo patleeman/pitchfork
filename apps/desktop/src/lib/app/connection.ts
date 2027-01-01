@@ -367,7 +367,6 @@ function buildFallbackStatusBoard(state: DataState): StatusBoardResponse {
     proposals: state.proposals,
     inbox: state.inbox,
     threads: state.threads,
-    tasks: state.tasks,
     topics: state.topics,
     ledger: state.ledger,
     ledgerTags: state.ledgerTags,
@@ -440,13 +439,13 @@ export async function loadModels(provider: string) {
 
 export async function refreshTasks() {
   try {
-    const payload = await api().tasks();
-    data.set({
-      tasks: payload.tasks ?? [],
-      autoAdvance: payload.mainQueue?.settings?.autoAdvance ?? true,
-    });
+    const out = await api().tasksAction("queue_state", { ownerId: "main" });
+    const settings = out?.data?.settings as { autoAdvance?: boolean } | undefined;
+    if (typeof settings?.autoAdvance === "boolean") {
+      data.set({ autoAdvance: settings.autoAdvance });
+    }
   } catch {
-    // The tasks extension may be disabled.
+    // The queue extension may be disabled.
   }
 }
 

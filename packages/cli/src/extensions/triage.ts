@@ -25,7 +25,6 @@ import {
   type PitchforkExtension,
   type PitchforkRuntime,
 } from "@pitchfork/runtime";
-import { tasksStoreFor } from "./tasks.js";
 import {
   collectProjectSlugsForTopics,
   extractProjectSlugs,
@@ -37,7 +36,6 @@ const ASYNC_TIMEOUT_MS = 2_500;
 const PRE_DISPATCH_TIMEOUT_MS = 650;
 const WIKI_HINT_TIMEOUT_MS = 750;
 const TEST_CONNECTION_TIMEOUT_MS = 5_000;
-const CAPTURE_QUEUED_MIN_CONFIDENCE = 0.88;
 const POST_HOC_AUDIT_MIN_GAIN = 0.15;
 const POST_HOC_AUDIT_WINDOW = 24;
 export const MAX_HANDLED_SEQS = 2_000;
@@ -1082,11 +1080,10 @@ export function createTriageExtension(): PitchforkExtension {
             routing: {
               type: "choice",
               instructions:
-                "How should Main route Msg? Default stay_main. Use auto_fork only if Busy=true and Msg is a completely unrelated self-contained multi-step task. Use capture_queued only if user asks to queue/defer/park for later.",
+                "How should Main route Msg? Default stay_main. Use auto_fork only if Busy=true and Msg is a completely unrelated self-contained multi-step task.",
               criteria: {
                 stay_main: "Handle normally in Main.",
                 auto_fork: "Busy=true and unrelated self-contained multi-step task.",
-                capture_queued: "Explicitly asks to queue, park, defer, or remind later.",
               },
             },
           },
@@ -1103,10 +1100,7 @@ export function createTriageExtension(): PitchforkExtension {
             topicAction: chosenTopic ? "match" : "none",
             topicId: chosenTopic,
             relatedThreadId: null,
-            routing:
-              routingRaw === "auto_fork" || routingRaw === "capture_queued"
-                ? routingRaw
-                : "stay_main",
+            routing: routingRaw === "auto_fork" ? routingRaw : "stay_main",
             forkTitle: reg.forkTitle ?? null,
             confidence: pAns?.type === "choice" ? pAns.confidence : 0,
             routingConfidence: rAns?.type === "choice" ? rAns.confidence : 0,
@@ -1237,30 +1231,11 @@ export function createTriageExtension(): PitchforkExtension {
         const topicId = resolveTopicFromDecision(decision);
         const shortAmbiguous = isShortAmbiguousReply(entry.text);
 
-        let effectiveRouting: LedgerTagRouting = "stay_main";
+        const effectiveRouting: LedgerTagRouting = "stay_main";
         let shadowRouting: string | null = null;
         let shadowForkTitle: string | null = null;
 
         if (
-          decision.routing === "capture_queued" &&
-          (decision.routingConfidence ?? decision.confidence) >= CAPTURE_QUEUED_MIN_CONFIDENCE &&
-          !shortAmbiguous
-        ) {
-          effectiveRouting = "capture_queued";
-          const tasksStore = tasksStoreFor(api.runtime);
-          if (tasksStore) {
-            const taskTitle = decision.forkTitle ?? entry.text.trim().slice(0, 120);
-            const topicNote = topicId ? `Project: ${topicId}` : undefined;
-            const topicTitle = topicId ? freshStore.getTopic(topicId)?.title : undefined;
-            tasksStore.createQueuedTaskForLedgerSeq({
-              ledgerSeq: entry.seq,
-              title: taskTitle,
-              ...(topicNote !== undefined ? { notes: topicNote } : {}),
-              ...(topicId ? { topicId } : {}),
-              ...(topicTitle ? { topicTitle } : {}),
-            });
-          }
-        } else if (
           (decision.routing === "auto_fork" || decision.routing === "route_branch") &&
           !shortAmbiguous
         ) {

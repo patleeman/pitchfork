@@ -21,7 +21,6 @@ import type {
   StagedAttachment,
   StatusBoardResponse,
   StatusSnapshot,
-  TaskRecord,
   ThreadEvent,
   ThreadRecord,
   Topic,
@@ -93,7 +92,6 @@ export interface DataState {
   inbox: InboxSnapshot | null;
   providers: ProviderStatus[];
   models: Record<string, ModelInfo[]>;
-  tasks: TaskRecord[];
   autoAdvance: boolean;
   topics: Topic[];
   installedSkills: InstalledSkill[];
@@ -219,7 +217,6 @@ export const data = createStore<DataState>({
   inbox: null,
   providers: [],
   models: {},
-  tasks: [],
   autoAdvance: true,
   topics: [],
   installedSkills: [],

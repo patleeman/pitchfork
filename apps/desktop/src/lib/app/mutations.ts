@@ -1,10 +1,4 @@
-import {
-  type FkdClient,
-  isMissingRoute,
-  type MessageOptions,
-  type ReviewNote,
-  type TagLedgerPatch,
-} from "../api";
+import { isMissingRoute, type MessageOptions, type ReviewNote, type TagLedgerPatch } from "../api";
 import {
   ACTIVE_STATUSES,
   type InteractionResponse,
@@ -557,8 +551,6 @@ export async function dismissStatusItem(
         );
       } else if (item.proposalId) {
         await api().rejectProposal(item.proposalId, "Dismissed");
-      } else if (item.taskId) {
-        await api().markTaskDone(item.taskId);
       } else if (item.threadId) {
         await api().discard(item.threadId, "Dismissed by user");
       }
@@ -612,19 +604,6 @@ export async function markCaughtUp(opts?: { seq?: number; at?: string }): Promis
     }
     return false;
   }
-  scheduleStatusBoardRefresh();
-  return true;
-}
-
-// ----- tasks ---------------------------------------------------------------------------------
-
-export async function taskMutation(
-  label: string,
-  run: (c: FkdClient) => Promise<unknown>,
-): Promise<boolean> {
-  const ok = await attempt(label, () => run(api()));
-  if (ok === undefined) return false;
-  await refreshTasks();
   scheduleStatusBoardRefresh();
   return true;
 }

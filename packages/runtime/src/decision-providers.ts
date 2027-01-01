@@ -315,7 +315,7 @@ function parsePromptAnswers(
       }
       const routing = typeof rawRouting === "string" ? rawRouting : "stay_main";
       if (
-        !["stay_main", "auto_fork", "capture_queued"].includes(routing) ||
+        !["stay_main", "auto_fork"].includes(routing) ||
         !Object.hasOwn(routingQ.criteria, routing)
       ) {
         return null;

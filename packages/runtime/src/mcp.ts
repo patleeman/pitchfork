@@ -52,7 +52,7 @@ export const CORE_SUPERVISOR_EAGER_MCP_TOOLS: readonly string[] = [
 /**
  * Core worker and reviewer MCP tools that should load eagerly (e.g. via Antigravity
  * `tools[name].eager = true` or Pi `toolExposure: "direct"` under `exposure: "deferred"`).
- * Kept concise (9 worker-accessible tools) so local models like Qwen4 stay well under
+ * Kept concise (8 worker-accessible tools) so local models like Qwen4 stay well under
  * their `< 20` active tool target alongside native built-in tools.
  */
 export const CORE_WORKER_EAGER_MCP_TOOLS: readonly string[] = [
@@ -64,7 +64,6 @@ export const CORE_WORKER_EAGER_MCP_TOOLS: readonly string[] = [
   "pages_create",
   "pages_edit",
   "board_post",
-  "tasks_update",
 ];
 
 export interface JsonRpcRequest {

@@ -12,7 +12,6 @@ import {
   normalizeRequest,
   type StatusBoardItem,
   type StatusBoardResponse,
-  type TaskRecord,
   type ThreadRecord,
   type Topic,
   type TriageMode,
@@ -24,7 +23,6 @@ export interface DeriveStatusBoardInput {
   proposals: readonly WikiProposalRecord[];
   inbox?: InboxSnapshot | null;
   threads: readonly ThreadRecord[] | Readonly<Record<string, ThreadRecord>>;
-  tasks: readonly TaskRecord[];
   topics: readonly Topic[];
   ledger?: readonly LedgerEntry[];
   ledgerTags?: Readonly<Record<number, LedgerTag>>;
@@ -285,57 +283,6 @@ export function deriveStatusBoard(input: DeriveStatusBoardInput): StatusBoardRes
         recentlyDone.push(doneItem);
       }
     }
-  }
-
-  // Tasks → Needs you / Running / Queued / Done
-  const existingNeedsTitles = new Set(needsYou.map((n) => n.title.toLowerCase()));
-  for (const task of input.tasks) {
-    const topic = resolveTopicForWikiPath(task.wikiPath, topics, threadsList);
-    const base: Omit<StatusBoardItem, "section"> = {
-      id: `tsk_${task.id}`,
-      kind: "task",
-      title: task.title,
-      ...(task.notes ? { subtitle: task.notes } : {}),
-      status: task.held ? "held" : task.state,
-      taskId: task.id,
-      ...(topic ? { topicId: topic.id, topicTitle: topic.title } : {}),
-      createdAt: task.createdAt,
-      updatedAt: task.updatedAt,
-    };
-    if (task.state === "needs_you") {
-      if (!existingNeedsTitles.has(task.title.toLowerCase())) {
-        needsYou.push({ ...base, section: "needs_you" });
-      }
-    } else if (task.state === "in_progress") {
-      running.push({ ...base, section: "running" });
-    } else if (task.state === "open") {
-      queued.push({ ...base, section: "queued" });
-    } else if (task.state === "done") {
-      recentlyDone.push({ ...base, section: "done" });
-    }
-  }
-
-  // Capture-queued ledger tags that haven't been undone and aren't already mirrored as a task
-  for (const tag of Object.values(ledgerTags)) {
-    if (tag.routing !== "capture_queued" || tag.undone) continue;
-    const entry = (input.ledger ?? []).find((e) => e.seq === tag.ledgerSeq);
-    const text =
-      entry && entry.kind === "message" ? entry.text : (tag.reason ?? `Entry #${tag.ledgerSeq}`);
-    const alreadyQueued = queued.some((q) => q.ledgerSeq === tag.ledgerSeq);
-    if (alreadyQueued) continue;
-    const topic = tag.topicId ? topicById.get(tag.topicId) : undefined;
-    queued.push({
-      id: `qtag_${tag.ledgerSeq}`,
-      section: "queued",
-      kind: "task",
-      title: text.length > 96 ? `${text.slice(0, 95).trimEnd()}…` : text,
-      subtitle: tag.reason || "Auto-captured from Main",
-      status: "captured",
-      ledgerSeq: tag.ledgerSeq,
-      ...(topic ? { topicId: topic.id, topicTitle: topic.title } : {}),
-      createdAt: entry?.createdAt ?? tag.updatedAt,
-      updatedAt: tag.updatedAt,
-    });
   }
 
   const rolledUpWorkers = rollupWorkerBursts(settledWorkers);

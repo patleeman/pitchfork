@@ -139,15 +139,15 @@ describe("Always-Immediate Concurrent Main Fork-and-Merge", () => {
         yield {
           kind: "tool_call",
           callId: "tc_1",
-          tool: "mcp__pitchfork__tasks_create",
-          input: { title: "Follow-up task" },
+          tool: "mcp__pitchfork__thread_fork",
+          input: { title: "Follow-up worker" },
         };
         yield {
           kind: "tool_result",
           callId: "tc_1",
-          tool: "mcp__pitchfork__tasks_create",
+          tool: "mcp__pitchfork__thread_fork",
           ok: true,
-          summary: "Created tsk_1",
+          summary: "Forked thr_1",
         };
         yield { kind: "turn_completed", status: "completed", finalText: "Quick fork answer." };
         return;
@@ -250,7 +250,7 @@ describe("Always-Immediate Concurrent Main Fork-and-Merge", () => {
       expect(thirdPrompt).toContain("[Merged concurrent Main exchange(s) while you were busy:");
       expect(thirdPrompt).toContain(`User (#${fork.entry.seq}): Quick status check`);
       expect(thirdPrompt).toContain(
-        `Concurrent Main reply (#${forkReply.seq}) (actions: tasks_create): Quick fork answer.`,
+        `Concurrent Main reply (#${forkReply.seq}) (actions: thread_fork): Quick fork answer.`,
       );
       expect(thirdPrompt).toContain("What did we just decide?");
 

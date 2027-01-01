@@ -62,11 +62,11 @@ it.each(["turn_finished", "inbox_updated"])(
           priority: 10,
         });
         await vi.advanceTimersByTimeAsync(25);
-        expect(await queue()).toMatchObject({ items: [{ state: "open", title: "follow-up" }] });
+        expect(await queue()).toMatchObject({ items: [{ state: "open", text: "follow-up" }] });
         expect(runtime.claimInbox("main", item.id)).toHaveLength(1);
         await vi.advanceTimersByTimeAsync(25);
         expect(prompts).toEqual(["first"]);
-        expect(await queue()).toMatchObject({ items: [{ state: "open", title: "follow-up" }] });
+        expect(await queue()).toMatchObject({ items: [{ state: "open", text: "follow-up" }] });
         store.ledger.setInboxStatus(item.id, "dismissed");
         runtime.inboxChanged();
         runtime.inboxChanged();

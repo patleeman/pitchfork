@@ -3038,10 +3038,30 @@ export async function startPitchforkDaemon(
       const body = await readJsonBody(req);
       const id = typeof body["id"] === "string" ? body["id"] : undefined;
       const groupId = typeof body["groupId"] === "string" ? body["groupId"] : undefined;
+      const hasOwnerId = Object.hasOwn(body, "ownerId") && body["ownerId"] !== undefined;
+      const hasOwner = Object.hasOwn(body, "owner") && body["owner"] !== undefined;
+      let ownerId: OwnerId | undefined;
+      if (hasOwnerId) {
+        if (typeof body["ownerId"] !== "string" || body["ownerId"].trim().length === 0) {
+          throw new HttpApiError(400, "ownerId must be a non-empty string");
+        }
+        ownerId = parseQueueOwner(body["ownerId"]);
+      }
+      if (hasOwner) {
+        if (typeof body["owner"] !== "string" || body["owner"].trim().length === 0) {
+          throw new HttpApiError(400, "owner must be a non-empty string");
+        }
+        const parsedOwner = parseQueueOwner(body["owner"]);
+        if (ownerId !== undefined && ownerId !== parsedOwner) {
+          throw new HttpApiError(400, "ownerId and owner must match");
+        }
+        ownerId = parsedOwner;
+      }
       try {
         const out = tasksStore.ungroupQueuedMessages({
           ...(id !== undefined ? { id } : {}),
           ...(groupId !== undefined ? { groupId } : {}),
+          ...(ownerId !== undefined ? { ownerId } : {}),
         });
         if (!out) throw new HttpApiError(404, "Queued item or group not found");
         sendJson(res, 200, { ok: true, ownerId: out.ownerId, items: out.items });
