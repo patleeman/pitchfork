@@ -219,8 +219,8 @@ function openSocket(generation: number, attemptNo = 0) {
     if (generation !== connRef.connectGeneration) return;
     try {
       handleEvent(JSON.parse(String(message.data)) as ServerEvent);
-    } catch {
-      // Ignore malformed frames.
+    } catch (err) {
+      console.debug("Ignoring malformed WebSocket frame:", err);
     }
   };
   ws.onclose = () => {

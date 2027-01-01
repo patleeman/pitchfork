@@ -150,7 +150,8 @@ export function highlightCodeLines(code: string, language?: string): string[] {
     try {
       html = hljs.highlight(code, { language: cleanLang, ignoreIllegals: true }).value;
       return splitHighlightedLines(html);
-    } catch {
+    } catch (err) {
+      console.debug("highlightCodeLines failed:", err);
       // fall through to plain escaped lines
     }
   }

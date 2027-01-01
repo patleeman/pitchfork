@@ -40,7 +40,8 @@ function safeStorage(): Storage | null {
 export function readDraft(key: string, storage: Storage | null = safeStorage()): string {
   try {
     return storage?.getItem(key) ?? "";
-  } catch {
+  } catch (err) {
+    console.debug("readDraft failed:", err);
     return "";
   }
 }
@@ -54,7 +55,8 @@ export function writeDraft(
   try {
     if (text) storage?.setItem(key, text);
     else storage?.removeItem(key);
-  } catch {
+  } catch (err) {
+    console.debug("writeDraft failed:", err);
     // Storage can be unavailable; the draft then lives for the session only.
   }
 }
@@ -63,8 +65,8 @@ export function writeDraft(
 export function clearDraft(key: string, storage: Storage | null = safeStorage()): void {
   try {
     storage?.removeItem(key);
-  } catch {
-    // ignore
+  } catch (err) {
+    console.debug("clearDraft failed:", err);
   }
 }
 
