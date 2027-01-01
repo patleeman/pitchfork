@@ -74,9 +74,9 @@ never as raw secrets in `settings.json`.
 
 Inspect and test providers over HTTP (auth required):
 
-- `GET /ext/triage/decision-providers` — list registered providers and
+- `GET /ext/triage/decision-providers`: list registered providers and
   the active ID.
-- `POST /ext/triage/decision-providers/test` — health-check `{ providerId? }`
+- `POST /ext/triage/decision-providers/test`: health-check `{ providerId? }`
   without exposing persisted credentials.
 
 Legacy aliases (`jev` → `llmgw`; `opencode` / `openrouter` →

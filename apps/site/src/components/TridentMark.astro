@@ -1,9 +1,9 @@
 ---
 /*
  * Trident mark, faithful to apps/desktop/src-tauri/icons/source.svg:
- * slate-teal squircle tile with a copper three-tine trident, square ends.
- * Geometry is copied verbatim from that source; only the gradient ids are
- * namespaced per instance so several marks on one page do not collide.
+ * deep forest spruce squircle tile with a forged brass three-tine trident.
+ * Geometry is copied verbatim from that source; only palette stops and
+ * namespaced gradient ids are customized for the pitchfork.work spruce theme.
  */
 interface Props {
   size?: number;
@@ -26,13 +26,13 @@ const sheenId = `${idSuffix}-sheen`;
 >
   <defs>
     <linearGradient id={bgId} x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#22343a" />
-      <stop offset="1" stop-color="#121c20" />
+      <stop offset="0" stop-color="#17382c" />
+      <stop offset="1" stop-color="#091813" />
     </linearGradient>
     <linearGradient id={metalId} x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#e2a27c" />
-      <stop offset="0.55" stop-color="#c7774f" />
-      <stop offset="1" stop-color="#9c5636" />
+      <stop offset="0" stop-color="#f4cb74" />
+      <stop offset="0.55" stop-color="#e8ae42" />
+      <stop offset="1" stop-color="#b47d1d" />
     </linearGradient>
     <linearGradient id={sheenId} x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#ffffff" stop-opacity="0.09" />

@@ -1,132 +1,96 @@
+@import "@fontsource/ibm-plex-sans/latin-400.css";
+@import "@fontsource/ibm-plex-sans/latin-500.css";
+@import "@fontsource/ibm-plex-sans/latin-600.css";
+@import "@fontsource/ibm-plex-sans/latin-700.css";
+@import "@fontsource/jetbrains-mono/latin-400.css";
+@import "@fontsource/jetbrains-mono/latin-500.css";
+@import "@fontsource/jetbrains-mono/latin-600.css";
+
 /*
- * Orbit tokens for the Pitchfork public site.
- * Mirrors apps/desktop/src/styles/theme.css (mineral dark / mist light) and
- * apps/desktop/src/theme/builtin/classic.ts. Starlight reads its palette from
- * --sl-color-* variables; the landing page reads the --orbit-* tokens below.
- * Hex fallbacks come first (universal fallback); the @supports block below
- * overrides them with OKLCH (matches theme.css), so muted ink stays AA
- * in both themes either way.
+ * Deep Forest Spruce & Forged Brass tokens for pitchfork.work
+ * (landing page + Starlight documentation).
+ * One committed polarity: rich botanical pine surfaces, spruce-jade hairlines,
+ * warm birch ink, forged brass primary accents, and mint-chalk inline code.
  */
 
-:root {
-  --orbit-canvas: #ffffff;
-  --orbit-surface: #f3f4f6;
-  --orbit-raised: #ffffff;
-  --orbit-border: rgba(24, 24, 28, 0.12);
-  --orbit-ink: #17191c;
-  --orbit-body: #2e3338;
-  --orbit-muted: #59616b;
-  --orbit-accent: #9a4e28;
-  --orbit-accent-strong: #8a4523;
-  --orbit-mark-bg: #22343a;
-  --orbit-mark-bg-end: #121c20;
-  --orbit-mark-start: #e2a27c;
-  --orbit-mark-mid: #c7774f;
-  --orbit-mark-end: #9c5636;
-  --orbit-sem-info: #3a6ea5;
-  --orbit-sem-warning: #9a6212;
-  --orbit-sem-success: #23784a;
-  --orbit-sem-danger: #b53835;
-}
+:root,
+[data-theme="dark"],
+[data-theme="light"] {
+  color-scheme: dark;
 
-[data-theme="dark"] {
-  --orbit-canvas: #161616;
-  --orbit-surface: #1b1b1b;
-  --orbit-raised: #232323;
-  --orbit-border: rgba(255, 255, 255, 0.12);
-  --orbit-ink: #f6f8fb;
-  --orbit-body: #d4d8de;
-  --orbit-muted: #9ca3af;
-  --orbit-accent: #e2a27c;
-  --orbit-accent-strong: #c7774f;
-  --orbit-sem-info: #7aa2d4;
-  --orbit-sem-warning: #f2b44b;
-  --orbit-sem-success: #4ade80;
-  --orbit-sem-danger: #e06c64;
+  --orbit-canvas: #091813;
+  --orbit-code-well: #06110d;
+  --orbit-surface: #0e241c;
+  --orbit-raised: #153429;
+  --orbit-hover: #1c4234;
+  --orbit-border: rgba(116, 198, 162, 0.21);
+  --orbit-border-strong: rgba(134, 214, 179, 0.36);
+  --orbit-ink: #eff5ef;
+  --orbit-body: #d7e6dd;
+  --orbit-muted: #b7d4c6;
+  --orbit-subtle: #95bdac;
+  --orbit-code: #8fe3bd;
+  --orbit-accent: #e8ae42;
+  --orbit-accent-hover: #f2c062;
+  --orbit-accent-soft: #f5d697;
+  --orbit-accent-ink: #081712;
+  --orbit-accent-line: rgba(232, 174, 66, 0.42);
+  --orbit-accent-tint: rgba(232, 174, 66, 0.12);
+
+  --orbit-font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --orbit-font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  /* Starlight palette overrides (locked to Deep Forest Spruce & Forged Brass). */
+  --sl-font: var(--orbit-font-sans);
+  --sl-font-mono: var(--orbit-font-mono);
+  --sl-color-accent: var(--orbit-accent);
+  --sl-color-accent-high: var(--orbit-accent-soft);
+  --sl-color-accent-low: #2b2614;
+  --sl-color-white: var(--orbit-ink);
+  --sl-color-gray-1: var(--orbit-body);
+  --sl-color-gray-2: var(--orbit-muted);
+  --sl-color-gray-3: var(--orbit-subtle);
+  --sl-color-gray-4: #3d6b59;
+  --sl-color-gray-5: #1f4336;
+  --sl-color-gray-6: var(--orbit-surface);
+  --sl-color-gray-7: var(--orbit-canvas);
+  --sl-color-black: var(--orbit-code-well);
+  --sl-color-bg: var(--orbit-canvas);
+  --sl-color-bg-nav: #0c1f18;
+  --sl-color-bg-sidebar: #0b1c16;
+  --sl-color-bg-inline-code: var(--orbit-code-well);
+  --sl-color-border: var(--orbit-border);
+  --sl-color-hairline: var(--orbit-border);
+  --sl-color-hairline-shade: var(--orbit-border);
+  --sl-color-hairline-light: var(--orbit-border-strong);
+  --sl-color-text: var(--orbit-body);
+  --sl-color-text-accent: var(--orbit-accent);
+  --sl-color-text-inactive: var(--orbit-muted);
+  --sl-color-bg-accent: var(--orbit-raised);
 }
 
 @supports (color: oklch(0.5 0 0)) {
-  :root {
-    --orbit-canvas: oklch(1 0 0);
-    --orbit-surface: oklch(0.96 0.002 250);
-    --orbit-raised: oklch(1 0 0);
-    --orbit-ink: oklch(0.32 0 0);
-    --orbit-body: oklch(0.33 0.01 250);
-    --orbit-muted: oklch(0.44 0.01 250);
-    --orbit-accent: oklch(0.46 0.11 40);
+  :root,
+  [data-theme="dark"],
+  [data-theme="light"] {
+    --orbit-canvas: oklch(0.19 0.036 164);
+    --orbit-code-well: oklch(0.155 0.032 164);
+    --orbit-surface: oklch(0.242 0.044 162);
+    --orbit-raised: oklch(0.302 0.048 160);
+    --orbit-hover: oklch(0.352 0.052 159);
+    --orbit-ink: oklch(0.962 0.012 145);
+    --orbit-body: oklch(0.906 0.02 156);
+    --orbit-muted: oklch(0.84 0.036 162);
+    --orbit-subtle: oklch(0.752 0.044 162);
+    --orbit-code: oklch(0.848 0.098 160);
+    --orbit-accent: oklch(0.785 0.145 78);
+    --orbit-accent-hover: oklch(0.835 0.142 80);
+    --orbit-accent-soft: oklch(0.885 0.105 84);
   }
-
-  [data-theme="dark"] {
-    --orbit-canvas: oklch(0.195 0 0);
-    --orbit-surface: oklch(0.22 0 0);
-    --orbit-raised: oklch(0.27 0 0);
-    --orbit-ink: oklch(0.97 0.005 250);
-    --orbit-body: oklch(0.84 0 0);
-    --orbit-muted: oklch(0.78 0 0);
-    --orbit-accent: oklch(0.76 0.12 55);
-  }
-}
-
-[data-theme="dark"] {
-  color-scheme: dark;
-  --sl-color-accent: var(--orbit-accent);
-  --sl-color-accent-high: #f0c9ad;
-  --sl-color-accent-low: #33261d;
-  --sl-color-white: var(--orbit-ink);
-  --sl-color-gray-1: var(--orbit-body);
-  --sl-color-gray-2: var(--orbit-muted);
-  --sl-color-gray-3: #7d8590;
-  --sl-color-gray-4: #4a4f57;
-  --sl-color-gray-5: #2c2f34;
-  --sl-color-gray-6: var(--orbit-surface);
-  --sl-color-black: var(--orbit-canvas);
-  --sl-color-bg: var(--orbit-canvas);
-  --sl-color-bg-nav: #1f1f1f;
-  --sl-color-bg-sidebar: #1b1b1b;
-  --sl-color-bg-inline-code: #232323;
-  --sl-color-border: var(--orbit-border);
-  --sl-color-text: var(--orbit-body);
-  --sl-color-text-accent: var(--orbit-accent);
-  --sl-color-text-inactive: var(--orbit-muted);
-  --sl-color-bg-accent: #33261d;
-}
-
-[data-theme="light"] {
-  color-scheme: light;
-  --sl-color-accent: var(--orbit-accent);
-  --sl-color-accent-high: #7c3c1e;
-  --sl-color-accent-low: #f3e3d8;
-  --sl-color-white: var(--orbit-ink);
-  --sl-color-gray-1: var(--orbit-body);
-  --sl-color-gray-2: var(--orbit-muted);
-  --sl-color-gray-3: #59616b;
-  --sl-color-gray-4: #9aa1ab;
-  --sl-color-gray-5: #d8dce1;
-  --sl-color-gray-6: var(--orbit-surface);
-  --sl-color-black: var(--orbit-canvas);
-  --sl-color-bg: var(--orbit-canvas);
-  --sl-color-bg-nav: #f8f9fa;
-  --sl-color-bg-sidebar: #f3f4f6;
-  --sl-color-bg-inline-code: #f3f4f6;
-  --sl-color-border: var(--orbit-border);
-  --sl-color-text: var(--orbit-body);
-  --sl-color-text-accent: var(--orbit-accent);
-  --sl-color-text-inactive: var(--orbit-muted);
-  --sl-color-bg-accent: #f3e3d8;
 }
 
 [hidden] {
   display: none !important;
-}
-
-/* Docs measure: 62-72ch of prose, never a wall of text. */
-.sl-markdown-content {
-  max-width: 72ch;
-}
-
-.sl-markdown-content p,
-.sl-markdown-content li {
-  max-width: 72ch;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -140,23 +104,197 @@
   }
 }
 
-/* Landing shell (index.astro). Hairline rules, no accent bars, no pills
-   that wrap, tabular numbers for versions and command output. */
-/* The landing shell has no theme toggle: follow the OS scheme, unless an
-   explicit data-theme was set. Starlight pages use data-theme directly. */
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme]) {
-    --orbit-canvas: #161616;
-    --orbit-surface: #1b1b1b;
-    --orbit-raised: #232323;
-    --orbit-border: rgba(255, 255, 255, 0.12);
-    --orbit-ink: #f6f8fb;
-    --orbit-body: #d4d8de;
-    --orbit-muted: #9ca3af;
-    --orbit-accent: #e2a27c;
-    --orbit-accent-strong: #c7774f;
+/* ============================================================================
+ * Starlight documentation refinements
+ * ========================================================================= */
+
+.sl-markdown-content {
+  max-width: 72ch;
+}
+
+.sl-markdown-content p,
+.sl-markdown-content li {
+  max-width: 70ch;
+  line-height: 1.65;
+}
+
+.sl-markdown-content h1,
+.sl-markdown-content h2,
+.sl-markdown-content h3,
+.content-panel h1 {
+  letter-spacing: -0.025em;
+  color: var(--orbit-ink);
+}
+
+.sl-markdown-content table {
+  font-variant-numeric: tabular-nums;
+}
+
+.sl-markdown-content code {
+  font-family: var(--orbit-font-mono);
+  font-size: 0.875em;
+}
+
+.sl-markdown-content :not(pre) > code {
+  color: var(--orbit-code);
+  background: var(--orbit-code-well);
+  border: 1px solid var(--orbit-border);
+  border-radius: 4px;
+  padding: 0.1em 0.34em;
+}
+
+.sl-markdown-content pre {
+  border-radius: 6px;
+  border-color: var(--orbit-border-strong);
+  background: var(--orbit-code-well) !important;
+}
+
+.expressive-code .frame {
+  --ec-frm-frameBoxShdCssVal: none;
+  border-radius: 6px;
+  border-color: var(--orbit-border-strong);
+}
+
+/* Keep Expressive Code's copy button clear of code lines on long commands. */
+.expressive-code pre > code {
+  padding-inline-end: 3.75rem !important;
+}
+
+.expressive-code .copy {
+  position: static !important;
+  display: flex;
+  justify-content: flex-end;
+  padding: 0.35rem 0.5rem;
+  border-top: 1px solid var(--orbit-border);
+  background: var(--orbit-surface);
+}
+
+.expressive-code .copy button {
+  position: static !important;
+  opacity: 1 !important;
+  inset: auto !important;
+  margin: 0 !important;
+  background: var(--orbit-raised) !important;
+  border-color: var(--orbit-border-strong) !important;
+  color: var(--orbit-ink) !important;
+}
+
+.site-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  color: var(--orbit-ink);
+  font-weight: 600;
+  font-size: 0.95rem;
+  letter-spacing: -0.015em;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+/* Search button + header chrome aligned to pine surface ladder. */
+site-search button[data-open-modal] {
+  border-radius: 5px;
+  border-color: var(--orbit-border-strong);
+  background: var(--orbit-code-well);
+  color: var(--orbit-muted);
+}
+
+site-search button[data-open-modal]:hover {
+  border-color: var(--orbit-accent-line);
+  color: var(--orbit-ink);
+}
+
+/* Calm active sidebar row in raised spruce with forged-brass text. */
+.sidebar a[aria-current="page"],
+.sidebar a[aria-current="page"]:hover {
+  background: var(--orbit-raised);
+  color: var(--orbit-accent);
+  font-weight: 500;
+}
+
+.sidebar a {
+  border-radius: 5px;
+}
+
+.sidebar nav ul ul li,
+nav[aria-label="Main"] ul ul li {
+  border-inline-start: none;
+}
+
+starlight-theme-select {
+  display: none !important;
+}
+
+.social-icons::after {
+  display: none !important;
+}
+
+.right-sidebar a[aria-current="true"] {
+  color: var(--orbit-accent);
+}
+
+/* Harmonize Starlight mobile controls with spruce palette and >=44px tap floor. */
+starlight-menu-button button {
+  background: var(--orbit-raised) !important;
+  color: var(--orbit-ink) !important;
+  border: 1px solid var(--orbit-border-strong) !important;
+  box-shadow: none !important;
+}
+
+starlight-menu-button button:hover {
+  border-color: var(--orbit-accent-line) !important;
+  color: var(--orbit-accent) !important;
+}
+
+@media (max-width: 768px) {
+  .site-title {
+    min-height: 44px;
+    padding-inline: 0.15rem;
+  }
+
+  site-search button[data-open-modal],
+  starlight-menu-button button {
+    min-width: 44px !important;
+    min-height: 44px !important;
+    width: 44px !important;
+    height: 44px !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    border-radius: 5px !important;
+    inset-inline-end: 0.75rem !important;
+  }
+
+  .header {
+    padding-block: 0.35rem !important;
+    min-height: 58px !important;
+  }
+
+  header.header .right-group {
+    gap: 0.45rem !important;
+    padding-inline-end: 3.1rem !important;
+  }
+
+  .sidebar a,
+  mobile-starlight-toc a,
+  a[href="#_top"] {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+  }
+
+  .sl-skip-link {
+    min-height: 44px;
+  }
+
+  mobile-starlight-toc summary {
+    min-height: 44px;
   }
 }
+
+/* ============================================================================
+ * Landing shell (index.astro)
+ * ========================================================================= */
 
 .orbit-shell,
 .orbit-shell *,
@@ -165,352 +303,949 @@
   box-sizing: border-box;
 }
 
-/* Docs header brand: same TridentMark + ink wordmark as the landing nav. */
-.site-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.6rem;
-  color: var(--orbit-ink);
-  font-weight: 700;
-  font-size: var(--sl-text-h4);
-  text-decoration: none;
-  white-space: nowrap;
-}
-
-/* Sidebar: no vertical left-edge rail lines on nested groups. */
-.sidebar nav ul ul li,
-nav[aria-label="Main"] ul ul li {
-  border-inline-start: none;
-}
-
 .orbit-shell {
   margin: 0;
   background: var(--orbit-canvas);
   color: var(--orbit-body);
-  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-family: var(--orbit-font-sans);
+  font-size: 16px;
   line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.orbit-shell a:focus-visible,
+.orbit-shell button:focus-visible {
+  outline: 2px solid var(--orbit-accent);
+  outline-offset: 2px;
 }
 
 .orbit-shell h1,
-.orbit-shell h2 {
+.orbit-shell h2,
+.orbit-shell h3 {
+  margin: 0;
   color: var(--orbit-ink);
-  letter-spacing: -0.02em;
-  line-height: 1.1;
+  font-weight: 600;
 }
 
-.orbit-shell a {
-  color: var(--orbit-accent);
+.orbit-shell h1 {
+  letter-spacing: -0.032em;
+  line-height: 1.05;
+}
+
+.orbit-shell h2 {
+  letter-spacing: -0.024em;
+  line-height: 1.15;
+}
+
+.orbit-shell h3 {
+  letter-spacing: -0.015em;
+  line-height: 1.3;
+}
+
+.orbit-shell p {
+  margin: 0;
+}
+
+.orbit-shell code {
+  font-family: var(--orbit-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Top navigation */
+.orbit-nav-wrap {
+  border-bottom: 1px solid var(--orbit-border);
+  background: var(--orbit-canvas);
 }
 
 .orbit-nav {
   display: flex;
   align-items: center;
-  gap: 1.5rem;
-  max-width: 75rem;
-  margin: 0 auto;
-  padding: 1rem 1.5rem;
-  border-bottom: 1px solid var(--orbit-border);
-}
-
-.orbit-nav__brand {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-  color: var(--orbit-ink);
-  font-weight: 700;
-  text-decoration: none;
-  white-space: nowrap;
-}
-
-/* Outrank `.orbit-shell a` so the wordmark stays ink, not copper. */
-.orbit-shell a.orbit-nav__brand {
-  color: var(--orbit-ink);
-}
-
-.orbit-nav__links {
-  display: flex;
-  align-items: center;
-  gap: 1.25rem;
-  margin-left: auto;
-}
-
-.orbit-nav__links a {
-  color: var(--orbit-body);
-  text-decoration: none;
-  white-space: nowrap;
-}
-
-.orbit-main {
-  max-width: 75rem;
+  justify-content: space-between;
+  gap: 1rem;
+  max-width: 80rem;
+  height: 58px;
   margin: 0 auto;
   padding: 0 1.5rem;
 }
 
+.orbit-nav__brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 44px;
+  color: var(--orbit-ink);
+  font-size: 0.96rem;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.orbit-nav__brand:hover {
+  color: var(--orbit-ink);
+}
+
+.orbit-nav__links {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.orbit-nav__links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 0.8rem;
+  border-radius: 5px;
+  color: var(--orbit-muted);
+  font-size: 0.875rem;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    color 140ms ease,
+    background-color 140ms ease;
+}
+
+.orbit-nav__links a:hover {
+  color: var(--orbit-ink);
+  background: var(--orbit-surface);
+}
+
+/* Hero band */
 .orbit-hero {
-  padding: 1.5rem 0;
+  max-width: 80rem;
+  margin: 0 auto;
+  padding: 1.5rem 1.5rem 1.15rem;
+}
+
+.orbit-hero__top {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 2rem;
+}
+
+.orbit-hero__copy {
+  max-width: 50rem;
+}
+
+.orbit-spec-strip {
+  display: grid;
+  grid-template-columns: repeat(2, auto);
+  gap: 0 1.75rem;
+  flex-shrink: 0;
+  margin: 0;
+  padding-top: 0.55rem;
+  border-top: 1px solid var(--orbit-border);
+}
+
+.orbit-spec-strip > div {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+
+.orbit-spec-strip dt {
+  color: var(--orbit-accent);
+  font-family: var(--orbit-font-mono);
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.orbit-spec-strip dd {
+  margin: 0;
+  color: var(--orbit-muted);
+  font-family: var(--orbit-font-mono);
+  font-size: 0.74rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .orbit-hero h1 {
-  font-size: clamp(2.25rem, 6vw, 3.75rem);
-  margin: 0 0 1rem;
+  font-size: clamp(2rem, 3.45vw, 2.75rem);
+  font-weight: 600;
+  margin-bottom: 0.5rem;
 }
 
 .orbit-hero__lede {
   max-width: 62ch;
-  font-size: 1.125rem;
+  color: var(--orbit-muted);
+  font-size: 0.99rem;
+  line-height: 1.55;
+}
+
+.orbit-hero__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin-top: 1rem;
+}
+
+.orbit-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  min-height: 44px;
+  padding: 0 1.2rem;
+  border: 1px solid var(--orbit-accent);
+  border-radius: 5px;
+  background: var(--orbit-accent);
+  color: var(--orbit-accent-ink);
+  font-family: inherit;
+  font-size: 0.875rem;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease;
+}
+
+.orbit-btn-primary:hover {
+  background: var(--orbit-accent-hover);
+  border-color: var(--orbit-accent-hover);
+  color: var(--orbit-accent-ink);
+}
+
+.orbit-btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  min-height: 44px;
+  padding: 0 1.2rem;
+  border: 1px solid var(--orbit-border-strong);
+  border-radius: 5px;
+  background: var(--orbit-raised);
+  color: var(--orbit-ink);
+  font-family: inherit;
+  font-size: 0.875rem;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease;
+}
+
+.orbit-btn-secondary:hover {
+  background: var(--orbit-hover);
+  border-color: var(--orbit-accent-line);
+  color: var(--orbit-ink);
 }
 
 .orbit-install {
   display: flex;
   align-items: center;
-  gap: 1rem;
-  margin: 1.5rem 0;
-  padding: 1rem 1.5rem;
-  border: 1px solid var(--orbit-border);
-  background: var(--orbit-surface);
+  gap: 0.65rem;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 0.2rem 0.2rem 0.2rem 0.85rem;
+  border: 1px solid var(--orbit-border-strong);
+  border-radius: 5px;
+  background: var(--orbit-code-well);
+}
+
+.orbit-install__prompt {
+  flex-shrink: 0;
+  color: var(--orbit-accent);
+  font-family: var(--orbit-font-mono);
+  font-size: 0.8rem;
+  font-weight: 600;
+  user-select: none;
 }
 
 .orbit-install code {
-  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  font-variant-numeric: tabular-nums;
-  color: var(--orbit-ink);
-  overflow-wrap: anywhere;
+  min-width: 0;
+  overflow-x: auto;
+  color: var(--orbit-code);
+  font-size: 0.78rem;
+  line-height: 1.4;
+  white-space: nowrap;
+  scrollbar-width: none;
+}
+
+.orbit-install code::-webkit-scrollbar {
+  display: none;
 }
 
 .orbit-install__copy {
-  margin-left: auto;
-  min-width: 44px;
-  min-height: 44px;
-  padding: 0.5rem 1rem;
-  border: 1px solid var(--orbit-border);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-width: 66px;
+  min-height: 36px;
+  padding: 0 0.8rem;
+  border: 1px solid var(--orbit-border-strong);
+  border-radius: 4px;
   background: var(--orbit-raised);
   color: var(--orbit-ink);
-  cursor: pointer;
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 500;
   white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
 }
 
-.orbit-docs {
-  padding: 0 0 3rem;
+.orbit-install__copy:hover {
+  background: var(--orbit-hover);
+  border-color: var(--orbit-accent-line);
 }
 
-ul.orbit-docs {
-  list-style: none;
-  margin: 0;
-  padding: 0 0 3rem;
-}
-
-.orbit-docs li {
-  border-top: 1px solid var(--orbit-border);
-}
-
-.orbit-docs li:last-child {
-  border-bottom: 1px solid var(--orbit-border);
-}
-
-.orbit-docs a {
-  display: block;
-  padding: 1rem 0.25rem;
-  color: var(--orbit-ink);
-  text-decoration: none;
-}
-
-.orbit-docs a:hover {
+.orbit-install__copy[data-copied="true"] {
+  border-color: var(--orbit-accent);
   color: var(--orbit-accent);
 }
 
-.orbit-footer {
-  max-width: 75rem;
-  margin: 0 auto;
-  padding: 1.5rem;
-  border-top: 1px solid var(--orbit-border);
-  color: var(--orbit-muted);
-  font-size: 0.875rem;
-}
-
-@media (max-width: 640px) {
-  .orbit-nav {
-    flex-wrap: wrap;
-  }
-
-  .orbit-nav__links {
-    margin-left: 0;
-  }
-
-  .orbit-install {
-    flex-direction: column;
-    align-items: flex-start;
-  }
-
-  .orbit-install__copy {
-    margin-left: 0;
-  }
-}
-
-/* S2b: theme toggle, live stage, scenarios, architecture. */
-.orbit-nav__toggle {
-  display: inline-flex;
-  border: 1px solid var(--orbit-border);
-}
-
-.orbit-nav__toggle button {
-  min-width: 44px;
-  min-height: 44px;
-  padding: 0.4rem 0.75rem;
-  border: 0;
-  background: transparent;
-  color: var(--orbit-body);
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.orbit-nav__toggle button[aria-pressed="true"] {
-  background: var(--orbit-raised);
-  color: var(--orbit-ink);
-  font-weight: 700;
-}
-
-.orbit-hero__cta {
-  color: var(--orbit-muted);
-  margin: 0;
-}
-
+/* Interactive Workbench stage chassis */
 .orbit-stage-wrap {
-  max-width: 75rem;
+  max-width: 80rem;
   margin: 0 auto;
   padding: 0 1.5rem 3rem;
 }
 
-.orbit-architecture h2 {
-  font-size: clamp(1.5rem, 4vw, 2.25rem);
-  margin: 0 0 1.25rem;
+.orbit-stage-frame {
+  overflow: hidden;
+  border: 1px solid var(--orbit-border-strong);
+  border-radius: 6px;
+  background: var(--orbit-surface);
+  box-shadow:
+    0 18px 46px -22px rgba(2, 10, 7, 0.85),
+    0 1px 0 rgba(143, 227, 189, 0.14) inset;
 }
 
-.orbit-band {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  align-items: center;
-  gap: 2rem;
-  max-width: 75rem;
-  margin: 0 auto;
-  padding: 1.5rem 1.5rem 1rem;
-}
-
-.orbit-band h1 {
-  font-size: clamp(2rem, 5vw, 3.25rem);
-  margin: 0 0 0.5rem;
-}
-
-.orbit-band p {
-  max-width: 52ch;
-  margin: 0;
-  font-size: 1.125rem;
-}
-
-.orbit-band .orbit-install {
-  margin: 0;
+/* Flat hairline scenario rail with forged-brass active underline */
+.orbit-stage-bar {
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 1rem;
+  min-height: 44px;
+  padding: 0 0.85rem 0 0.45rem;
+  border-bottom: 1px solid var(--orbit-border);
+  background: var(--orbit-surface);
 }
 
 .orbit-scenarios {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  margin: 1rem 0;
+  align-items: stretch;
+  gap: 0.25rem;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.orbit-scenarios::-webkit-scrollbar {
+  display: none;
 }
 
 .orbit-scenarios button {
-  min-height: 44px;
-  padding: 0.5rem 1rem;
-  border: 1px solid var(--orbit-border);
-  background: var(--orbit-surface);
-  color: var(--orbit-ink);
-  cursor: pointer;
-  white-space: nowrap;
-  font: inherit;
-}
-
-.orbit-scenarios button[aria-pressed="true"] {
-  background: var(--orbit-raised);
-  color: var(--orbit-ink);
-  font-weight: 700;
-}
-
-.orbit-shell a.orbit-scenarios__full {
+  position: relative;
   display: inline-flex;
   align-items: center;
   min-height: 44px;
-  margin-left: auto;
-  padding: 0.5rem 1rem;
-  border: 1px solid var(--orbit-border);
-  background: var(--orbit-raised);
-  color: var(--orbit-ink);
-  text-decoration: none;
+  padding: 0 0.85rem;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--orbit-muted);
+  font-family: inherit;
+  font-size: 0.81rem;
+  font-weight: 500;
   white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color 140ms ease,
+    border-color 140ms ease,
+    background-color 140ms ease;
 }
 
-.orbit-stage {
+.orbit-scenarios button:hover {
+  color: var(--orbit-ink);
+  background: rgba(143, 227, 189, 0.05);
+}
+
+.orbit-scenarios button[aria-pressed="true"] {
+  border-bottom-color: var(--orbit-accent);
+  color: var(--orbit-ink);
+  font-weight: 600;
+}
+
+.orbit-stage-bar__full {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 0.35rem;
+  align-self: center;
+  min-height: 32px;
+  padding: 0 0.65rem;
   border: 1px solid var(--orbit-border);
-  background: var(--orbit-surface);
+  border-radius: 4px;
+  background: var(--orbit-canvas);
+  color: var(--orbit-body);
+  font-size: 0.78rem;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    color 140ms ease,
+    background-color 140ms ease,
+    border-color 140ms ease;
+}
+
+.orbit-stage-bar__full:hover {
+  border-color: var(--orbit-accent-line);
+  background: var(--orbit-raised);
+  color: var(--orbit-accent);
 }
 
 .orbit-stage iframe {
   display: block;
   width: 100%;
-  height: 640px;
-  min-height: 420px;
+  height: clamp(456px, calc(100vh - 324px), 572px);
   border: 0;
+  background: var(--orbit-code-well);
 }
 
-.orbit-stage-fallback {
-  border: 1px solid var(--orbit-border);
+/* Mobile stage preview (shown below 768px) */
+.orbit-stage-mobile {
+  display: none;
+}
+
+.orbit-stage-mobile__frame {
+  display: block;
+  overflow: hidden;
+  border: 1px solid var(--orbit-border-strong);
+  border-radius: 6px;
+  background: var(--orbit-code-well);
+  box-shadow: 0 14px 36px -18px rgba(2, 10, 7, 0.85);
+  transition: border-color 140ms ease;
+}
+
+.orbit-stage-mobile__frame:hover {
+  border-color: var(--orbit-accent);
+}
+
+.orbit-stage-mobile__frame img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.orbit-stage-mobile__cta {
+  width: 100%;
+  margin-top: 0.85rem;
+}
+
+/* Full-bleed ruled architectural bands (semantic sections directly under main). */
+.orbit-band-section {
+  border-top: 1px solid var(--orbit-border);
+  background: var(--orbit-canvas);
+}
+
+.orbit-band-section--surface {
   background: var(--orbit-surface);
-  padding: 1.5rem;
 }
 
-.orbit-shell a.orbit-stage-fallback__cta {
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
-  padding: 0.5rem 1rem;
+.orbit-inner {
+  max-width: 80rem;
+  margin: 0 auto;
+  padding: 3.75rem 1.5rem;
+}
+
+.orbit-section__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem 2rem;
+  margin-bottom: 2.25rem;
+}
+
+.orbit-section__head h2 {
+  font-size: clamp(1.5rem, 2.5vw, 1.95rem);
+}
+
+.orbit-section__head p {
+  max-width: 58ch;
+  color: var(--orbit-muted);
+  font-size: 0.95rem;
+}
+
+.orbit-section__head code,
+.orbit-split__intro code {
+  padding: 0.1rem 0.34rem;
   border: 1px solid var(--orbit-border);
-  background: var(--orbit-raised);
-  color: var(--orbit-ink);
-  text-decoration: none;
-  white-space: nowrap;
+  border-radius: 4px;
+  background: var(--orbit-code-well);
+  color: var(--orbit-code);
+  font-size: 0.84em;
 }
 
-.orbit-main--wide {
-  max-width: 75rem;
-}
-
-.orbit-architecture__grid {
+/* Hairline-divided 2x3 technical plate with forged-brass indices. */
+.orbit-arch-grid {
   display: grid;
-  grid-template-columns: 55fr 45fr;
-  gap: 2rem;
-  margin-bottom: 2rem;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-top: 1px solid var(--orbit-border-strong);
 }
 
-.orbit-architecture h3 {
+.orbit-arch-item {
+  min-width: 0;
+  padding: 1.6rem 0;
+  border-bottom: 1px solid var(--orbit-border);
+}
+
+.orbit-arch-item:nth-child(odd) {
+  padding-right: 2.75rem;
+  border-right: 1px solid var(--orbit-border);
+}
+
+.orbit-arch-item:nth-child(even) {
+  padding-left: 2.75rem;
+}
+
+.orbit-arch-item__head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+  margin-bottom: 0.45rem;
+}
+
+.orbit-arch-num {
+  flex-shrink: 0;
+  color: var(--orbit-accent);
+  font-family: var(--orbit-font-mono);
+  font-size: 0.78rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.06em;
+}
+
+.orbit-arch-item h3 {
+  font-size: 1rem;
+}
+
+.orbit-arch-item p {
+  color: var(--orbit-muted);
+  font-size: 0.91rem;
+  line-height: 1.62;
+  max-width: 54ch;
+}
+
+.orbit-arch-item code {
+  padding: 0.1rem 0.32rem;
+  border: 1px solid var(--orbit-border);
+  border-radius: 4px;
+  background: var(--orbit-code-well);
+  color: var(--orbit-code);
+  font-size: 0.82em;
+}
+
+/* Alternating 55/45 split band for clients */
+.orbit-split {
+  display: grid;
+  grid-template-columns: minmax(0, 55fr) minmax(0, 45fr);
+  gap: 3rem;
+  align-items: start;
+}
+
+.orbit-split__intro h2 {
+  font-size: clamp(1.5rem, 2.5vw, 1.95rem);
+  margin-bottom: 0.75rem;
+}
+
+.orbit-split__intro p {
+  color: var(--orbit-muted);
+  font-size: 0.96rem;
+  line-height: 1.65;
+  max-width: 48ch;
+}
+
+.orbit-split__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--orbit-border-strong);
+}
+
+.orbit-split__list li {
+  border-bottom: 1px solid var(--orbit-border);
+}
+
+.orbit-split__list a {
+  display: flex;
+  align-items: baseline;
+  gap: 1rem;
+  min-height: 44px;
+  padding: 1.05rem 0;
+  text-decoration: none;
+}
+
+.orbit-split__list strong {
+  flex: 0 0 8.5rem;
   color: var(--orbit-ink);
-  margin: 0 0 0.5rem;
+  font-size: 0.96rem;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: color 140ms ease;
+}
+
+.orbit-split__list span:not(.orbit-split__arrow) {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--orbit-muted);
+  font-size: 0.88rem;
+}
+
+.orbit-split__list .orbit-split__arrow {
+  color: var(--orbit-accent);
+  font-family: var(--orbit-font-mono);
+  font-size: 0.88rem;
+  transition: transform 140ms ease;
+}
+
+.orbit-split__list a:hover strong {
+  color: var(--orbit-accent);
+}
+
+.orbit-split__list a:hover .orbit-split__arrow {
+  transform: translateX(4px);
+}
+
+/* Grouped documentation index */
+.orbit-docs-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2.5rem;
+}
+
+.orbit-docs-group h3 {
+  margin-bottom: 0.85rem;
+  color: var(--orbit-accent);
+  font-family: var(--orbit-font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.orbit-docs-group ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--orbit-border-strong);
+}
+
+.orbit-docs-group li {
+  border-bottom: 1px solid var(--orbit-border);
+}
+
+.orbit-docs-group a {
+  display: block;
+  min-height: 44px;
+  padding: 0.85rem 0;
+  text-decoration: none;
+}
+
+.orbit-docs-group strong {
+  display: block;
+  color: var(--orbit-ink);
+  font-size: 0.92rem;
+  font-weight: 500;
+  margin-bottom: 0.15rem;
+  transition: color 140ms ease;
+}
+
+.orbit-docs-group span {
+  display: block;
+  color: var(--orbit-muted);
+  font-size: 0.84rem;
+  line-height: 1.48;
+}
+
+.orbit-docs-group a:hover strong {
+  color: var(--orbit-accent);
+}
+
+/* Footer */
+.orbit-footer-wrap {
+  border-top: 1px solid var(--orbit-border);
+  background: var(--orbit-code-well);
+}
+
+.orbit-footer {
+  max-width: 80rem;
+  margin: 0 auto;
+  padding: 1.65rem 1.5rem 2.25rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1.5rem;
+  color: var(--orbit-subtle);
+  font-size: 0.84rem;
+}
+
+.orbit-footer a {
+  color: var(--orbit-accent);
+  text-decoration: none;
+}
+
+.orbit-footer a:hover {
+  color: var(--orbit-accent-hover);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.orbit-footer code {
+  color: var(--orbit-code);
+  font-size: 0.85em;
+}
+
+/* Responsive */
+@media (max-width: 1080px) {
+  .orbit-hero {
+    padding: 1.15rem 1.5rem 0.9rem;
+  }
+
+  .orbit-hero__top {
+    gap: 1.25rem;
+  }
+
+  .orbit-spec-strip {
+    grid-template-columns: 1fr;
+    gap: 0.45rem;
+    padding-top: 0.45rem;
+  }
+
+  .orbit-stage-wrap {
+    padding-bottom: 2.5rem;
+  }
+
+  .orbit-stage iframe {
+    height: clamp(440px, calc(100vh - 294px), 552px);
+  }
+}
+
+@media (max-width: 900px) {
+  .orbit-hero__top {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.85rem;
+  }
+
+  .orbit-spec-strip {
+    display: flex;
+    flex-wrap: wrap;
+    width: 100%;
+    gap: 0.4rem 1.25rem;
+  }
+
+  .orbit-spec-strip > div {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 0.45rem;
+  }
+}
+
+@media (max-width: 960px) {
+  .orbit-arch-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .orbit-arch-item:nth-child(odd) {
+    padding-right: 0;
+    border-right: 0;
+  }
+
+  .orbit-arch-item:nth-child(even) {
+    padding-left: 0;
+  }
+
+  .orbit-split {
+    grid-template-columns: 1fr;
+    gap: 2rem;
+  }
+
+  .orbit-docs-grid {
+    grid-template-columns: 1fr;
+    gap: 2rem;
+  }
 }
 
 @media (max-width: 768px) {
-  .orbit-band {
-    grid-template-columns: 1fr;
+  .orbit-nav {
+    padding: 0 1rem;
   }
-  .orbit-stage,
-  .orbit-scenarios {
+
+  .orbit-hero {
+    padding: 1.4rem 1rem 1.15rem;
+  }
+
+  .orbit-hero__actions {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  /* Wrap full install command cleanly with zero mid-URL cutoff. */
+  .orbit-install {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.65rem;
+    width: 100%;
+    padding: 0.65rem 0.65rem 0.65rem 0.8rem;
+  }
+
+  .orbit-install__prompt {
     display: none;
   }
-  .orbit-stage-fallback[hidden] {
-    display: block !important;
+
+  .orbit-install code {
+    overflow: visible;
+    white-space: normal;
+    overflow-wrap: break-word;
+    word-break: normal;
+    line-height: 1.5;
   }
-  .orbit-architecture__grid {
+
+  .orbit-install__copy {
+    min-width: 68px;
+    min-height: 44px;
+    align-self: stretch;
+  }
+
+  .orbit-stage-wrap {
+    padding: 0 1rem 2.5rem;
+  }
+
+  .orbit-stage-frame {
+    display: none;
+  }
+
+  .orbit-stage-mobile {
+    display: block;
+  }
+
+  .orbit-inner {
+    padding: 2.5rem 1rem;
+  }
+
+  .orbit-split__list a {
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.2rem 1rem;
+  }
+
+  .orbit-split__list strong {
+    flex: 1 1 auto;
+  }
+
+  .orbit-split__list span:not(.orbit-split__arrow) {
+    order: 3;
+    flex: 1 0 100%;
+  }
+
+  .orbit-split__list .orbit-split__arrow {
+    order: 2;
+    flex: 0 0 auto;
+  }
+
+  .orbit-footer {
+    padding: 1.5rem 1rem 2rem;
+  }
+}
+
+@media (max-width: 540px) {
+  .orbit-hero__actions {
+    align-items: stretch;
+  }
+
+  .orbit-install {
     grid-template-columns: 1fr;
+    gap: 0;
+    padding: 0;
   }
-  .orbit-stage-wrap,
-  .orbit-main--wide {
-    padding-left: 1rem;
-    padding-right: 1rem;
+
+  .orbit-install code {
+    padding: 0.72rem 0.85rem;
+    font-size: 0.77rem;
+    line-height: 1.52;
+  }
+
+  .orbit-install__copy {
+    width: 100%;
+    min-height: 44px;
+    border: 0;
+    border-top: 1px solid var(--orbit-border);
+    border-radius: 0 0 4px 4px;
+    background: var(--orbit-surface);
+  }
+}
+
+@media (max-width: 420px) {
+  .orbit-nav {
+    height: 52px;
+  }
+
+  .orbit-hero {
+    padding: 0.85rem 1rem 0.8rem;
+  }
+
+  .orbit-hero h1 {
+    font-size: 1.78rem;
+    margin-bottom: 0.35rem;
+  }
+
+  .orbit-hero__lede {
+    font-size: 0.92rem;
+    line-height: 1.46;
+  }
+
+  .orbit-hero__top {
+    gap: 0.6rem;
+  }
+
+  .orbit-spec-strip {
+    padding-top: 0.4rem;
+    gap: 0.25rem 1rem;
+  }
+
+  .orbit-hero__actions {
+    gap: 0.55rem;
+    margin-top: 0.75rem;
+  }
+
+  .orbit-install code {
+    padding: 0.55rem 0.75rem;
+    font-size: 0.74rem;
+    line-height: 1.44;
+  }
+
+  .orbit-stage-wrap {
+    padding: 0 1rem 2rem;
+  }
+
+  .orbit-stage-mobile__frame img {
+    max-height: 290px;
+    object-fit: cover;
+    object-position: center bottom;
+  }
+
+  .orbit-stage-mobile__cta {
+    margin-top: 0.65rem;
   }
 }

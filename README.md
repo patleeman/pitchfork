@@ -40,9 +40,9 @@ pnpm fk
 
 ## How it works
 
-- **One trunk, isolated workers.** Talk to one continuous supervisor on **Main**. Fork a **Branch** (`/fork`) for side questions, or delegate background work to **Workers** running in isolated Git worktrees. A strict per-repo FIFO merge lock validates state before `thread_land` merges clean worktree commits.
-- **Immutable ledger.** `fkd` stores history in append-only SQLite WAL tables protected by triggers that block updates and deletes. Clients rebuild views from the ledger and share live state over HTTP, WebSocket, and SSE.
-- **Unified Attention Queue.** Items that need your answer (`decision`, `approval`, `secret`, or `notice`) appear in the above-composer **Attention Dock** across Desktop, Mobile, and `fk-rex`. Routine updates reply `::silent` or stay in prose. **Discuss** tethers a reply pill to the composer, and secrets enter through a masked field straight to the `0600` vault. There is no global task pool—only the per-owner composer send-next queue.
+- **Workers in separate Git worktrees.** Talk to one continuous supervisor on **Main**. Fork a **Branch** (`/fork`) for side questions, or delegate background work to **Workers** that can run in separate Git worktrees (alongside shared or private workspaces). `validateWorktreeMerge` checks clean worktree state while the per-repo FIFO merge lock serializes `thread_land` merges.
+- **Immutable ledger.** `fkd` protects append-only ledger events in SQLite WAL tables with triggers that block updates and deletes, while per-thread JSONL logs store thread activity. Clients rebuild views from the ledger and share live state over HTTP, WebSocket, and SSE.
+- **Unified Attention Queue.** Items that need your answer (`decision`, `approval`, `secret`, or `notice`) appear in the **Attention Dock** right above the composer across Desktop, Mobile, and `fk-rex`. Routine updates reply `::silent` or stay in prose. **Discuss** attaches the selected item directly to the composer so you can reply in context, and secrets enter through a masked field straight to the `0600` vault. Pitchfork skips a global task pool; the composer holds a per-owner send-next queue.
 - **Tree Wiki and opt-in Monologue.** Markdown rules live in Git, inherit down a tree, and lint before proposals land. Internal Monologue starts disabled (`enabled: false`) on fresh installs; when enabled, it uses `monologue_escalate_to_main` for quiet handoffs and `ask_human` when you need to decide.
 - **Extensions and pluggable providers.** Build against `@pitchfork/sdk` with `pitchfork.json` capability manifests, fail-closed approval (HTTP `409` on escalation), Tier-A declarative views, and sandboxed Tier-B HTML panels (`<iframe sandbox="allow-scripts">`, `DOMParser`-enforced CSP). Agent adapters cover `codex`, `pi`, `opencode`, `claude-code`, `antigravity`, and `acp`; decision providers cover `llmgw`, `openai-compatible`, `ollama`, `openai`, `anthropic`, `gemini`, and `heuristic`.
 - **Multi-server clients.** `fk` and `fk-rex` (`Ctrl+S`) share `~/.config/pitchfork/servers.json` (`0o600` atomic writes, FIFO/symlink-safe `tokenFile`). Desktop (Tauri/React, Mineral & Mist) keeps profiles in its preferences plus Keychain; Mobile (SwiftUI, QR pairing) keeps them in `UserDefaults` plus Keychain.
@@ -54,14 +54,18 @@ pnpm fk
 
 ## Documentation
 
-- [Documentation overview](docs/README.md) — start here
-- [Concepts](docs/concepts.md) — Main, Branches, Workers, Projects, Ledger, and trust levels
-- [Architecture](docs/architecture.md) — package layers, storage, worktrees, MCP, and formal checks
-- [Communication](docs/communication.md) — Attention Queue, Attention Dock, directives, and visual cards
-- [Wiki and Monologue](docs/wiki-and-monologue.md) — Git-backed rules, `wiki-cull`, and escalation hierarchy
-- [Providers](docs/providers.md) — agent adapters, ACP, remote runners, and decision providers
-- [Desktop](docs/desktop.md) · [CLI and TUI](docs/cli-and-tui.md) · [Mobile](docs/mobile.md) — client guides
-- [Extensions](docs/extensions.md) — `@pitchfork/sdk`, `fk ext`, built-ins, and Tier-A/Tier-B views
-- [Operations](docs/operations.md) — installer, Homebrew, remote auth, backups, and recovery
+| Guide                                            | Covers                                                      |
+| ------------------------------------------------ | ----------------------------------------------------------- |
+| [Overview](docs/README.md)                       | Where to start and how to run repo checks.                  |
+| [Concepts](docs/concepts.md)                     | Main, Branches, Workers, Projects, and involvement levels.  |
+| [Architecture](docs/architecture.md)             | Package layers, SQLite storage, worktrees, and TLA+ checks. |
+| [Communication](docs/communication.md)           | Four-tier message routing and the Attention Dock contract.  |
+| [Wiki and Monologue](docs/wiki-and-monologue.md) | Inherited Markdown rules and opt-in background sweeps.      |
+| [Providers](docs/providers.md)                   | Agent adapters, remote runners, and decision models.        |
+| [Desktop](docs/desktop.md)                       | macOS Tauri workbench and hot-reloadable bundles.           |
+| [CLI and TUI](docs/cli-and-tui.md)               | `fk` commands, `servers.json`, and `fk-rex` key bindings.   |
+| [Mobile](docs/mobile.md)                         | SwiftUI iOS client with QR pairing and push alerts.         |
+| [Extensions](docs/extensions.md)                 | `@pitchfork/sdk`, capability manifests, and UI slots.       |
+| [Operations](docs/operations.md)                 | Installer, remote auth, backups, and recovery steps.        |
 
 Also in this repository: [Reference extensions](examples/extensions/README.md) · [Formal models](formal/PitchforkCore.tla) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT License](LICENSE).

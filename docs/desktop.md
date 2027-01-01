@@ -7,7 +7,7 @@ and Tailwind CSS v4. It shares the same Main, Ledger, and Workers as
 ## Five-concept shell
 
 The left rail stays sparse: **Main**, **Library**, **Wiki**, a divider,
-curated **Projects**, and a footer with the host indicator. Clicking a
+**Projects**, and a footer with the host indicator. Clicking a
 Project filters Main and clears its quiet-update dot. The inline header
 strip shows state, delegated work, and the goal.
 

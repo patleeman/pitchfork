@@ -11,6 +11,12 @@ importers:
       '@astrojs/starlight':
         specifier: ^0.38.5
         version: 0.38.5(astro@6.4.8(@types/node@26.6.12)(rollup@4.71.1)(supports-color@10.2.2)(yaml@2.9.1))(supports-color@10.2.2)
+      '@fontsource/ibm-plex-sans':
+        specifier: ^6.0.2
+        version: 6.0.2
+      '@fontsource/jetbrains-mono':
+        specifier: ^6.0.2
+        version: 6.0.2
       astro:
         specifier: ^6.0.0
         version: 6.4.8(@types/node@26.6.12)(rollup@4.71.1)(supports-color@10.2.2)(yaml@2.9.1)
@@ -499,6 +505,12 @@ packages:
 
   '@expressive-code/plugin-text-markers@0.42.0':
     resolution: {integrity: sha512-l59lUx8fq1v5g6SpmbDjiU0+7IdfbiWnAyRmtTVSpfhyq+nZMN4UcmYyu2b9Mynhzt7Gr+O+cXyEPDNb2AVWVQ==}
+
+  '@fontsource/ibm-plex-sans@6.0.2':
+    resolution: {integrity: sha512-7s9OscetDjRxhxnKYTVwxU0tWCOy0vIY+NJITU1eKiPfGSNL/LXChlNDi4woQwtAVj8JH7Rl8B1ZAAWP96csNA==}
+
+  '@fontsource/jetbrains-mono@6.0.2':
+    resolution: {integrity: sha512-aXZcShfPkEzCVVQ5qytl3U+IpYH70vXWp7Cw9BNW3fjpUG+6euNo+kmub1sE/wBV6iNXe07/1HbqFSXIzJYu2Q==}
 
   '@img/colour@1.1.0':
     resolution: {integrity: sha512-Td76q7j57o/tLVdgS746cYARfSyxk8iEfRxewL9h4OMzYhbW4TAcppl0mT4eyqXddh6L/jwoM75mo7ixa/pCeQ==}
@@ -2731,6 +2743,10 @@ snapshots:
   '@expressive-code/plugin-text-markers@0.42.0':
     dependencies:
       '@expressive-code/core': 0.42.0
+
+  '@fontsource/ibm-plex-sans@6.0.2': {}
+
+  '@fontsource/jetbrains-mono@6.0.2': {}
 
   '@img/colour@1.1.0': {}
 

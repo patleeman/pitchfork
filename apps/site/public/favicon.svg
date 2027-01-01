@@ -2,13 +2,13 @@
   <title>Pitchfork</title>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#22343a"/>
-      <stop offset="1" stop-color="#121c20"/>
+      <stop offset="0" stop-color="#17382c"/>
+      <stop offset="1" stop-color="#091813"/>
     </linearGradient>
     <linearGradient id="metal" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#e2a27c"/>
-      <stop offset="0.55" stop-color="#c7774f"/>
-      <stop offset="1" stop-color="#9c5636"/>
+      <stop offset="0" stop-color="#f4cb74"/>
+      <stop offset="0.55" stop-color="#e8ae42"/>
+      <stop offset="1" stop-color="#b47d1d"/>
     </linearGradient>
     <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#ffffff" stop-opacity="0.09"/>

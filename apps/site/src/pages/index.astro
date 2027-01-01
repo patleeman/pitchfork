@@ -1,219 +1,378 @@
 ---
 import TridentMark from "../components/TridentMark.astro";
 import "../styles/orbit.css";
+
+const INSTALL_CMD =
+  "curl -fsSL https://github.com/patleeman/pitchfork/releases/latest/download/install.sh | sh";
+const DEMO_URL = "/demo-app/index.html?embed=1&theme=spruce";
 ---
 
-<html lang="en">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#091813" />
     <meta
       name="description"
-      content="Pitchfork is a local-first agent workspace with one continuous supervisor trunk, autonomous workers, and a Git-backed wiki."
+      content="Pitchfork runs parallel coding agents on a local daemon using isolated Git worktrees, an append-only SQLite ledger, and a Git-backed wiki."
     />
-    <title>Pitchfork</title>
+    <title>Pitchfork: Local supervisor for coding agents</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="canonical" href="https://pitchfork.work/" />
-    <script is:inline>
-      // Set polarity before first paint; the toggle below owns it after load.
-      (() => {
-        let saved = null;
-        try {
-          saved = localStorage.getItem("pitchfork-site-theme");
-        } catch {
-          saved = null;
-        }
-        const theme =
-          saved === "dark" || saved === "light"
-            ? saved
-            : window.matchMedia("(prefers-color-scheme: dark)").matches
-              ? "dark"
-              : "light";
-        document.documentElement.dataset.theme = theme;
-      })();
-    </script>
   </head>
   <body class="orbit-shell">
-    <header class="orbit-nav">
-      <a class="orbit-nav__brand" href="/" aria-label="Pitchfork home">
-        <TridentMark size={32} idSuffix="nav" />
-        <span>Pitchfork</span>
-      </a>
-      <nav class="orbit-nav__links" aria-label="Primary">
-        <a href="/docs/">Docs</a>
-        <a href="https://github.com/patleeman/pitchfork">GitHub</a>
-        <span class="orbit-nav__toggle" role="group" aria-label="Site theme">
-          <button type="button" data-theme-set="dark" aria-pressed="false">Dark</button>
-          <button type="button" data-theme-set="light" aria-pressed="false">Light</button>
-        </span>
-      </nav>
-    </header>
+    <div class="orbit-nav-wrap">
+      <header class="orbit-nav">
+        <a class="orbit-nav__brand" href="/" aria-label="Pitchfork home">
+          <TridentMark size={26} idSuffix="nav" />
+          <span>Pitchfork</span>
+        </a>
+        <nav class="orbit-nav__links" aria-label="Primary">
+          <a href="/docs/">Docs</a>
+          <a href="https://github.com/patleeman/pitchfork">GitHub</a>
+        </nav>
+      </header>
+    </div>
 
     <main>
-      <div class="orbit-band">
-        <div class="orbit-band__text">
-          <h1>One trunk for every agent run</h1>
-          <p>
-            One continuous supervisor conversation on a local daemon. Workers
-            run in isolated worktrees, and the wiki is tracked in Git.
-          </p>
-        </div>
-        <div class="orbit-install">
-          <code>pnpm fk --demo</code>
-          <button class="orbit-install__copy" type="button" data-copy="pnpm fk --demo">
-            Copy
-          </button>
-        </div>
-      </div>
-
-      <section class="orbit-stage-wrap" aria-label="Live interactive demo">
-        <div class="orbit-scenarios" role="group" aria-label="Guided demo scenarios">
-          <button type="button" data-scenario="fork-worker" aria-pressed="false">Fork a worker</button>
-          <button type="button" data-scenario="wiki" aria-pressed="false">Wiki proposal</button>
-          <button type="button" data-scenario="attention" aria-pressed="false">Review flow</button>
-          <button type="button" data-scenario="main" aria-pressed="true">Main view</button>
-          <a class="orbit-scenarios__full" data-fullscreen href="/demo-app/index.html?embed=1&amp;theme=mineral">Full screen</a>
+      <section class="orbit-hero" aria-label="Overview">
+        <div class="orbit-hero__top">
+          <div class="orbit-hero__copy">
+            <h1>Supervise parallel coding agents locally</h1>
+            <p class="orbit-hero__lede">
+              Keep one continuous conversation on Main while Workers run in
+              separate Git worktrees and record activity to an append-only local
+              ledger.
+            </p>
+          </div>
+          <dl class="orbit-spec-strip" aria-label="Platform summary">
+            <div>
+              <dt>OS</dt>
+              <dd>macOS · Linux x86_64</dd>
+            </div>
+            <div>
+              <dt>Runtime</dt>
+              <dd>Node 24+ · MIT</dd>
+            </div>
+          </dl>
         </div>
 
-        <div class="orbit-stage">
-          <iframe
-            data-embed-frame
-            data-embed-base="/demo-app/index.html"
-            title="Interactive Pitchfork Desktop Demo"
-            loading="eager"
-            allow="clipboard-write"
-          ></iframe>
+        <div class="orbit-hero__actions">
+          <a class="orbit-btn-primary" href="/docs/">Read the docs</a>
+          <div class="orbit-install" role="region" aria-label="Install command">
+            <span class="orbit-install__prompt" aria-hidden="true">$</span>
+            <code>curl -fsSL https://github.com/<wbr />patleeman/<wbr />pitchfork/<wbr />releases/<wbr />latest/<wbr />download/<wbr />install.sh | sh</code>
+            <button
+              class="orbit-install__copy"
+              type="button"
+              data-copy={INSTALL_CMD}
+            >
+              Copy
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section class="orbit-stage-wrap" aria-label="Interactive Pitchfork demo">
+        <div class="orbit-stage-frame">
+          <div class="orbit-stage-bar">
+            <div class="orbit-scenarios" role="group" aria-label="Demo views">
+              <button type="button" data-scenario="main" aria-pressed="true">
+                Main view
+              </button>
+              <button type="button" data-scenario="fork-worker" aria-pressed="false">
+                Fork a worker
+              </button>
+              <button type="button" data-scenario="wiki" aria-pressed="false">
+                Wiki proposal
+              </button>
+              <button type="button" data-scenario="attention" aria-pressed="false">
+                Review flow
+              </button>
+            </div>
+            <a class="orbit-stage-bar__full" href={DEMO_URL}>
+              Open full screen
+              <span aria-hidden="true">↗</span>
+            </a>
+          </div>
+
+          <div class="orbit-stage">
+            <iframe
+              data-embed-frame
+              data-embed-base="/demo-app/index.html"
+              title="Interactive Pitchfork Desktop demo"
+              loading="eager"
+              allow="clipboard-write"
+            ></iframe>
+          </div>
         </div>
 
-        <div class="orbit-stage-fallback" hidden>
-          <p>
-            Best explored on desktop. The workbench has three columns, and a
-            phone would squeeze them.
-          </p>
-          <a class="orbit-stage-fallback__cta" data-fullscreen href="/demo-app/index.html?embed=1&amp;theme=mineral">
-            Open interactive demo full-screen
+        <div class="orbit-stage-mobile">
+          <a
+            class="orbit-stage-mobile__frame"
+            href={DEMO_URL}
+            aria-label="Open interactive Pitchfork Desktop demo"
+          >
+            <picture>
+              <source
+                media="(max-width: 539px)"
+                srcset="/desktop-spruce-mobile.png"
+                width="780"
+                height="620"
+              />
+              <img
+                src="/desktop-spruce.png"
+                alt="Pitchfork Desktop workbench in Deep Forest Spruce theme showing Main, Projects rail, notices, Attention Dock actions, and composer"
+                width="1440"
+                height="900"
+                loading="eager"
+              />
+            </picture>
+          </a>
+          <a class="orbit-btn-secondary orbit-stage-mobile__cta" href={DEMO_URL}>
+            Try interactive demo
           </a>
         </div>
       </section>
 
-      <div class="orbit-main orbit-main--wide">
-        <section class="orbit-architecture" aria-labelledby="arch-heading">
-          <h2 id="arch-heading">How it fits together</h2>
-          <div class="orbit-architecture__grid">
-            <div>
-              <h3>One trunk, many workers</h3>
+      <section class="orbit-band-section" aria-labelledby="arch-heading">
+        <div class="orbit-inner">
+          <div class="orbit-section__head">
+            <h2 id="arch-heading">How Pitchfork runs</h2>
+            <p>
+              A single local daemon (<code>fkd</code>) owns storage, worktrees,
+              and event history. Clients attach over HTTP, WebSocket, and SSE.
+            </p>
+          </div>
+
+          <div class="orbit-arch-grid">
+            <article class="orbit-arch-item">
+              <div class="orbit-arch-item__head">
+                <span class="orbit-arch-num" aria-hidden="true">01</span>
+                <h3>Workers in separate Git worktrees</h3>
+              </div>
               <p>
-                Main keeps one continuous supervisor conversation. Each task
-                forks into an isolated worktree, so parallel work does not
-                overwrite itself. A supervisor checks the result before it
-                lands on the trunk.
+                Workers can run in separate Git worktrees alongside shared or
+                private workspaces. <code>validateWorktreeMerge</code> checks
+                clean worktree state while the per-repo FIFO merge lock
+                serializes <code>thread_land</code> merges.
               </p>
+            </article>
+
+            <article class="orbit-arch-item">
+              <div class="orbit-arch-item__head">
+                <span class="orbit-arch-num" aria-hidden="true">02</span>
+                <h3>Append-only SQLite ledger</h3>
+              </div>
               <p>
-                <a href="/docs/concepts/">Concepts</a> ·
-                <a href="/docs/architecture/">Architecture</a>
+                SQLite WAL triggers protect append-only ledger events from
+                updates and deletes. Per-thread JSONL logs store thread
+                activity, and search indexes rebuild from the ledger.
+              </p>
+            </article>
+
+            <article class="orbit-arch-item">
+              <div class="orbit-arch-item__head">
+                <span class="orbit-arch-num" aria-hidden="true">03</span>
+                <h3>Shared Attention Dock</h3>
+              </div>
+              <p>
+                Decisions, approvals, secrets, and notices appear above the
+                composer on Desktop, <code>fk-rex</code>, and iPhone. Masked
+                secrets save straight to a <code>0600</code> vault.
+              </p>
+            </article>
+
+            <article class="orbit-arch-item">
+              <div class="orbit-arch-item__head">
+                <span class="orbit-arch-num" aria-hidden="true">04</span>
+                <h3>Git-backed Tree Wiki</h3>
+              </div>
+              <p>
+                Project rules inherit down a Markdown tree stored in Git. Workers
+                propose changes upward; root rules require review before landing.
+              </p>
+            </article>
+
+            <article class="orbit-arch-item">
+              <div class="orbit-arch-item__head">
+                <span class="orbit-arch-num" aria-hidden="true">05</span>
+                <h3>Capability-gated extensions</h3>
+              </div>
+              <p>
+                Build against <code>@pitchfork/sdk</code> with
+                <code>pitchfork.json</code> manifests. Escalated capabilities
+                pause with HTTP <code>409</code> until approved.
+              </p>
+            </article>
+
+            <article class="orbit-arch-item">
+              <div class="orbit-arch-item__head">
+                <span class="orbit-arch-num" aria-hidden="true">06</span>
+                <h3>Formal invariant checks</h3>
+              </div>
+              <p>
+                Core contracts are checked with TLA+/TLC and three Quint specs.
+                Recorded ITF traces replay against real SQLite, runtime, and Git
+                code.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section class="orbit-band-section orbit-band-section--surface" aria-labelledby="clients-heading">
+        <div class="orbit-inner">
+          <div class="orbit-split">
+            <div class="orbit-split__intro">
+              <h2 id="clients-heading">Desktop, terminal and iPhone</h2>
+              <p>
+                Start a worker on Desktop, check the diff in a terminal over
+                SSH, or approve a pending command from your phone. Every client
+                attaches to the same <code>fkd</code> instance.
               </p>
             </div>
-            <div>
-              <h3>Same daemon, three clients</h3>
-              <p>
-                Desktop, the <code>fk-rex</code> terminal client, and the
-                iPhone app all talk to the same local daemon. Open a run on
-                one client and inspect it on another.
-              </p>
-              <p>
-                <a href="/docs/desktop/">Desktop</a> ·
-                <a href="/docs/cli-and-tui/">Rex TUI</a> ·
-                <a href="/docs/mobile/">Mobile</a>
-              </p>
+            <ul class="orbit-split__list">
+              <li>
+                <a href="/docs/desktop/">
+                  <strong>Desktop</strong>
+                  <span>macOS Tauri shell with React workbench</span>
+                  <span class="orbit-split__arrow" aria-hidden="true">→</span>
+                </a>
+              </li>
+              <li>
+                <a href="/docs/cli-and-tui/">
+                  <strong>fk-rex TUI</strong>
+                  <span>Rust terminal client tested down to 46×24</span>
+                  <span class="orbit-split__arrow" aria-hidden="true">→</span>
+                </a>
+              </li>
+              <li>
+                <a href="/docs/mobile/">
+                  <strong>Mobile</strong>
+                  <span>SwiftUI iOS app with QR code pairing</span>
+                  <span class="orbit-split__arrow" aria-hidden="true">→</span>
+                </a>
+              </li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section class="orbit-band-section" aria-labelledby="docs-heading">
+        <div class="orbit-inner">
+          <div class="orbit-section__head">
+            <h2 id="docs-heading">Documentation</h2>
+            <p>
+              Generated directly from <code>docs/</code> in the repository.
+            </p>
+          </div>
+
+          <div class="orbit-docs-grid">
+            <div class="orbit-docs-group">
+              <h3>Core</h3>
+              <ul>
+                <li>
+                  <a href="/docs/concepts/">
+                    <strong>Concepts</strong>
+                    <span>How Main, Branches, Workers, and Projects relate.</span>
+                  </a>
+                </li>
+                <li>
+                  <a href="/docs/architecture/">
+                    <strong>Architecture</strong>
+                    <span>Package DAG, SQLite WAL storage, and TLC checks.</span>
+                  </a>
+                </li>
+                <li>
+                  <a href="/docs/communication/">
+                    <strong>Communication</strong>
+                    <span>Four-tier message routing and the Attention Dock.</span>
+                  </a>
+                </li>
+                <li>
+                  <a href="/docs/wiki-and-monologue/">
+                    <strong>Wiki and Monologue</strong>
+                    <span>Inherited Markdown rules and opt-in background sweeps.</span>
+                  </a>
+                </li>
+                <li>
+                  <a href="/docs/providers/">
+                    <strong>Providers</strong>
+                    <span>Native agent adapters and decision model backends.</span>
+                  </a>
+                </li>
+              </ul>
+            </div>
+
+            <div class="orbit-docs-group">
+              <h3>Clients</h3>
+              <ul>
+                <li>
+                  <a href="/docs/desktop/">
+                    <strong>Desktop</strong>
+                    <span>Workbench tabs, themes, and hot-reloadable bundles.</span>
+                  </a>
+                </li>
+                <li>
+                  <a href="/docs/cli-and-tui/">
+                    <strong>CLI and fk-rex</strong>
+                    <span>Commands, server profiles, and terminal key bindings.</span>
+                  </a>
+                </li>
+                <li>
+                  <a href="/docs/mobile/">
+                    <strong>Mobile</strong>
+                    <span>Folded and split layouts with Keychain pairing.</span>
+                  </a>
+                </li>
+              </ul>
+            </div>
+
+            <div class="orbit-docs-group">
+              <h3>Extending &amp; Running</h3>
+              <ul>
+                <li>
+                  <a href="/docs/extensions/">
+                    <strong>Extensions</strong>
+                    <span>SDK helpers, capability manifests, and sandboxed panels.</span>
+                  </a>
+                </li>
+                <li>
+                  <a href="/docs/operations/">
+                    <strong>Operations</strong>
+                    <span>Release installer, auth fail-safes, and recovery steps.</span>
+                  </a>
+                </li>
+              </ul>
             </div>
           </div>
-          <ul class="orbit-docs">
-            <li><a href="/docs/concepts/">Concepts — the Main, Branch, and Worker model</a></li>
-            <li><a href="/docs/architecture/">Architecture and storage — daemon, ledger, worktrees, and formal checks</a></li>
-            <li><a href="/docs/communication/">Communication — Attention Queue, Attention Dock, and directives</a></li>
-            <li><a href="/docs/wiki-and-monologue/">Wiki and Monologue — Git-backed rules and opt-in sweeps</a></li>
-            <li><a href="/docs/providers/">Providers — agent adapters, ACP, and decision providers</a></li>
-            <li><a href="/docs/desktop/">Desktop — workbench, Mineral/Mist themes, and multi-server switcher</a></li>
-            <li><a href="/docs/cli-and-tui/">Rex TUI — the terminal client, down to 46×24</a></li>
-            <li><a href="/docs/mobile/">Mobile — QR pairing and folded or two-pane layouts</a></li>
-            <li><a href="/docs/extensions/">Extensions — SDK, manifests, built-ins, and sandboxed panels</a></li>
-            <li><a href="/docs/operations/">Operations — installer, Homebrew, remote auth, and backups</a></li>
-          </ul>
-        </section>
-      </div>
+        </div>
+      </section>
     </main>
 
-    <footer class="orbit-footer">
-      <p>
-        Pitchfork is MIT licensed. Documentation is generated from the
-        repository&rsquo;s <code>docs/</code> folder.
-      </p>
-    </footer>
+    <div class="orbit-footer-wrap">
+      <footer class="orbit-footer">
+        <span>MIT licensed. Source on <a href="https://github.com/patleeman/pitchfork">GitHub</a>.</span>
+        <span>Docs built from <code>docs/</code>.</span>
+      </footer>
+    </div>
 
     <script>
-      const root = document.documentElement;
       const frame = document.querySelector("[data-embed-frame]");
       const small = window.matchMedia("(max-width: 768px)");
 
-      const themeFor = (name) => (name === "dark" ? "mineral" : "mist");
-      const current = () => (root.dataset.theme === "dark" ? "dark" : "light");
-
-      const persistTheme = (name) => {
-        let ok = true;
-        try {
-          localStorage.setItem("pitchfork-site-theme", name);
-        } catch {
-          ok = false;
-        }
-        return ok;
-      };
-
-      const syncToggle = () => {
-        document.querySelectorAll("[data-theme-set]").forEach((btn) => {
-          btn.setAttribute("aria-pressed", String(btn.dataset.themeSet === current()));
-        });
-      };
-
-      const syncFullscreenLinks = () => {
-        document.querySelectorAll("[data-fullscreen]").forEach((link) => {
-          const url = new URL(link.getAttribute("href"), window.location.href);
-          url.searchParams.set("theme", themeFor(current()));
-          link.setAttribute("href", url.pathname + url.search);
-        });
-      };
-
-      // Assign the iframe src exactly once, with the boot polarity baked in.
-      // On narrow screens the fallback replaces the stage, so never boot it.
+      // Assign the iframe src once on desktop viewports, locked to Spruce dark.
       let booted = false;
       const bootFrame = () => {
         if (booted || !frame || small.matches) return;
         booted = true;
         const base = frame.dataset.embedBase || "/demo-app/index.html";
-        frame.src = `${base}?embed=1&theme=${themeFor(current())}`;
+        frame.src = `${base}?embed=1&theme=spruce`;
       };
-
-      // Theme changes only postMessage; they never reload the iframe.
-      const postTheme = () => {
-        frame?.contentWindow?.postMessage(
-          { type: "pitchfork:embed-theme", theme: themeFor(current()) },
-          window.location.origin,
-        );
-      };
-
-      const setTheme = (name) => {
-        root.dataset.theme = name;
-        persistTheme(name);
-        syncToggle();
-        syncFullscreenLinks();
-        if (booted) postTheme();
-      };
-
-      document.querySelectorAll("[data-theme-set]").forEach((btn) => {
-        btn.addEventListener("click", () => setTheme(btn.dataset.themeSet));
-      });
-      syncToggle();
-      syncFullscreenLinks();
       bootFrame();
+      small.addEventListener("change", bootFrame);
 
       // Scenarios queue until the embedded app signals embed-ready.
       let ready = false;
@@ -235,7 +394,7 @@ import "../styles/orbit.css";
           markScenario(btn);
           if (!booted) {
             bootFrame();
-            if (!booted) return; // narrow screens use the fallback instead
+            if (!booted) return;
           }
           if (ready) dispatchScenario(btn.dataset.scenario);
           else pendingScenario = btn.dataset.scenario;
@@ -246,7 +405,10 @@ import "../styles/orbit.css";
         if (event.origin !== window.location.origin || event.source !== frame?.contentWindow) return;
         if (event.data?.type !== "pitchfork:embed-ready") return;
         ready = true;
-        postTheme();
+        frame?.contentWindow?.postMessage(
+          { type: "pitchfork:embed-theme", theme: "spruce" },
+          window.location.origin,
+        );
         if (pendingScenario) {
           const queued = pendingScenario;
           pendingScenario = null;
@@ -255,15 +417,23 @@ import "../styles/orbit.css";
       });
 
       document.querySelectorAll("[data-copy]").forEach((button) => {
+        let timer = null;
         button.addEventListener("click", async () => {
           const text = button.getAttribute("data-copy");
           if (!text) return;
           try {
             await navigator.clipboard.writeText(text);
             button.textContent = "Copied";
+            button.setAttribute("data-copied", "true");
           } catch {
-            button.textContent = "Copy failed";
+            button.textContent = "Failed";
+            button.removeAttribute("data-copied");
           }
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(() => {
+            button.textContent = "Copy";
+            button.removeAttribute("data-copied");
+          }, 2000);
         });
       });
     </script>

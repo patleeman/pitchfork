@@ -37,7 +37,7 @@ active decision provider.
 
 ## Attention Queue and Dock
 
-Every client—Desktop, Mobile, and `fk-rex`—renders the same
+Desktop, Mobile, and `fk-rex` all render the same
 Attention Dock above the composer backed by `GET /api/v1/attention` and
 live events:
 

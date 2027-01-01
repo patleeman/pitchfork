@@ -24,6 +24,7 @@ import { isEmbedRequest } from "../lib/embed";
 import { relativeTime } from "../lib/format";
 import { useStore } from "../lib/store";
 import { ACTIVE_STATUSES, type ThreadRecord, type Topic } from "../lib/types";
+import { handleNestedFormEscape, nextDrawerTrapTarget } from "../lib/viewport";
 import { ActionButton, Row, Text } from "../ui";
 import { formatHostTooltip, hostStatusTone, ServerSwitcherPopover } from "./ServerSwitcherPopover";
 import { ThemePopoverTrigger } from "./ThemePopover";
@@ -204,6 +205,9 @@ const InlineNewProjectForm = memo(function InlineNewProjectForm({
   return (
     <form
       onSubmit={(e) => void submit(e)}
+      onKeyDown={(e) => {
+        handleNestedFormEscape(e, onClose);
+      }}
       className="mx-2 my-1.5 rounded-[7px] border border-border-seam bg-surface-raised p-2"
     >
       <input
@@ -211,9 +215,6 @@ const InlineNewProjectForm = memo(function InlineNewProjectForm({
         type="text"
         value={title}
         onChange={(e) => setTitle(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") onClose();
-        }}
         placeholder="Project name…"
         aria-label="New project name"
         className="h-7 w-full rounded-[5px] border border-border-seam bg-background px-2 text-[12px] text-foreground placeholder:text-subtle-foreground focus:border-input focus:outline-none"
@@ -246,7 +247,16 @@ const InlineNewProjectForm = memo(function InlineNewProjectForm({
   );
 });
 
-export function EaLeftRail() {
+export interface EaLeftRailProps {
+  /** Renders as a dismissible slide-over drawer on narrow viewports. */
+  overlay?: boolean;
+  /** Called after navigating so a mobile overlay drawer closes cleanly. */
+  onNavigate?: () => void;
+  /** Called when the mobile drawer close button is clicked. */
+  onClose?: () => void;
+}
+
+export function EaLeftRail({ overlay = false, onNavigate, onClose }: EaLeftRailProps = {}) {
   const mainSurface = useStore(ui, (s) => s.mainSurface);
   const topicFilters = useStore(ui, (s) => effectiveTopicFilters(s));
   const activeProjectId = topicFilters.length === 1 ? (topicFilters[0] ?? null) : null;
@@ -277,7 +287,10 @@ export function EaLeftRail() {
         type="button"
         data-project-row={topic.id}
         aria-current={selected ? "true" : undefined}
-        onClick={() => focusProject(topic.id)}
+        onClick={() => {
+          focusProject(topic.id);
+          onNavigate?.();
+        }}
         className={cn(
           "flex w-full cursor-pointer flex-col gap-0.5 rounded-[7px] px-2.5 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
           selected ? "bg-state-active text-heading-ink" : "hover:bg-state-hover",
@@ -340,14 +353,62 @@ export function EaLeftRail() {
     );
   };
 
-  return (
-    <aside
-      data-pf-rail=""
-      aria-label="Primary navigation"
-      className="flex h-full w-[224px] shrink-0 flex-col border-r border-border-seam bg-sidebar select-none"
-    >
-      {/* Top traffic-light spacer on macOS Tauri; compact inset in ?embed=1 */}
-      {isEmbedRequest() ? (
+  const railRef = useRef<HTMLElement>(null);
+  const closeBtnRef = useRef<HTMLButtonElement>(null);
+  const newProjectBtnRef = useRef<HTMLButtonElement>(null);
+  const closeCreatingProject = () => {
+    setCreatingProject(false);
+    requestAnimationFrame(() => newProjectBtnRef.current?.focus());
+  };
+
+  useEffect(() => {
+    if (!overlay) return;
+    closeBtnRef.current?.focus();
+    const drawer = railRef.current;
+    if (!drawer) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Tab") return;
+      const focusable = Array.from(
+        drawer.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((el) => el.offsetParent !== null && !el.hasAttribute("inert"));
+      if (focusable.length === 0) return;
+      const active = document.activeElement as HTMLElement | null;
+      const target = nextDrawerTrapTarget(
+        focusable,
+        active,
+        e.shiftKey,
+        Boolean(active && drawer.contains(active)),
+      );
+      if (target) {
+        e.preventDefault();
+        target.focus();
+      }
+    };
+    drawer.addEventListener("keydown", onKeyDown);
+    return () => drawer.removeEventListener("keydown", onKeyDown);
+  }, [overlay]);
+
+  const railContent = (
+    <>
+      {/* Top traffic-light spacer on macOS Tauri; compact inset in ?embed=1 or overlay */}
+      {overlay ? (
+        <div className="flex min-h-[48px] shrink-0 items-center justify-between border-b border-border-seam pl-3 pr-1.5">
+          <span className="text-[12.5px] font-semibold tracking-tight text-heading-ink">
+            Navigation
+          </span>
+          <button
+            ref={closeBtnRef}
+            type="button"
+            aria-label="Close navigation"
+            onClick={onClose}
+            className="inline-flex size-11 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-state-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            <X className="size-4" strokeWidth={1.75} />
+          </button>
+        </div>
+      ) : isEmbedRequest() ? (
         <div className="h-2 shrink-0" />
       ) : (
         <div className="h-[38px] shrink-0" data-tauri-drag-region />
@@ -359,9 +420,13 @@ export function EaLeftRail() {
           type="button"
           data-nav-item="main"
           aria-current={mainSurface === "main" && !activeProjectId ? "page" : undefined}
-          onClick={() => focusProject(null)}
+          onClick={() => {
+            focusProject(null);
+            onNavigate?.();
+          }}
           className={cn(
-            "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-[7px] px-2.5 text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+            "flex w-full cursor-pointer items-center gap-2.5 rounded-[7px] px-2.5 text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+            overlay ? "min-h-11" : "h-8",
             mainSurface === "main" && !activeProjectId
               ? "bg-state-active font-medium text-heading-ink"
               : "text-muted-foreground hover:bg-state-hover hover:text-foreground",
@@ -375,9 +440,13 @@ export function EaLeftRail() {
           type="button"
           data-nav-item="library"
           aria-current={mainSurface === "library" ? "page" : undefined}
-          onClick={() => setMainSurface("library")}
+          onClick={() => {
+            setMainSurface("library");
+            onNavigate?.();
+          }}
           className={cn(
-            "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-[7px] px-2.5 text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+            "flex w-full cursor-pointer items-center gap-2.5 rounded-[7px] px-2.5 text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+            overlay ? "min-h-11" : "h-8",
             mainSurface === "library"
               ? "bg-state-active font-medium text-heading-ink"
               : "text-muted-foreground hover:bg-state-hover hover:text-foreground",
@@ -391,9 +460,13 @@ export function EaLeftRail() {
           type="button"
           data-nav-item="wiki"
           aria-current={mainSurface === "wiki" ? "page" : undefined}
-          onClick={() => setMainSurface("wiki")}
+          onClick={() => {
+            setMainSurface("wiki");
+            onNavigate?.();
+          }}
           className={cn(
-            "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-[7px] px-2.5 text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+            "flex w-full cursor-pointer items-center gap-2.5 rounded-[7px] px-2.5 text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+            overlay ? "min-h-11" : "h-8",
             mainSurface === "wiki"
               ? "bg-state-active font-medium text-heading-ink"
               : "text-muted-foreground hover:bg-state-hover hover:text-foreground",
@@ -424,6 +497,7 @@ export function EaLeftRail() {
               <span>{sortMode === "priority" ? "Priority" : "Recent"}</span>
             </button>
             <button
+              ref={newProjectBtnRef}
               type="button"
               data-new-project-btn=""
               onClick={() => setCreatingProject((v) => !v)}
@@ -436,7 +510,7 @@ export function EaLeftRail() {
           </Row>
         </div>
 
-        {creatingProject && <InlineNewProjectForm onClose={() => setCreatingProject(false)} />}
+        {creatingProject && <InlineNewProjectForm onClose={closeCreatingProject} />}
 
         <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 pb-3">
           {active.map((t) => renderProjectRow(t, false))}
@@ -483,11 +557,14 @@ export function EaLeftRail() {
       </div>
 
       {/* Bottom footer */}
-      <div className="border-t border-border-seam px-2 py-1.5">
+      <div data-rail-footer="" className="border-t border-border-seam px-2 py-1.5">
         <Row justify="between" gap="xs">
           <button
             type="button"
-            onClick={() => openSettings()}
+            onClick={() => {
+              openSettings();
+              onNavigate?.();
+            }}
             className="inline-flex h-7 cursor-pointer items-center gap-2 rounded-[5px] px-2 text-[12px] text-muted-foreground transition-colors hover:bg-state-hover hover:text-foreground"
           >
             <Settings className="size-3.5" strokeWidth={1.7} />
@@ -500,6 +577,37 @@ export function EaLeftRail() {
           </Row>
         </Row>
       </div>
+    </>
+  );
+
+  if (overlay) {
+    return (
+      <div
+        ref={(el) => {
+          railRef.current = el;
+        }}
+        data-pf-rail=""
+        data-rail-overlay="1"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Primary navigation"
+        className="fixed inset-y-0 left-0 z-40 flex h-full w-[264px] max-w-[82vw] shrink-0 flex-col border-r border-border-seam bg-sidebar shadow-2xl select-none"
+      >
+        {railContent}
+      </div>
+    );
+  }
+
+  return (
+    <aside
+      ref={(el) => {
+        railRef.current = el;
+      }}
+      data-pf-rail=""
+      aria-label="Primary navigation"
+      className="flex h-full w-[224px] shrink-0 flex-col border-r border-border-seam bg-sidebar select-none"
+    >
+      {railContent}
     </aside>
   );
 }

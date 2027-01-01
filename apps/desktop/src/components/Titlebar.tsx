@@ -10,6 +10,7 @@ import {
   GitBranch,
   Maximize2,
   Minimize2,
+  PanelLeft,
   PanelRight,
   Plus,
   X,
@@ -41,6 +42,7 @@ import { useStore } from "../lib/store";
 import { formatTopicFiltersLabel } from "../lib/topics";
 import type { ThreadRecord } from "../lib/types";
 import { SegmentedControl } from "../ui";
+import { useIsNarrowViewport } from "../lib/viewport";
 import { Button } from "./ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 import { cn } from "./ui/utils";
@@ -117,11 +119,12 @@ function NavArrowButton({
 export function WindowControls() {
   const bench = useStore(ui, (s) => s.bench);
   const side = useStore(ui, (s) => s.side);
+  const isNarrow = useIsNarrowViewport();
   const benchOpen = bench !== "closed";
 
   return (
     <div className="flex shrink-0 items-center gap-0.5">
-      {benchOpen && (
+      {benchOpen && !isNarrow && (
         <>
           <HeaderIconButton
             label={`Swap Workbench to ${side === "right" ? "Left" : "Right"}`}
@@ -153,7 +156,17 @@ export function WindowControls() {
   );
 }
 
-export function MainTitlebar() {
+export interface MainTitlebarProps {
+  showRailToggle?: boolean;
+  railOpen?: boolean;
+  onToggleRail?: () => void;
+}
+
+export function MainTitlebar({
+  showRailToggle = false,
+  railOpen = false,
+  onToggleRail,
+}: MainTitlebarProps = {}) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [scopeOpen, setScopeOpen] = useState(false);
   const [forkInput, setForkInput] = useState("");
@@ -265,22 +278,39 @@ export function MainTitlebar() {
   return (
     <header
       className={cn(
-        "relative flex h-[40px] shrink-0 select-none items-center gap-1.5 border-b border-border-seam bg-surface-scrim px-3",
+        "relative flex shrink-0 select-none items-center gap-1.5 border-b border-border-seam bg-surface-scrim",
+        showRailToggle ? "min-h-[52px] px-1.5" : "h-[40px] px-3",
         ownsLeftEdge && "pf-traffic-inset",
       )}
       data-tauri-drag-region
     >
-      <div className="relative flex min-w-0 items-center gap-0.5" ref={popRef}>
-        <NavArrowButton label="Back" disabled={!canGoBack} onClick={goBack}>
-          <ArrowLeft className="size-3.5" strokeWidth={1.7} />
-        </NavArrowButton>
-        <NavArrowButton label="Forward" disabled={!canGoForward} onClick={goForward}>
-          <ArrowRight className="size-3.5" strokeWidth={1.7} />
-        </NavArrowButton>
+      <div className="relative flex min-w-0 shrink items-center gap-0.5" ref={popRef}>
+        {showRailToggle ? (
+          <button
+            type="button"
+            data-mobile-rail-toggle=""
+            aria-label="Toggle navigation"
+            aria-expanded={railOpen}
+            onClick={onToggleRail}
+            className="inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-state-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            <PanelLeft className="size-4" strokeWidth={1.7} />
+          </button>
+        ) : (
+          <>
+            <NavArrowButton label="Back" disabled={!canGoBack} onClick={goBack}>
+              <ArrowLeft className="size-3.5" strokeWidth={1.7} />
+            </NavArrowButton>
+            <NavArrowButton label="Forward" disabled={!canGoForward} onClick={goForward}>
+              <ArrowRight className="size-3.5" strokeWidth={1.7} />
+            </NavArrowButton>
+          </>
+        )}
         <button
           type="button"
           className={cn(
-            "inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[13px] font-semibold tracking-tight text-heading-ink transition-colors hover:bg-state-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+            "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md text-[13px] font-semibold tracking-tight whitespace-nowrap text-heading-ink transition-colors hover:bg-state-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+            showRailToggle ? "min-h-11 min-w-11 justify-center px-2.5" : "h-7 px-1.5",
             menuOpen && "bg-state-active",
           )}
           onClick={() => {
@@ -637,7 +667,7 @@ export function MainTitlebar() {
         )}
       </div>
 
-      <div className="min-w-4 flex-1 self-stretch" data-tauri-drag-region />
+      <div className="min-w-2 flex-1 self-stretch" data-tauri-drag-region />
 
       {!currentBranch && (
         <SegmentedControl
@@ -648,7 +678,7 @@ export function MainTitlebar() {
             { id: "chat", label: "Chat", title: "Conversation stream" },
             { id: "ledger", label: "Ledger", title: "Zoomed-out work tree" },
           ]}
-          className="mr-1"
+          className="mr-1 shrink-0"
         />
       )}
 

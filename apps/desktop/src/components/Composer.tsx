@@ -2733,7 +2733,7 @@ export function Composer() {
               )}
             </div>
 
-            <div ref={modelPickerRef} className="min-w-0 shrink-0">
+            <div ref={modelPickerRef} className="min-w-0 shrink">
               <ModelReasoningPicker
                 providers={providers}
                 modelsByProvider={models}

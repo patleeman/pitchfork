@@ -1,11 +1,11 @@
 # Concepts
 
-Pitchfork keeps one continuous trunk. You talk on Main. Background work
+Pitchfork keeps one continuous conversation on Main. Background work
 runs in isolated Workers. History never rewrites.
 
 ```mermaid
 flowchart TD
-  H[You] -->|talk| M[Main: one trunk]
+  H[You] -->|talk| M[Main conversation]
   M -->|/fork| B[Branch: side chat]
   M -->|delegate| W[Worker: background agent]
   W -->|verify and land| M

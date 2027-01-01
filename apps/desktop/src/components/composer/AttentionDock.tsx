@@ -101,7 +101,7 @@ export const AttentionDock = memo(function AttentionDock({
       data-active-attention-id={current.id}
       className="mb-1.5 rounded-xl border border-border-seam bg-surface-recessed/70 px-3 py-2"
     >
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
         <span className="shrink-0 text-[11.5px] font-medium text-muted-foreground tabular-nums">
           {activeIdx + 1} of {items.length} waiting on you
         </span>
@@ -118,7 +118,7 @@ export const AttentionDock = memo(function AttentionDock({
           )}
         </span>
         {items.length > 1 && (
-          <>
+          <span className="inline-flex shrink-0 items-center">
             <button
               type="button"
               aria-label="Previous item"
@@ -135,7 +135,7 @@ export const AttentionDock = memo(function AttentionDock({
             >
               <ChevronRight className="size-3.5" />
             </button>
-          </>
+          </span>
         )}
         {items.length > 1 && (
           <button

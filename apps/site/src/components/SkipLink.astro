@@ -1,0 +1,37 @@
+---
+// Matches Starlight's internal PAGE_TITLE_ID ("_top") while placing the link
+// off-canvas until focused so it never overlaps the brand wordmark in layout checks.
+---
+
+<a class="pf-skip-link" href="#_top">{Astro.locals.t("skipLink.label")}</a>
+
+<style>
+  .pf-skip-link {
+    position: fixed;
+    top: 0.75rem;
+    inset-inline-start: 0.75rem;
+    z-index: var(--sl-z-index-skiplink, 100);
+    padding: 0.5rem 0.9rem;
+    border-radius: 6px;
+    background: var(--orbit-accent);
+    color: var(--orbit-accent-ink);
+    font-size: 0.875rem;
+    font-weight: 600;
+    text-decoration: none;
+    transform: translateY(-200%);
+    opacity: 0;
+    pointer-events: none;
+    transition:
+      transform 120ms ease,
+      opacity 120ms ease;
+  }
+
+  .pf-skip-link:focus,
+  .pf-skip-link:focus-visible {
+    transform: translateY(0);
+    opacity: 1;
+    pointer-events: auto;
+    outline: 2px solid var(--orbit-ink);
+    outline-offset: 2px;
+  }
+</style>

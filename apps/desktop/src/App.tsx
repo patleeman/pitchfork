@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, PanelRight } from "lucide-react";
+import { ArrowLeft, ArrowRight, PanelLeft, PanelRight } from "lucide-react";
 import {
   type ComponentType,
   lazy,
@@ -92,6 +92,12 @@ import {
   reloadIntoDesktopBundle,
   startDesktopBundleIdleWatcher,
 } from "./lib/ui-bundle";
+import {
+  resolvePaneWidths,
+  resolveRailVisibility,
+  shouldDismissDrawerOnEscape,
+  useIsNarrowViewport,
+} from "./lib/viewport";
 import { mountWorkbenchBridge } from "./lib/workbench-bridge";
 import { setThemeDataBridge } from "./theme/data-client";
 
@@ -101,33 +107,61 @@ const LibraryView = lazy(() =>
 );
 const WikiView = lazy(() => import("./tabs/WikiTab").then((m) => ({ default: m.WikiView })));
 
-const SurfaceChromeBar = memo(function SurfaceChromeBar({ title }: { title: string }) {
+const SurfaceChromeBar = memo(function SurfaceChromeBar({
+  title,
+  showRailToggle = false,
+  railOpen = false,
+  onToggleRail,
+}: {
+  title: string;
+  showRailToggle?: boolean;
+  railOpen?: boolean;
+  onToggleRail?: () => void;
+}) {
   const { canGoBack, canGoForward } = useStore(navStore, (s) => s);
   const bench = useStore(ui, (s) => s.bench);
   return (
     <header
-      className="flex h-[40px] shrink-0 select-none items-center gap-1.5 border-b border-border-seam bg-surface-scrim px-3"
+      className={cn(
+        "flex shrink-0 select-none items-center gap-1.5 border-b border-border-seam bg-surface-scrim",
+        showRailToggle ? "min-h-[52px] px-1.5" : "h-[40px] px-3",
+      )}
       data-tauri-drag-region
     >
-      <button
-        type="button"
-        aria-label="Back"
-        disabled={!canGoBack}
-        onClick={goBack}
-        className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-state-hover hover:text-foreground disabled:cursor-default disabled:opacity-35"
-      >
-        <ArrowLeft className="size-3.5" strokeWidth={1.7} />
-      </button>
-      <button
-        type="button"
-        aria-label="Forward"
-        disabled={!canGoForward}
-        onClick={goForward}
-        className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-state-hover hover:text-foreground disabled:cursor-default disabled:opacity-35"
-      >
-        <ArrowRight className="size-3.5" strokeWidth={1.7} />
-      </button>
-      <span className="px-1 text-[13px] font-semibold tracking-tight text-heading-ink">
+      {showRailToggle ? (
+        <button
+          type="button"
+          data-mobile-rail-toggle=""
+          aria-label="Toggle navigation"
+          aria-expanded={railOpen}
+          onClick={onToggleRail}
+          className="inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-state-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        >
+          <PanelLeft className="size-4" strokeWidth={1.7} />
+        </button>
+      ) : (
+        <>
+          <button
+            type="button"
+            aria-label="Back"
+            disabled={!canGoBack}
+            onClick={goBack}
+            className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-state-hover hover:text-foreground disabled:cursor-default disabled:opacity-35"
+          >
+            <ArrowLeft className="size-3.5" strokeWidth={1.7} />
+          </button>
+          <button
+            type="button"
+            aria-label="Forward"
+            disabled={!canGoForward}
+            onClick={goForward}
+            className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-state-hover hover:text-foreground disabled:cursor-default disabled:opacity-35"
+          >
+            <ArrowRight className="size-3.5" strokeWidth={1.7} />
+          </button>
+        </>
+      )}
+      <span className="truncate px-1 text-[13px] font-semibold tracking-tight text-heading-ink">
         {title}
       </span>
       <div className="min-w-4 flex-1 self-stretch" data-tauri-drag-region />
@@ -137,7 +171,8 @@ const SurfaceChromeBar = memo(function SurfaceChromeBar({ title }: { title: stri
         title="Toggle Workbench"
         onClick={toggleBench}
         className={cn(
-          "inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-state-hover hover:text-foreground",
+          "inline-flex shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-state-hover hover:text-foreground",
+          showRailToggle ? "size-11" : "size-7",
           bench !== "closed" && "bg-state-active text-foreground",
         )}
       >
@@ -283,6 +318,8 @@ export function App() {
 
   // Draggable SecondaryPanelLayout width percentage (30% - 75%)
   const [benchPct, setBenchPct] = useState<number | null>(null);
+  const isNarrow = useIsNarrowViewport();
+  const [mobileRailOpen, setMobileRailOpen] = useState(false);
   const connMode = useStore(data, (s) => s.mode);
   const [resizing, setResizing] = useState(false);
   const workspaceRef = useRef<HTMLDivElement>(null);
@@ -777,8 +814,45 @@ export function App() {
   const effectiveBenchPct = benchPct ?? (side === "left" ? 58 : 50);
   const benchOpen = bench !== "closed";
   const isFull = bench === "full";
-  const mainWidth = !benchOpen ? "100%" : isFull ? "0%" : `${100 - effectiveBenchPct}%`;
-  const benchWidth = !benchOpen ? "0%" : isFull ? "100%" : `${effectiveBenchPct}%`;
+  const railState = resolveRailVisibility(isNarrow, mobileRailOpen, isFull);
+  const drawerActive = railState.mode === "overlay";
+  const { mainWidth, benchWidth, hideMainForBench, showResizer } = resolvePaneWidths(
+    isNarrow,
+    benchOpen,
+    isFull,
+    effectiveBenchPct,
+  );
+  const closeMobileRail = useCallback(() => setMobileRailOpen(false), []);
+  const toggleMobileRail = useCallback(() => setMobileRailOpen((o) => !o), []);
+  const prevDrawerActiveRef = useRef(false);
+
+  // Restore focus to Toggle navigation button when the mobile overlay drawer closes.
+  useEffect(() => {
+    if (prevDrawerActiveRef.current && !drawerActive && isNarrow && !isFull) {
+      requestAnimationFrame(() => {
+        document.querySelector<HTMLButtonElement>("[data-mobile-rail-toggle]")?.focus();
+      });
+    }
+    prevDrawerActiveRef.current = drawerActive;
+  }, [drawerActive, isNarrow, isFull]);
+
+  // Close the mobile overlay drawer on Escape (unless a nested control already handled Escape).
+  useEffect(() => {
+    if (!drawerActive) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (shouldDismissDrawerOnEscape(e)) {
+        e.preventDefault();
+        setMobileRailOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [drawerActive]);
+
+  // Collapse stale mobile rail state if the user widens back to desktop.
+  useEffect(() => {
+    if (!isNarrow && mobileRailOpen) setMobileRailOpen(false);
+  }, [isNarrow, mobileRailOpen]);
 
   return (
     <TooltipProvider delayDuration={350}>
@@ -790,6 +864,7 @@ export function App() {
         data-conn-mode={connMode}
         data-bench={bench}
         data-side={side}
+        data-narrow={isNarrow ? "1" : undefined}
       >
         <div
           ref={workspaceRef}
@@ -798,20 +873,34 @@ export function App() {
           data-bench={bench}
           data-side={side}
         >
-          {!isFull && <EaLeftRail />}
+          {railState.mode === "inline" && <EaLeftRail />}
+          {railState.showBackdrop && (
+            <button
+              type="button"
+              aria-label="Close navigation backdrop"
+              tabIndex={-1}
+              onClick={closeMobileRail}
+              className="fixed inset-0 z-30 border-0 bg-black/55 p-0"
+            />
+          )}
+          {drawerActive && (
+            <EaLeftRail overlay onNavigate={closeMobileRail} onClose={closeMobileRail} />
+          )}
           <div
             data-pf-panes=""
             className={cn(
               "relative flex min-h-0 min-w-0 flex-1 overflow-hidden",
               side === "left" ? "flex-row-reverse" : "flex-row",
             )}
+            aria-hidden={drawerActive || undefined}
+            inert={drawerActive || undefined}
           >
             <section
               data-pf-main=""
               className={cn(
                 "flex min-h-0 min-w-0 flex-col overflow-hidden bg-background",
                 !resizing && "transition-[width,opacity] duration-200 ease-out",
-                isFull && "pointer-events-none opacity-0",
+                hideMainForBench && "pointer-events-none opacity-0",
               )}
               style={{ width: mainWidth }}
               aria-label={
@@ -823,25 +912,40 @@ export function App() {
                       ? "Main ledger"
                       : "Main conversation"
               }
-              aria-hidden={isFull}
+              aria-hidden={hideMainForBench}
+              inert={hideMainForBench || undefined}
             >
               {mainSurface === "library" ? (
                 <>
-                  <SurfaceChromeBar title="Library" />
+                  <SurfaceChromeBar
+                    title="Library"
+                    showRailToggle={isNarrow}
+                    railOpen={mobileRailOpen}
+                    onToggleRail={toggleMobileRail}
+                  />
                   <Suspense fallback={<div className="flex-1 bg-background" aria-hidden="true" />}>
                     <LibraryView />
                   </Suspense>
                 </>
               ) : mainSurface === "wiki" ? (
                 <>
-                  <SurfaceChromeBar title="Wiki" />
+                  <SurfaceChromeBar
+                    title="Wiki"
+                    showRailToggle={isNarrow}
+                    railOpen={mobileRailOpen}
+                    onToggleRail={toggleMobileRail}
+                  />
                   <Suspense fallback={<div className="flex-1 bg-background" aria-hidden="true" />}>
-                    <WikiView findTargetKey={MAIN_WIKI_FIND_KEY} active={!isFull} />
+                    <WikiView findTargetKey={MAIN_WIKI_FIND_KEY} active={!hideMainForBench} />
                   </Suspense>
                 </>
               ) : (
                 <>
-                  <MainTitlebar />
+                  <MainTitlebar
+                    showRailToggle={isNarrow}
+                    railOpen={mobileRailOpen}
+                    onToggleRail={toggleMobileRail}
+                  />
                   <ActiveProjectHeaderStrip />
                   {mainViewMode === "ledger" && <MainLedgerView />}
                   <div
@@ -858,7 +962,7 @@ export function App() {
               )}
             </section>
 
-            {bench === "docked" && (
+            {bench === "docked" && showResizer && (
               <button
                 type="button"
                 data-pf-resizer=""
@@ -885,6 +989,7 @@ export function App() {
               style={{ width: benchWidth }}
               aria-label="Workbench"
               aria-hidden={!benchOpen}
+              inert={!benchOpen || undefined}
             >
               <BenchHeader />
               <BenchBody />

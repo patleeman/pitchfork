@@ -1306,7 +1306,7 @@ const AttentionAnchorRow = memo(function AttentionAnchorRow({
       data-attention-anchor={item.attentionId}
       data-anchor-state={open ? "open" : "resolved"}
       className={cn(
-        "my-1.5 flex min-w-0 items-center gap-2 rounded-[10px] border border-border-hairline bg-surface-recessed/40 px-3 py-1.5 text-[12px] text-subtle-foreground transition-colors",
+        "my-1.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-[10px] border border-border-hairline bg-surface-recessed/40 px-3 py-1.5 text-[12px] text-subtle-foreground transition-colors sm:flex-nowrap",
         isPulsing && "bb-search-flash bg-surface-attention/35",
       )}
     >
@@ -1314,12 +1314,21 @@ const AttentionAnchorRow = memo(function AttentionAnchorRow({
       <span className="shrink-0 font-medium text-muted-foreground">
         {attentionKindLabel(item.attentionKind)}
       </span>
-      <span className="shrink-0 text-subtle-foreground" aria-hidden="true">
+      <span className="hidden shrink-0 text-subtle-foreground sm:inline" aria-hidden="true">
         ·
       </span>
-      <span className="min-w-0 flex-1 truncate">{item.summary}</span>
-      <span className="shrink-0 whitespace-nowrap">
-        {open ? "Waiting in queue above" : (item.resolution ?? "Resolved")}
+      <span className="order-3 basis-full break-words text-foreground/90 sm:order-none sm:min-w-0 sm:flex-1 sm:basis-auto sm:truncate sm:text-subtle-foreground">
+        {item.summary}
+      </span>
+      <span className="ml-auto shrink-0 whitespace-nowrap sm:ml-0">
+        {open ? (
+          <>
+            <span className="sm:hidden">Pending</span>
+            <span className="hidden sm:inline">Waiting in queue above</span>
+          </>
+        ) : (
+          (item.resolution ?? "Resolved")
+        )}
       </span>
       <span className="shrink-0 text-[11px] tabular-nums">{timeText}</span>
     </div>

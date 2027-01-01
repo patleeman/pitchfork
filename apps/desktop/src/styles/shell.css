@@ -135,6 +135,59 @@
   }
 }
 
+/* Narrow / mobile (<=768px) touch target hardening without bloating desktop chrome. */
+[data-narrow="1"] header [role="tablist"][aria-label="Main view mode"] {
+  padding: 1px;
+}
+
+[data-narrow="1"] header [role="tablist"][aria-label="Main view mode"] button[role="tab"] {
+  min-width: 48px;
+  min-height: 44px;
+}
+
+[data-narrow="1"] header button[aria-label="Open Workbench"],
+[data-narrow="1"] header button[aria-label="Close Workbench"],
+[data-narrow="1"] header button[data-new-tab-btn],
+[data-narrow="1"] header button[data-tab-switcher-btn] {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+[data-narrow="1"] section[data-pf-bench] > header {
+  min-height: 52px;
+  align-items: center;
+}
+
+[data-narrow="1"] section[data-pf-bench] [role="tab"] {
+  min-height: 44px;
+  align-items: center;
+}
+
+[data-narrow="1"] section[data-pf-bench] [role="tab"][aria-selected="true"] [data-tab-pill-close] {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  margin-right: -8px;
+}
+
+[data-narrow="1"] [data-rail-overlay="1"] [data-project-row] {
+  min-height: 44px;
+  justify-content: center;
+}
+
+[data-narrow="1"] [data-rail-overlay="1"] button[data-new-project-btn],
+[data-narrow="1"] [data-rail-overlay="1"] button[data-project-sort-toggle] {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+[data-narrow="1"] [data-rail-overlay="1"] [data-rail-footer] button,
+[data-narrow="1"] [data-rail-overlay="1"] button[aria-expanded] {
+  min-width: 44px;
+  min-height: 44px;
+}
+
 /* Rendered Markdown prose (marked + DOMPurify) styled to match BB's MarkdownPreview */
 .pf-prose {
   font-size: var(--text-sm);

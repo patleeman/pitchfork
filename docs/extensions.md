@@ -88,14 +88,14 @@ In `setup(api)`, an extension can use:
 
 Daemon management routes under `/api/v1/extensions*` (auth required):
 
-- `GET /api/v1/extensions` — built-ins, installed extensions, status,
+- `GET /api/v1/extensions`: built-ins, installed extensions, status,
   and escalated capabilities.
-- `POST /api/v1/extensions/reload` — reload external extensions.
-- `POST /api/v1/extensions/:id/enable` — enable (returns HTTP `409` if
+- `POST /api/v1/extensions/reload`: reload external extensions.
+- `POST /api/v1/extensions/:id/enable`: enable (returns HTTP `409` if
   unapproved or capabilities escalated).
-- `POST /api/v1/extensions/:id/disable` — disable.
-- `POST /api/v1/extensions/:id/approve` — approve current capabilities.
-- `GET /api/v1/extensions/:id/panels/:panelId[/<asset>]` — serve local
+- `POST /api/v1/extensions/:id/disable`: disable.
+- `POST /api/v1/extensions/:id/approve`: approve current capabilities.
+- `GET /api/v1/extensions/:id/panels/:panelId[/<asset>]`: serve local
   Tier-B panel assets with strict path-traversal rejection, regular-file
   checks, and security headers.
 

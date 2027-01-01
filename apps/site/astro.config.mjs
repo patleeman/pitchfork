@@ -31,8 +31,23 @@ export default defineConfig({
     starlight({
       title: "Pitchfork",
       description:
-        "Pitchfork is a local-first agent workspace with one continuous supervisor trunk, autonomous workers, and a Git-backed wiki.",
-      components: { SiteTitle: "./src/components/SiteTitle.astro" },
+        "Local supervisor for parallel coding agents using isolated Git worktrees, an append-only SQLite ledger, and a Git-backed wiki.",
+      head: [
+        {
+          tag: "meta",
+          attrs: { name: "color-scheme", content: "dark" },
+        },
+        {
+          tag: "meta",
+          attrs: { name: "theme-color", content: "#091813" },
+        },
+      ],
+      components: {
+        SiteTitle: "./src/components/SiteTitle.astro",
+        SkipLink: "./src/components/SkipLink.astro",
+        ThemeProvider: "./src/components/SpruceThemeProvider.astro",
+        ThemeSelect: "./src/components/EmptyThemeSelect.astro",
+      },
       social: [{ icon: "github", label: "GitHub", href: "https://github.com/patleeman/pitchfork" }],
       editLink: {
         baseUrl: "https://github.com/patleeman/pitchfork/edit/main/",
