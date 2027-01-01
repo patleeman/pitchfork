@@ -1,4 +1,7 @@
 import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import {
   attachLineReader,
@@ -162,4 +165,78 @@ describe("subprocess lifecycle & stream hardening", () => {
     expect(managed.stderr().endsWith("TAIL")).toBe(true);
     expect(managed.writeLine("late")).toBe(false);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "killProcessGroup escalates to SIGKILL for SIGINT-ignoring descendants after the leader exits",
+    async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pitchfork-pgid-"));
+      const descendantPidFile = path.join(dir, "descendant.pid");
+      const ready = Promise.withResolvers<void>();
+      let descendantPid: number | undefined;
+      try {
+        const managed = spawnManagedProcess({
+          bin: process.execPath,
+          args: [
+            "-e",
+            `
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+const child = spawn(process.execPath, [
+  "-e",
+  "process.on('SIGINT', () => {}); console.log('child-ready'); setInterval(() => {}, 1000);",
+], { stdio: ["ignore", "pipe", "ignore"] });
+child.stdout.once("data", () => {
+  fs.writeFileSync(${JSON.stringify(descendantPidFile)}, String(child.pid));
+  console.log("ready");
+});
+// Exit immediately on SIGINT while the descendant stays alive ignoring SIGINT.
+process.on("SIGINT", () => process.exit(0));
+setInterval(() => {}, 1000);
+`,
+          ],
+          onStdoutLine: (line) => {
+            if (line === "ready") ready.resolve();
+          },
+        });
+        await ready.promise;
+        descendantPid = Number.parseInt(fs.readFileSync(descendantPidFile, "utf8").trim(), 10);
+        expect(Number.isFinite(descendantPid) && descendantPid > 0).toBe(true);
+
+        const isAlive = (pid: number): boolean => {
+          try {
+            process.kill(pid, 0);
+            return true;
+          } catch {
+            return false;
+          }
+        };
+        expect(isAlive(descendantPid)).toBe(true);
+
+        managed.kill("SIGINT", 150);
+        await new Promise<void>((resolve) => {
+          managed.proc.once("exit", () => resolve());
+        });
+
+        // Leader has exited, but the SIGINT-ignoring descendant must still be alive briefly
+        // before SIGKILL escalation fires after 150ms.
+        expect(isAlive(descendantPid)).toBe(true);
+
+        // Wait up to 2s for SIGKILL grace escalation to reap the surviving descendant.
+        const deadline = Date.now() + 2_000;
+        while (isAlive(descendantPid) && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        expect(isAlive(descendantPid)).toBe(false);
+      } finally {
+        if (descendantPid) {
+          try {
+            process.kill(descendantPid, "SIGKILL");
+          } catch {
+            // already reaped
+          }
+        }
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 });

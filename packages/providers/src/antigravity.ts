@@ -62,6 +62,14 @@ export function writeAntigravityStdinFrame(
   }
 }
 
+interface AgyTurnHandle {
+  readonly queue: AsyncEventQueue<CanonicalEvent>;
+  managed: ManagedProcess | null;
+  interruptPending: boolean;
+  superseded: boolean;
+  terminalEmitted: boolean;
+}
+
 interface AgySegmentState {
   config: SegmentConfig;
   conversationId?: string | undefined;
@@ -69,10 +77,10 @@ interface AgySegmentState {
   pendingSessionReplacementReason?: string | undefined;
   pluginRoot?: string | undefined;
   stopped: boolean;
-  /** Set by `interruptTurn` so the in-flight process exit is reported as `interrupted`, not a failure. */
-  interruptPending: boolean;
+  activeTurn: AgyTurnHandle | null;
   activeManaged: ManagedProcess | null;
   lastManaged: ManagedProcess | null;
+  retiringManaged: Set<ManagedProcess>;
   activeQueue: AsyncEventQueue<CanonicalEvent> | null;
 }
 
@@ -1505,9 +1513,10 @@ export class AntigravityProviderAdapter implements ProviderAdapter {
       config,
       hydrationPending: true,
       stopped: false,
-      interruptPending: false,
+      activeTurn: null,
       activeManaged: null,
       lastManaged: null,
+      retiringManaged: new Set(),
       activeQueue: null,
     });
     return {
@@ -1531,9 +1540,10 @@ export class AntigravityProviderAdapter implements ProviderAdapter {
       hydrationPending: false,
       ...(mcpPluginRoot ? { pluginRoot: mcpPluginRoot } : {}),
       stopped: false,
-      interruptPending: false,
+      activeTurn: null,
       activeManaged: null,
       lastManaged: null,
+      retiringManaged: new Set(),
       activeQueue: null,
     });
     return {
@@ -1551,9 +1561,47 @@ export class AntigravityProviderAdapter implements ProviderAdapter {
       throw new Error(`No Antigravity segment state for ${segment.segmentId}`);
     }
 
+    // Close and reap any in-flight turn before replacing segment pointers so its
+    // consumer stream unwinds immediately instead of leaking a process or deadlocking.
+    const prevTurn = state.activeTurn;
+    const prevManaged = prevTurn?.managed ?? state.activeManaged;
+    const prevQueue = prevTurn?.queue ?? state.activeQueue;
+    if (prevTurn || prevManaged || prevQueue) {
+      if (prevTurn) {
+        prevTurn.interruptPending = true;
+        prevTurn.superseded = true;
+      }
+      if (prevManaged) {
+        state.retiringManaged.add(prevManaged);
+        prevManaged.endStdin();
+        prevManaged.kill("SIGINT", 2_000);
+      }
+      if (prevQueue) {
+        if (!prevTurn?.terminalEmitted) {
+          if (prevTurn) prevTurn.terminalEmitted = true;
+          prevQueue.push({ kind: "turn_completed", status: "interrupted" });
+        }
+        prevQueue.close();
+      }
+      if (state.activeManaged === prevManaged) {
+        state.activeManaged = null;
+      }
+      if (state.activeQueue === prevQueue) {
+        state.activeQueue = null;
+      }
+      state.activeTurn = null;
+    }
+
     const queue = new AsyncEventQueue<CanonicalEvent>();
+    const turn: AgyTurnHandle = {
+      queue,
+      managed: null,
+      interruptPending: false,
+      superseded: false,
+      terminalEmitted: false,
+    };
+    state.activeTurn = turn;
     state.activeQueue = queue;
-    state.interruptPending = false;
     queue.push({ kind: "turn_accepted", clientRequestId: input.clientRequestId });
 
     const mergedEnvVars =
@@ -1584,12 +1632,18 @@ export class AntigravityProviderAdapter implements ProviderAdapter {
       return hydrated;
     };
 
+    const clearActiveTurn = (): void => {
+      if (state.activeTurn === turn) state.activeTurn = null;
+      if (state.activeQueue === queue) state.activeQueue = null;
+    };
+
     const runAttempt = (
       attemptIndex: number,
       mode: "normal" | "continue_same_session" | "fresh_session",
       replaceReason?: string,
     ): void => {
-      if (state.stopped) {
+      if (state.stopped || turn.superseded) {
+        clearActiveTurn();
         queue.close();
         return;
       }
@@ -1639,6 +1693,11 @@ export class AntigravityProviderAdapter implements ProviderAdapter {
         errorMessage: string,
         translatedEvents?: readonly CanonicalEvent[],
       ): void => {
+        if (turn.superseded) {
+          clearActiveTurn();
+          queue.close();
+          return;
+        }
         const isInvalidArg = isAntigravityInvalidArgumentError(errorMessage);
         const isUnresumable = isAntigravityUnresumableSessionError(errorMessage);
 
@@ -1689,6 +1748,8 @@ export class AntigravityProviderAdapter implements ProviderAdapter {
               : {}),
           });
         }
+        turn.terminalEmitted = true;
+        clearActiveTurn();
         queue.close();
       };
 
@@ -1699,8 +1760,9 @@ export class AntigravityProviderAdapter implements ProviderAdapter {
         if (attemptDone) return;
         attemptDone = true;
 
-        if (state.stopped || state.interruptPending) {
-          state.interruptPending = false;
+        if (state.stopped || turn.superseded || turn.interruptPending) {
+          turn.interruptPending = false;
+          clearActiveTurn();
           queue.close();
           return;
         }
@@ -1748,14 +1810,14 @@ export class AntigravityProviderAdapter implements ProviderAdapter {
         // can deliver approval/question replies while the turn executes.
         stdio: ["pipe", "pipe", "pipe"],
         onStdinError: (err) => {
-          if (!state.stopped && !state.interruptPending && !attemptDone) {
+          if (!state.stopped && !turn.superseded && !turn.interruptPending && !attemptDone) {
             process.emitWarning(
               `Antigravity stdin error (${state.config.segmentId}): ${err.message}`,
             );
           }
         },
         onStdoutLine: (line) => {
-          if (attemptDone) return;
+          if (attemptDone || turn.superseded) return;
           const translated = translateAntigravityLine(line, translatorState);
           if (translatorState.sessionId) {
             state.conversationId = translatorState.sessionId;
@@ -1803,32 +1865,53 @@ export class AntigravityProviderAdapter implements ProviderAdapter {
 
           if (translated.turnDone) {
             attemptDone = true;
+            turn.terminalEmitted = true;
             managed.endStdin();
+            clearActiveTurn();
             queue.close();
           }
         },
         onError: (err) => {
           if (!attemptDone) {
             attemptDone = true;
-            if (state.interruptPending) {
-              state.interruptPending = false;
+            if (turn.superseded) {
+              clearActiveTurn();
+              queue.close();
+              return;
+            }
+            if (turn.interruptPending) {
+              turn.interruptPending = false;
+              turn.terminalEmitted = true;
               queue.push({ kind: "turn_completed", status: "interrupted" });
             } else {
+              turn.terminalEmitted = true;
               queue.push({ kind: "error", message: err.message, retryable: false });
               queue.push({ kind: "turn_completed", status: "failed" });
             }
+            clearActiveTurn();
             queue.close();
           }
         },
         onClose: (code) => {
+          state.retiringManaged.delete(managed);
+          if (turn.managed === managed) {
+            turn.managed = null;
+          }
           if (state.activeManaged === managed) {
             state.activeManaged = null;
           }
+          if (turn.superseded) {
+            attemptDone = true;
+            clearActiveTurn();
+            queue.close();
+            return;
+          }
           if (!attemptDone) {
-            if (state.interruptPending) {
+            if (turn.interruptPending) {
               // User interrupt: report the aborted turn without retrying or failing.
-              state.interruptPending = false;
+              turn.interruptPending = false;
               attemptDone = true;
+              turn.terminalEmitted = true;
               queue.push({
                 kind: "turn_completed",
                 status: "interrupted",
@@ -1836,6 +1919,7 @@ export class AntigravityProviderAdapter implements ProviderAdapter {
                   ? { finalText: translatorState.accumulatedText.trim() }
                   : {}),
               });
+              clearActiveTurn();
               queue.close();
               return;
             }
@@ -1867,6 +1951,7 @@ export class AntigravityProviderAdapter implements ProviderAdapter {
               translatorState.stepUsages?.clear();
               translatorState.lastStepUsage = undefined;
             }
+            turn.terminalEmitted = true;
             queue.push({
               kind: "turn_completed",
               status: "completed",
@@ -1874,14 +1959,16 @@ export class AntigravityProviderAdapter implements ProviderAdapter {
                 ? { finalText: translatorState.accumulatedText.trim() }
                 : {}),
             });
+            clearActiveTurn();
             queue.close();
           }
         },
       });
+      turn.managed = managed;
       state.activeManaged = managed;
       state.lastManaged = managed;
       const wrotePrompt = managed.writeLine(JSON.stringify(buildAntigravityUserMessage(prompt)));
-      if (!wrotePrompt && !state.stopped && !state.interruptPending) {
+      if (!wrotePrompt && !state.stopped && !turn.superseded && !turn.interruptPending) {
         process.emitWarning(
           `Antigravity stdin not writable while sending prompt (${state.config.segmentId})`,
         );
@@ -1921,12 +2008,19 @@ export class AntigravityProviderAdapter implements ProviderAdapter {
   async interruptTurn(segment: ActiveSegment): Promise<void> {
     const state = this.#segments.get(segment.segmentId);
     if (!state) return;
-    state.interruptPending = true;
-    const managed = state.activeManaged;
+    const turn = state.activeTurn;
+    if (turn) {
+      turn.interruptPending = true;
+    }
+    const managed = turn?.managed ?? state.activeManaged;
     if (!managed) {
-      // No live process; close the stream so the turn stream unwinds cleanly.
+      if (turn) {
+        turn.terminalEmitted = true;
+        state.activeTurn = null;
+      }
       state.activeQueue?.push({ kind: "turn_completed", status: "interrupted" });
       state.activeQueue?.close();
+      state.activeQueue = null;
       return;
     }
     // Keep stdin open during SIGINT so any pending interaction replies are not dropped mid-flight.
@@ -1937,14 +2031,26 @@ export class AntigravityProviderAdapter implements ProviderAdapter {
     const state = this.#segments.get(segment.segmentId);
     if (!state) return;
     state.stopped = true;
+    if (state.activeTurn) {
+      state.activeTurn.interruptPending = true;
+      state.activeTurn.superseded = true;
+      state.activeTurn = null;
+    }
+    const signal = intent === "interrupt" ? "SIGINT" : "SIGTERM";
+    for (const retiring of state.retiringManaged) {
+      retiring.endStdin();
+      retiring.kill(signal);
+    }
+    state.retiringManaged.clear();
     const managedToReap = state.activeManaged ?? state.lastManaged;
     if (managedToReap) {
       managedToReap.endStdin();
-      managedToReap.kill(intent === "interrupt" ? "SIGINT" : "SIGTERM");
+      managedToReap.kill(signal);
       state.activeManaged = null;
       state.lastManaged = null;
     }
     state.activeQueue?.close();
+    state.activeQueue = null;
     this.#segments.delete(segment.segmentId);
     if (state.pluginRoot) {
       const stillInUse = [...this.#segments.values()].some(

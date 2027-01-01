@@ -324,10 +324,12 @@ export function killProcessGroup(
   graceMs = 1_500,
 ): void {
   const pid = proc.pid;
+  let usedProcessGroup = false;
   const sendGroupOrDirect = (sig: NodeJS.Signals): void => {
     if (process.platform !== "win32" && typeof pid === "number" && pid > 0) {
       try {
         process.kill(-pid, sig);
+        usedProcessGroup = true;
         return;
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code === "ESRCH") {
@@ -342,9 +344,21 @@ export function killProcessGroup(
     }
   };
 
+  const isGroupAlive = (): boolean => {
+    if (!usedProcessGroup || typeof pid !== "number" || pid <= 0) {
+      return false;
+    }
+    try {
+      process.kill(-pid, 0);
+      return true;
+    } catch (err) {
+      return (err as NodeJS.ErrnoException).code !== "ESRCH";
+    }
+  };
+
   sendGroupOrDirect(signal);
 
-  if (graceMs <= 0 || proc.exitCode !== null || proc.signalCode !== null) {
+  if (graceMs <= 0 || ((proc.exitCode !== null || proc.signalCode !== null) && !isGroupAlive())) {
     return;
   }
 
@@ -360,16 +374,15 @@ export function killProcessGroup(
   const timer = setTimeout(() => {
     cleared = true;
     detachExitListener();
-    if (process.platform !== "win32" && typeof pid === "number" && pid > 0) {
+    if (usedProcessGroup && typeof pid === "number" && pid > 0) {
       try {
         process.kill(-pid, 0);
         process.kill(-pid, "SIGKILL");
-        return;
       } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === "ESRCH") {
-          return;
-        }
+        // Process group exited before grace expired.
+        void err;
       }
+      return;
     }
     if (proc.exitCode === null && proc.signalCode === null) {
       try {
@@ -381,10 +394,15 @@ export function killProcessGroup(
   }, graceMs);
 
   const onExit = (): void => {
+    detachExitListener();
     if (cleared) return;
+    // Keep SIGKILL escalation armed when the leader exits early but descendants
+    // remain in PGID -pid (POSIX pins the PGID until the last member exits).
+    if (isGroupAlive()) {
+      return;
+    }
     cleared = true;
     clearTimeout(timer);
-    detachExitListener();
   };
 
   if (typeof proc.once === "function") {
