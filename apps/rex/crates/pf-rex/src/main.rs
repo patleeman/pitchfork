@@ -10,7 +10,7 @@ use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
-use pf_client::{FkdClient, discover_daemon_with_data_dir};
+use pf_client::FkdClient;
 use pf_core::demo::generate_scale_fixture;
 use pf_core::{
     ClockCache, LedgerFilter, MainTimelineInput, build_main_ledger_tree_base, build_main_timeline,
@@ -46,6 +46,10 @@ struct Cli {
     /// Explicit fkd Bearer token (overrides env).
     #[arg(long)]
     token: Option<String>,
+
+    /// Saved server profile by name or id from ~/.config/pitchfork/servers.json.
+    #[arg(long, value_name = "NAME_OR_ID")]
+    server: Option<String>,
 
     /// Explicit Pitchfork data directory for daemon.json discovery.
     #[arg(long)]
@@ -128,10 +132,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match cli.command {
         Some(Commands::Doctor) => {
             let cap = probe_terminal();
-            let disc = discover_daemon_with_data_dir(
+            let disc = pf_client::discover_daemon_with_server(
                 cli.url.as_deref(),
                 cli.token.as_deref(),
                 cli.data_dir.as_deref(),
+                cli.server.as_deref(),
             );
             println!("Terminal: {}", cap.terminal);
             println!("Graphics mode: {}", cap.mode.label());
@@ -140,8 +145,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(hint) = cap.tmux_passthrough_hint {
                 println!("tmux hint: {hint}");
             }
-            println!("Daemon URL: {} (source: {})", disc.base_url, disc.source);
-            println!("Bearer token configured: {}", disc.token.is_some());
+            match disc {
+                Ok(disc) => {
+                    println!("Daemon URL: {} (source: {})", disc.base_url, disc.source);
+                    println!("Bearer token configured: {}", disc.token.is_some());
+                }
+                Err(err) => println!("Server profiles: error: {err}"),
+            }
             return Ok(());
         }
         Some(Commands::Bench { entries, projects }) => {
@@ -200,14 +210,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut app = if cli.demo {
         App::new_demo(media_cap)
     } else {
-        let cfg = discover_daemon_with_data_dir(
+        let cfg = match pf_client::discover_daemon_with_server(
             cli.url.as_deref(),
             cli.token.as_deref(),
             cli.data_dir.as_deref(),
-        );
+            cli.server.as_deref(),
+        ) {
+            Ok(cfg) => cfg,
+            Err(err) => return Err(format!("Server selection failed: {err}").into()),
+        };
         let client = FkdClient::new(cfg.base_url, cfg.token)?;
         App::new_live(client, media_cap).await
     };
+    if let Some(server) = cli.server.as_deref() {
+        app.mark_active_server_for_display(server);
+    }
     if let Some(theme) = cli.theme {
         app.theme = match theme {
             CliTheme::Dark => Theme::dark(),

@@ -20,6 +20,7 @@ use crate::ui::modals::{render_help_modal, render_new_project_modal};
 use crate::ui::new_tab::{NewTabUiState, render_new_tab_view};
 use crate::ui::rail::{RailHitZone, render_rail, truncate_to_width};
 use crate::ui::reader::{ReaderUiState, render_design_reader, render_page_reader};
+use crate::ui::server_switcher::render_server_switcher;
 use crate::ui::settings::render_settings_view;
 use crate::ui::theme::Theme;
 use crate::ui::wiki::{WikiTreeHit, WikiUiState, render_wiki_view};
@@ -54,6 +55,11 @@ pub struct RenderView<'a> {
     pub settings_scroll: usize,
     pub help_open: bool,
     pub now_ms: i64,
+    /// Subtle active-server name for the header (multi-profile / remote only).
+    pub server_badge: Option<&'a str>,
+    /// Shared `servers.json` profiles for the switcher + Settings server list.
+    pub server_store: &'a pf_core::servers::ServerStore,
+    pub server_switcher: &'a crate::ui::server_switcher::ServerSwitcherUiState,
 }
 
 pub struct FrameLayout {
@@ -180,6 +186,7 @@ pub fn render_app(frame: &mut Frame, view: &RenderView<'_>) -> FrameLayout {
                 goal_draft: view.goal_draft,
                 ledger_searching: view.ledger_searching,
                 now_ms: view.now_ms,
+                server_badge: view.server_badge,
             },
         )),
         MainSurface::Library => {
@@ -236,11 +243,14 @@ pub fn render_app(frame: &mut Frame, view: &RenderView<'_>) -> FrameLayout {
             render_settings_view(
                 frame,
                 surface_area,
-                view.state,
-                view.media_cap,
-                view.tg_available,
-                view.settings_scroll,
-                view.theme,
+                crate::ui::settings::SettingsViewParams {
+                    state: view.state,
+                    cap: view.media_cap,
+                    store: view.server_store,
+                    tg_available: view.tg_available,
+                    scroll: view.settings_scroll,
+                    theme: view.theme,
+                },
             );
             None
         }
@@ -265,6 +275,7 @@ pub fn render_app(frame: &mut Frame, view: &RenderView<'_>) -> FrameLayout {
         || view.attention_open
         || view.new_project_open
         || view.help_open
+        || view.server_switcher.open
         || view.composer.model_picker_open
         || view.library_ui.new_modal_open
         || show_narrow_drawer;
@@ -331,6 +342,15 @@ pub fn render_app(frame: &mut Frame, view: &RenderView<'_>) -> FrameLayout {
     }
     if view.help_open {
         render_help_modal(frame, workspace, view.theme);
+    }
+    if view.server_switcher.open {
+        render_server_switcher(
+            frame,
+            workspace,
+            view.server_switcher,
+            view.server_store,
+            view.theme,
+        );
     }
 
     render_toast_if_any(frame, view, &root_chunks);

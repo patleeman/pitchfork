@@ -8,6 +8,7 @@ pub mod modals;
 pub mod new_tab;
 pub mod rail;
 pub mod reader;
+pub mod server_switcher;
 pub mod settings;
 pub mod theme;
 pub mod wiki;

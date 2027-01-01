@@ -8,6 +8,7 @@ pub mod ledger_tree;
 pub mod library;
 pub mod models;
 pub mod projects;
+pub mod servers;
 pub mod skills;
 pub mod state;
 pub mod timeline;
@@ -37,6 +38,10 @@ pub use projects::{
     PartitionedProjects, ProjectBlurb, ProjectBlurbTone, ProjectSortMode, format_cadence_short,
     is_delegated_project, latest_project_activity_iso, partition_and_sort_projects,
     project_row_blurb,
+};
+pub use servers::{
+    ServerProfile, ServerStore, ServersError, load, load_from, parse_store, resolve_profile_token,
+    save, save_bytes_atomic, save_to, serialize_store, servers_file, servers_file_from,
 };
 pub use skills::{SlashSuggestion, build_slash_suggestions, builtin_commands};
 pub use state::{

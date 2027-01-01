@@ -1,0 +1,740 @@
+//! Shared `servers.json` profile store (`~/.config/pitchfork/servers.json`).
+//!
+//! The file is portable across `fk`, `fk-rex`, and Desktop: `PITCHFORK_SERVERS_FILE`
+//! wins for deterministic testing, then `XDG_CONFIG_HOME`, then `$HOME/.config`.
+//! Writes are atomic (same-dir temp file + rename) and `0o600` on Unix. A missing
+//! file is a valid empty store (legacy single-daemon fallback); a corrupt file is
+//! reported, never silently overwritten with empty data.
+
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// Relative location of the shared profiles file under the config home.
+pub const SERVERS_RELATIVE_PATH: &str = "pitchfork/servers.json";
+
+/// Neutral id prefix for profiles added inside Rex (no personal defaults).
+pub const GENERATED_ID_PREFIX: &str = "srv_";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServerProfile {
+    pub id: String,
+    pub name: String,
+    /// Base URL without a trailing slash (normalized on load/save).
+    pub url: String,
+    /// Inline bearer token. Prefer `tokenFile` / `tokenEnv` for shared files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    /// Path to a file holding the bearer token (whitespace-trimmed on read).
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "tokenFile")]
+    pub token_file: Option<String>,
+    /// Environment variable name holding the bearer token.
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "tokenEnv")]
+    pub token_env: Option<String>,
+}
+
+impl ServerProfile {
+    /// Display name: explicit name, else the URL.
+    pub fn display_name(&self) -> String {
+        if self.name.trim().is_empty() {
+            self.url.clone()
+        } else {
+            self.name.trim().to_string()
+        }
+    }
+
+    /// Non-negative trimmed URL used for matching and display.
+    pub fn normalized_url(&self) -> String {
+        self.url.trim().trim_end_matches('/').to_string()
+    }
+
+    /// Whether the URL points at a loopback daemon (used for the header badge).
+    pub fn is_loopback(&self) -> bool {
+        is_loopback_url(&self.url)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServerStore {
+    /// Active default server id (never required; falls back to the first server).
+    pub active: Option<String>,
+    pub servers: Vec<ServerProfile>,
+}
+
+impl ServerStore {
+    pub fn new(servers: Vec<ServerProfile>) -> Self {
+        Self {
+            active: None,
+            servers,
+        }
+    }
+
+    fn normalize(&mut self) {
+        for p in &mut self.servers {
+            p.id = p.id.trim().to_string();
+            p.name = p.name.trim().to_string();
+            p.url = p.normalized_url();
+            p.token = p
+                .token
+                .take()
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty());
+            p.token_file = p
+                .token_file
+                .take()
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty());
+            p.token_env = p
+                .token_env
+                .take()
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty());
+        }
+        if !self
+            .active
+            .as_ref()
+            .is_some_and(|id| self.servers.iter().any(|p| p.id == *id || p.name == *id))
+        {
+            self.active = None;
+        }
+    }
+
+    /// Finds a profile by id or name (case-insensitive exact match).
+    pub fn find(&self, key: &str) -> Option<&ServerProfile> {
+        let key = key.trim();
+        if key.is_empty() {
+            return None;
+        }
+        let key_l = key.to_ascii_lowercase();
+        self.servers
+            .iter()
+            .find(|p| p.id.to_ascii_lowercase() == key_l || p.name.to_ascii_lowercase() == key_l)
+    }
+
+    pub fn find_index(&self, key: &str) -> Option<usize> {
+        let key_l = key.trim().to_ascii_lowercase();
+        if key_l.is_empty() {
+            return None;
+        }
+        self.servers.iter().position(|p| {
+            p.id.to_ascii_lowercase() == key_l || p.name.to_ascii_lowercase() == key_l
+        })
+    }
+
+    pub fn active_index(&self) -> Option<usize> {
+        let id = self.active.as_deref()?;
+        self.find_index(id)
+    }
+
+    pub fn active_profile(&self) -> Option<&ServerProfile> {
+        self.active_index().map(|i| &self.servers[i])
+    }
+
+    pub fn set_active(&mut self, id: &str) {
+        if let Some(i) = self.find_index(id) {
+            self.active = Some(self.servers[i].id.clone());
+        }
+    }
+
+    /// Inserts a new profile or replaces the one with the same id.
+    pub fn upsert(&mut self, profile: ServerProfile) {
+        match self.servers.iter().position(|p| p.id == profile.id) {
+            Some(i) => self.servers[i] = profile,
+            None => self.servers.push(profile),
+        }
+    }
+
+    /// Removes by id or name. Clears `active` when it disappears, or promotes the
+    /// first remaining server so the store always keeps a usable default.
+    pub fn remove(&mut self, key: &str) -> Option<ServerProfile> {
+        let idx = self.find_index(key)?;
+        let active_going = self.active_index() == Some(idx);
+        let removed = self.servers.remove(idx);
+        if active_going {
+            self.active = self.servers.first().map(|p| p.id.clone());
+        }
+        Some(removed)
+    }
+
+    /// Next neutral generated id (`srv_1`, `srv_2`, …) avoiding collisions.
+    pub fn next_generated_id(&self) -> String {
+        let mut n = self.servers.len() + 1;
+        while self
+            .servers
+            .iter()
+            .any(|p| p.id == format!("{GENERATED_ID_PREFIX}{n}"))
+        {
+            n += 1;
+        }
+        format!("{GENERATED_ID_PREFIX}{n}")
+    }
+
+    /// Resolves the profile token using the process environment.
+    pub fn resolved_token(&self, profile: &ServerProfile) -> Result<Option<String>, ServersError> {
+        resolve_profile_token(profile, &|key| std::env::var(key).ok())
+    }
+}
+
+/// Maximum bytes read from a `tokenFile` (guards against accidental huge files).
+const MAX_TOKEN_FILE_BYTES: u64 = 64 * 1024;
+
+/// Opens a `tokenFile` with `O_NONBLOCK | O_NOFOLLOW` on Linux/macOS so symlinks
+/// fail immediately (`ELOOP`) and FIFOs never block during `open`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn open_token_file(path: &Path) -> Result<std::fs::File, ServersError> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    #[cfg(target_os = "linux")]
+    const OPEN_FLAGS: i32 = 0o4000 | 0o400000; // O_NONBLOCK | O_NOFOLLOW
+    #[cfg(target_os = "macos")]
+    const OPEN_FLAGS: i32 = 0x0004 | 0x0100; // O_NONBLOCK | O_NOFOLLOW
+
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(OPEN_FLAGS)
+        .open(path)
+        .map_err(|e| ServersError::Io {
+            path: path.to_path_buf(),
+            message: e.to_string(),
+        })
+}
+
+/// Fallback safe opener for platforms without hardcoded `O_NONBLOCK | O_NOFOLLOW`.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn open_token_file(path: &Path) -> Result<std::fs::File, ServersError> {
+    let sym_meta = std::fs::symlink_metadata(path).map_err(|e| ServersError::Io {
+        path: path.to_path_buf(),
+        message: e.to_string(),
+    })?;
+    if sym_meta.file_type().is_symlink() {
+        return Err(ServersError::Io {
+            path: path.to_path_buf(),
+            message: "refusing to read tokenFile symlink".to_string(),
+        });
+    }
+    if !sym_meta.file_type().is_file() {
+        return Err(ServersError::Io {
+            path: path.to_path_buf(),
+            message: "tokenFile must be a regular file".to_string(),
+        });
+    }
+    let file = std::fs::File::open(path).map_err(|e| ServersError::Io {
+        path: path.to_path_buf(),
+        message: e.to_string(),
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let file_meta = file.metadata().map_err(|e| ServersError::Io {
+            path: path.to_path_buf(),
+            message: e.to_string(),
+        })?;
+        if sym_meta.dev() != file_meta.dev() || sym_meta.ino() != file_meta.ino() {
+            return Err(ServersError::Io {
+                path: path.to_path_buf(),
+                message: "tokenFile changed while opening".to_string(),
+            });
+        }
+    }
+    Ok(file)
+}
+
+/// Reads a `tokenFile` safely: rejects symlinks, rejects non-regular files
+/// (including FIFOs without blocking), and caps the read size.
+fn read_token_file_safe(raw_path: &str) -> Result<Option<String>, ServersError> {
+    use std::io::Read as _;
+
+    let path = PathBuf::from(raw_path);
+    let file = open_token_file(&path)?;
+    let file_meta = file.metadata().map_err(|e| ServersError::Io {
+        path: path.clone(),
+        message: e.to_string(),
+    })?;
+    if !file_meta.file_type().is_file() {
+        return Err(ServersError::Io {
+            path,
+            message: "tokenFile must be a regular file".to_string(),
+        });
+    }
+    if file_meta.len() > MAX_TOKEN_FILE_BYTES {
+        return Err(ServersError::Io {
+            path,
+            message: "tokenFile exceeds 64 KiB limit".to_string(),
+        });
+    }
+    let mut buf = Vec::new();
+    file.take(MAX_TOKEN_FILE_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| ServersError::Io {
+            path: path.clone(),
+            message: e.to_string(),
+        })?;
+    if buf.len() as u64 > MAX_TOKEN_FILE_BYTES {
+        return Err(ServersError::Io {
+            path,
+            message: "tokenFile exceeds 64 KiB limit".to_string(),
+        });
+    }
+    let raw = String::from_utf8(buf).map_err(|e| ServersError::Io {
+        path,
+        message: format!("tokenFile is not valid UTF-8: {e}"),
+    })?;
+    let trimmed = raw.trim();
+    Ok(if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    })
+}
+
+/// Resolves a profile token with an injectable environment lookup:
+/// inline token > `tokenFile` > `tokenEnv` > no token.
+pub fn resolve_profile_token(
+    profile: &ServerProfile,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<String>, ServersError> {
+    if let Some(t) = profile.token.as_deref()
+        && !t.trim().is_empty()
+    {
+        return Ok(Some(t.trim().to_string()));
+    }
+    if let Some(path) = profile.token_file.as_deref()
+        && !path.trim().is_empty()
+    {
+        return read_token_file_safe(path.trim());
+    }
+    if let Some(var) = profile.token_env.as_deref()
+        && !var.trim().is_empty()
+    {
+        return Ok(env(var.trim())
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty()));
+    }
+    Ok(None)
+}
+
+/// True for loopback hostnames (drives the subtle header badge).
+pub fn is_loopback_host(host: &str) -> bool {
+    matches!(host.trim(), "127.0.0.1" | "localhost" | "::1" | "[::1]")
+}
+
+/// True for loopback/localhost daemon URLs (drives the subtle header badge).
+pub fn is_loopback_url(url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(url.trim()) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    match parsed.host() {
+        Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
+/// Non-secret auth source label shown in the switcher (never echoes token bytes).
+pub fn auth_source_label(profile: &ServerProfile) -> String {
+    if profile
+        .token
+        .as_deref()
+        .is_some_and(|t| !t.trim().is_empty())
+    {
+        return "token (inline)".to_string();
+    }
+    if let Some(path) = profile.token_file.as_deref()
+        && !path.trim().is_empty()
+    {
+        return format!("tokenFile:{}", path.trim());
+    }
+    if let Some(var) = profile.token_env.as_deref()
+        && !var.trim().is_empty()
+    {
+        return format!("tokenEnv:{}", var.trim());
+    }
+    "no token".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServersError {
+    Io { path: PathBuf, message: String },
+    Corrupt { path: PathBuf, message: String },
+    ProfileNotFound { key: String },
+}
+
+impl std::error::Error for ServersError {}
+
+impl std::fmt::Display for ServersError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ServersError::Io { path, message } => {
+                write!(f, "{}: {message}", path.display())
+            }
+            ServersError::Corrupt { path, message } => {
+                write!(
+                    f,
+                    "{} is not a valid servers.json: {message}",
+                    path.display()
+                )
+            }
+            ServersError::ProfileNotFound { key } => {
+                write!(f, "no saved server profile matches '{key}'")
+            }
+        }
+    }
+}
+
+/// Resolves the profiles file path from injectable environment values.
+/// `override_path` is `PITCHFORK_SERVERS_FILE` (exact path, test hook).
+pub fn servers_file_from(
+    override_path: Option<String>,
+    xdg_config_home: Option<String>,
+    home: Option<String>,
+) -> Option<PathBuf> {
+    let override_path = override_path.unwrap_or_default();
+    if !override_path.trim().is_empty() {
+        return Some(PathBuf::from(override_path.trim()));
+    }
+    let base = match xdg_config_home
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+    {
+        Some(dir) => PathBuf::from(dir),
+        None => {
+            let home = home
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())?;
+            PathBuf::from(home).join(".config")
+        }
+    };
+    let mut path = base;
+    for segment in SERVERS_RELATIVE_PATH.split('/') {
+        path.push(segment);
+    }
+    Some(path)
+}
+
+/// Resolves `~/.config/pitchfork/servers.json` from the process environment.
+pub fn servers_file() -> Option<PathBuf> {
+    servers_file_from(
+        std::env::var("PITCHFORK_SERVERS_FILE").ok(),
+        std::env::var("XDG_CONFIG_HOME").ok(),
+        std::env::var("HOME").ok(),
+    )
+}
+
+/// Loads the store; a missing file yields an empty store (legacy fallback).
+pub fn load() -> Result<ServerStore, ServersError> {
+    match servers_file() {
+        Some(path) => load_from(&path),
+        None => Err(ServersError::Io {
+            path: PathBuf::from(SERVERS_RELATIVE_PATH),
+            message: "no config home (set HOME or XDG_CONFIG_HOME)".to_string(),
+        }),
+    }
+}
+
+pub fn load_from(path: &Path) -> Result<ServerStore, ServersError> {
+    match std::fs::read_to_string(path) {
+        Ok(raw) => parse_store(&raw, path),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(ServerStore::default()),
+        Err(err) => Err(ServersError::Io {
+            path: path.to_path_buf(),
+            message: err.to_string(),
+        }),
+    }
+}
+
+/// Parses and validates a profiles document. Unknown fields are ignored so newer
+/// writers (CLI/Desktop) can add keys without bricking older Rex builds.
+pub fn parse_store(raw: &str, path: &Path) -> Result<ServerStore, ServersError> {
+    let mut store: ServerStore = serde_json::from_str(raw).map_err(|e| ServersError::Corrupt {
+        path: path.to_path_buf(),
+        message: e.to_string(),
+    })?;
+    store.normalize();
+    for (i, p) in store.servers.iter().enumerate() {
+        if p.id.is_empty() || p.name.is_empty() {
+            return Err(ServersError::Corrupt {
+                path: path.to_path_buf(),
+                message: format!("server #{i} must have a non-empty id and name"),
+            });
+        }
+        let normalized = p.normalized_url();
+        let parsed = normalized
+            .parse::<url::Url>()
+            .map_err(|e| ServersError::Corrupt {
+                path: path.to_path_buf(),
+                message: format!("server '{}' has an invalid url: {e}", p.name),
+            })?;
+        if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+            return Err(ServersError::Corrupt {
+                path: path.to_path_buf(),
+                message: format!("server '{}' url must be an http(s) host", p.name),
+            });
+        }
+    }
+    Ok(store)
+}
+
+/// Serializes with the stable pretty layout shared with the CLI writers.
+/// Stores are normalized first so files on disk are always canonical.
+pub fn serialize_store(store: &ServerStore) -> Result<Vec<u8>, ServersError> {
+    let mut normalized = store.clone();
+    normalized.normalize();
+    let mut json = serde_json::to_vec_pretty(&normalized).map_err(|e| ServersError::Corrupt {
+        path: PathBuf::from(SERVERS_RELATIVE_PATH),
+        message: e.to_string(),
+    })?;
+    json.push(b'\n');
+    Ok(json)
+}
+
+/// Saves to the process `servers.json` path, atomically with `0o600` permissions.
+pub fn save(store: &ServerStore) -> Result<(), ServersError> {
+    let path = servers_file().ok_or_else(|| ServersError::Io {
+        path: PathBuf::from(SERVERS_RELATIVE_PATH),
+        message: "no config home (set HOME or XDG_CONFIG_HOME)".to_string(),
+    })?;
+    save_to(&path, store)
+}
+
+pub fn save_to(path: &Path, store: &ServerStore) -> Result<(), ServersError> {
+    let bytes = serialize_store(store)?;
+    save_bytes_atomic(path, &bytes)
+}
+
+static TEMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Atomic same-directory temp file + rename write, `0o600` on Unix.
+pub fn save_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), ServersError> {
+    let dir = path.parent().ok_or_else(|| ServersError::Io {
+        path: path.to_path_buf(),
+        message: "target path has no parent directory".to_string(),
+    })?;
+    std::fs::create_dir_all(dir).map_err(|e| ServersError::Io {
+        path: dir.to_path_buf(),
+        message: e.to_string(),
+    })?;
+
+    let seq = TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("servers.json");
+    let tmp = dir.join(format!(".{name}-tmp-{}-{seq}", std::process::id()));
+    let write = |p: &Path| -> Result<(), ServersError> {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(p).map_err(|e| ServersError::Io {
+            path: p.to_path_buf(),
+            message: e.to_string(),
+        })?;
+        file.write_all(bytes).map_err(|e| ServersError::Io {
+            path: p.to_path_buf(),
+            message: e.to_string(),
+        })?;
+        file.flush().map_err(|e| ServersError::Io {
+            path: p.to_path_buf(),
+            message: e.to_string(),
+        })?;
+        Ok(())
+    };
+    if let Err(err) = write(&tmp) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(ServersError::Io {
+            path: path.to_path_buf(),
+            message: err.to_string(),
+        });
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profile(id: &str, name: &str, url: &str) -> ServerProfile {
+        ServerProfile {
+            id: id.to_string(),
+            name: name.to_string(),
+            url: url.to_string(),
+            token: None,
+            token_file: None,
+            token_env: None,
+        }
+    }
+
+    #[test]
+    fn path_resolution_prefers_override_then_xdg_then_home() {
+        let overridden = servers_file_from(
+            Some("/tmp/explicit/servers.json".into()),
+            Some("/tmp/xdg".into()),
+            Some("/tmp/home".into()),
+        );
+        assert_eq!(
+            overridden,
+            Some(PathBuf::from("/tmp/explicit/servers.json"))
+        );
+
+        let xdg = servers_file_from(None, Some("/tmp/xdg".into()), Some("/tmp/home".into()));
+        assert_eq!(xdg, Some(PathBuf::from("/tmp/xdg/pitchfork/servers.json")));
+
+        let home = servers_file_from(None, None, Some("/tmp/home".into()));
+        assert_eq!(
+            home,
+            Some(PathBuf::from("/tmp/home/.config/pitchfork/servers.json"))
+        );
+
+        assert_eq!(servers_file_from(None, None, None), None);
+        assert_eq!(servers_file_from(Some("   ".into()), None, None), None);
+        assert_eq!(servers_file_from(None, None, Some(" ".into())), None);
+    }
+
+    #[test]
+    fn lookup_active_and_remove_repair_active() {
+        let mut store = ServerStore::new(vec![
+            profile("a", "local", "http://127.0.0.1:4790/"),
+            profile("b", "staging", "https://staging.example/"),
+        ]);
+        assert_eq!(
+            store.find("LOCAL").map(|p| p.id.clone()).as_deref(),
+            Some("a")
+        );
+        assert_eq!(store.find("staging.example").map(|p| p.id.clone()), None);
+        assert_eq!(store.find("b").map(|p| p.id.clone()).as_deref(), Some("b"));
+        assert_eq!(store.servers[0].normalized_url(), "http://127.0.0.1:4790");
+
+        store.set_active("b");
+        assert_eq!(
+            store.active_profile().map(|p| p.id.clone()).as_deref(),
+            Some("b")
+        );
+        store.remove("b");
+        assert_eq!(
+            store.active_profile().map(|p| p.id.clone()).as_deref(),
+            Some("a")
+        );
+        // Active referenced by name (case-insensitive) still clears cleanly.
+        store.active = Some("LOCAL".into());
+        store.remove("a");
+        assert!(store.active.is_none());
+        assert!(store.servers.is_empty());
+        assert_eq!(store.next_generated_id(), "srv_1");
+    }
+
+    #[test]
+    fn loopback_detection_handles_hosts_ports_and_ipv6() {
+        assert!(is_loopback_url("http://127.0.0.1:4790"));
+        assert!(is_loopback_url("http://127.0.0.2:4790"));
+        assert!(is_loopback_url("https://localhost:4790/"));
+        assert!(is_loopback_url("http://LOCALHOST:4790/"));
+        assert!(is_loopback_url("http://user@127.0.0.1:4790"));
+        assert!(is_loopback_url("http://[::1]:4790/api"));
+        assert!(is_loopback_host("127.0.0.1"));
+        assert!(!is_loopback_url("http://localhost@example.invalid"));
+        assert!(!is_loopback_url(
+            "http://localhost:pass@example.invalid:4790"
+        ));
+        assert!(!is_loopback_url("http://127.0.0.1@example.invalid"));
+        assert!(!is_loopback_url("http://[::1]@example.invalid"));
+        assert!(!is_loopback_url("ftp://127.0.0.1:4790"));
+        assert!(!is_loopback_url("https://staging.example:4790"));
+        assert!(!is_loopback_url("10.0.0.5:4790"));
+        assert!(!is_loopback_url("not-a-url"));
+    }
+
+    #[test]
+    fn token_resolution_precedence_and_injectable_env() {
+        let dir = std::env::temp_dir().join("pf-servers-token-check");
+        let _ = std::fs::create_dir_all(&dir);
+        let token_path = dir.join("token");
+        let _ = std::fs::write(&token_path, "  file-token\n");
+
+        let mut p = profile("a", "local", "http://127.0.0.1:4790");
+        p.token = Some("inline-token".into());
+        p.token_file = Some(token_path.to_string_lossy().into_owned());
+        p.token_env = Some("PF_TEST_TOKEN".into());
+        let store = ServerStore::new(vec![p]);
+        assert_eq!(
+            store.resolved_token(&store.servers[0]).unwrap().as_deref(),
+            Some("inline-token")
+        );
+
+        let env = |key: &str| match key {
+            "PF_TEST_TOKEN" => Some("env-token".to_string()),
+            _ => None,
+        };
+        let mut p = profile("a", "local", "http://127.0.0.1:4790");
+        p.token = None;
+        p.token_file = Some(token_path.to_string_lossy().into_owned());
+        p.token_env = Some("PF_TEST_TOKEN".into());
+        assert_eq!(
+            resolve_profile_token(&p, &env).unwrap().as_deref(),
+            Some("file-token")
+        );
+
+        p.token_file = None;
+        assert_eq!(
+            resolve_profile_token(&p, &env).unwrap().as_deref(),
+            Some("env-token")
+        );
+        p.token_env = None;
+        assert_eq!(resolve_profile_token(&p, &env).unwrap(), None);
+
+        p.token_file = Some(dir.join("missing").to_string_lossy().into_owned());
+        assert!(matches!(
+            resolve_profile_token(&p, &env),
+            Err(ServersError::Io { .. })
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_rejects_corrupt_documents() {
+        let path = Path::new("memory://servers.json");
+        assert!(matches!(
+            parse_store("{not json", path),
+            Err(ServersError::Corrupt { .. })
+        ));
+        assert!(matches!(
+            parse_store(
+                r#"{"servers":[{"id":"a","name":"A","url":"ftp://x"}]}"#,
+                path
+            ),
+            Err(ServersError::Corrupt { .. })
+        ));
+        assert!(matches!(
+            parse_store(
+                r#"{"servers":[{"id":"a","name":"","url":"http://x"}]}"#,
+                path
+            ),
+            Err(ServersError::Corrupt { .. })
+        ));
+        let ok = parse_store(
+            r#"{"active":"b","servers":[{"id":"a","name":"A","url":"https://x.example/","futureKey":1}]}"#,
+            path,
+        )
+        .expect("valid store");
+        assert_eq!(ok.servers.len(), 1);
+        assert_eq!(ok.active, None); // dangling active is repaired to None
+    }
+}

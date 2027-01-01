@@ -21,6 +21,7 @@ use futures_util::StreamExt;
 use pf_client::{FkdClient, WsControl, WsNotification, spawn_ws_loop};
 use pf_core::demo::load_demo_state;
 use pf_core::format::now_unix_ms;
+use pf_core::servers::{self, ServerProfile, ServerStore};
 use pf_core::state::{ConnectionMode, WsState};
 use pf_core::{
     AppState, ArtifactKind, CommentReply, CreateTopicRequest, DesignComment, DesignDetail,
@@ -47,6 +48,7 @@ use crate::ui::media_overlay::MediaOverlayManager;
 use crate::ui::new_tab::{NewTabAction, NewTabUiState};
 use crate::ui::rail::RailHitAction;
 use crate::ui::reader::{CommentInputMode, ReaderUiState};
+use crate::ui::server_switcher::{ServerFormMode, ServerSwitcherUiState, active_server_badge};
 use crate::ui::theme::Theme;
 use crate::ui::wiki::WikiUiState;
 
@@ -273,6 +275,31 @@ pub struct App {
     wiki_node_req_seq: u64,
     wiki_tree_req_seq: u64,
     cull_req_seq: u64,
+
+    /// Shared `~/.config/pitchfork/servers.json` profiles (empty = legacy mode).
+    pub server_store: ServerStore,
+    /// Exact profiles path (`PITCHFORK_SERVERS_FILE` / XDG / HOME); `None` means
+    /// saves fail closed instead of writing to an unpredictable location.
+    pub servers_path: Option<std::path::PathBuf>,
+    pub servers_error: Option<String>,
+    pub server_switcher: ServerSwitcherUiState,
+    /// Monotonic per-server connection token. Every async action, WebSocket
+    /// frame, and hydration step carries it, so Server A's in-flight responses
+    /// are strictly ignored after switching to Server B.
+    pub connection_generation: u64,
+    pub ws_restart_requested: bool,
+    /// Queued Kitty delete escape bytes emitted when switching servers.
+    pending_media_delete: Vec<u8>,
+}
+
+/// Loads the shared `servers.json` profile store, falling back to an empty
+/// store (legacy single-daemon mode) when the file does not exist. Corrupt
+/// files surface as an error string instead of silently wiping profiles.
+fn load_server_store() -> (ServerStore, Option<String>) {
+    match servers::load() {
+        Ok(store) => (store, None),
+        Err(err) => (ServerStore::default(), Some(err.to_string())),
+    }
 }
 
 impl App {
@@ -281,6 +308,7 @@ impl App {
         let state = load_demo_state();
         let latest = state.latest_seq;
         let media_overlay = MediaOverlayManager::new(media_cap.clone());
+        let (server_store, servers_error) = load_server_store();
         let mut app = Self {
             state,
             timeline: Vec::new(),
@@ -324,6 +352,13 @@ impl App {
             wiki_node_req_seq: 0,
             wiki_tree_req_seq: 0,
             cull_req_seq: 0,
+            server_store,
+            servers_path: servers::servers_file(),
+            servers_error,
+            server_switcher: ServerSwitcherUiState::default(),
+            connection_generation: 1,
+            ws_restart_requested: false,
+            pending_media_delete: Vec::new(),
         };
         app.refresh_timeline();
         app
@@ -335,75 +370,7 @@ impl App {
         state.mode = Some(ConnectionMode::Connecting);
         state.host_label = client.host_label();
         state.base_url = client.base_url().to_string();
-
-        if let Ok(snap) = client.snapshot().await {
-            state.mode = Some(ConnectionMode::Live);
-            state.latest_seq = snap.status.latest_seq;
-            state.wiki_commit = snap.status.wiki_commit;
-            state.upsert_ledger_entries(snap.ledger.entries);
-            for t in snap.threads {
-                state.threads.insert(t.id.clone(), t);
-            }
-            state.approvals = snap.approvals;
-            state.proposals = snap.proposals;
-            state.queue = snap.queued_messages;
-            state.ledger_tags = snap.ledger_tags;
-            state.ledger_summaries = snap.ledger_summaries;
-            for cu in snap.status.context_usage {
-                state.context_usage.insert(cu.owner_id.clone(), cu);
-            }
-            if let Some(seg) = snap.status.active_main_segment {
-                state.selected_provider = Some(seg.provider);
-                state.selected_model = seg.model;
-            }
-        } else {
-            state.mode = Some(ConnectionMode::Offline);
-            state.notify(
-                "Could not reach fkd; use --demo for offline mode",
-                ToastLevel::Error,
-            );
-        }
-
-        if let Ok(snap) = client.list_attention().await {
-            state.set_attention_snapshot(snap.items);
-        }
-        if let Ok(topics) = client.topics(true).await {
-            state.topics = topics.topics;
-        }
-        if let Ok(skills) = client.skills().await {
-            state.installed_skills = skills.skills;
-        }
-        if let Ok(provs) = client.providers().await {
-            state.providers = provs.providers;
-            for p in &state.providers {
-                if let Ok(m) = client.provider_models(&p.id).await {
-                    state.models_by_provider.insert(p.id.clone(), m.models);
-                }
-            }
-        }
-        if let Ok(lib) = client.library().await {
-            state.pages = lib.pages;
-            state.designs = lib.designs;
-        }
-        if let Ok(wt) = client.wiki_tree(None).await {
-            state.wiki_tree = wt.entries;
-        }
-        if let Ok(rows) = client.wiki_usage_rows(false).await {
-            for r in rows {
-                state.wiki_usage.insert(r.path.clone(), r);
-            }
-        }
-        if let Ok(cull) = client.wiki_cull().await {
-            state.wiki_cull_batches = cull.batches;
-        }
-        if let Some(first_wiki) = state.wiki_tree.first().map(|e| e.path.clone())
-            && let Ok(node) = client.wiki_node(&first_wiki).await
-        {
-            state.wiki_nodes.insert(first_wiki, node);
-        }
-
-        let latest = state.latest_seq;
-        let media_overlay = MediaOverlayManager::new(media_cap.clone());
+        let (server_store, servers_error) = load_server_store();
         let mut app = Self {
             state,
             timeline: Vec::new(),
@@ -414,7 +381,7 @@ impl App {
             new_tab_ui: NewTabUiState::default(),
             zoom_target: None,
             tg_available: detect_tg_binary().is_some(),
-            media_overlay,
+            media_overlay: MediaOverlayManager::new(media_cap.clone()),
             theme: Theme::dark(),
             media_cap,
             rail_open: true,
@@ -436,8 +403,8 @@ impl App {
             should_quit: false,
             pending_tg_launch: None,
             last_layout: None,
-            client: Some(client),
-            latest_seq_atomic: Arc::new(AtomicU64::new(latest)),
+            client: Some(client.clone()),
+            latest_seq_atomic: Arc::new(AtomicU64::new(0)),
             action_tx,
             action_rx,
             active_resync: None,
@@ -447,15 +414,282 @@ impl App {
             wiki_node_req_seq: 0,
             wiki_tree_req_seq: 0,
             cull_req_seq: 0,
+            server_store,
+            servers_path: servers::servers_file(),
+            servers_error,
+            server_switcher: ServerSwitcherUiState::default(),
+            connection_generation: 1,
+            ws_restart_requested: false,
+            pending_media_delete: Vec::new(),
         };
+        client.set_generation(1);
+        app.hydrate_from_client(&client).await;
         app.refresh_timeline();
         app
     }
 
+    /// Current server connection token. Kept in lockstep with the active
+    /// `FkdClient` generation and every async action so Server A's late
+    /// responses are strictly ignored after switching to Server B.
     pub fn active_generation(&self) -> u64 {
-        self.client
-            .as_ref()
-            .map_or(self.state.generation, FkdClient::current_generation)
+        self.connection_generation
+    }
+
+    /// Advances the monotonic server generation (used by live server switches).
+    pub fn advance_connection_generation(&mut self) -> u64 {
+        self.connection_generation = self.connection_generation.saturating_add(1);
+        self.state.generation = self.connection_generation;
+        self.connection_generation
+    }
+
+    fn is_current_connection(&self, client: &FkdClient, generation: u64) -> bool {
+        client.current_generation() == generation && self.connection_generation == generation
+    }
+
+    /// Hydrates all server-scoped state for `client`, aborting as soon as a
+    /// newer server switch supersedes this generation.
+    async fn hydrate_from_client(&mut self, client: &FkdClient) {
+        let generation = client.current_generation();
+        self.state.mode = Some(ConnectionMode::Connecting);
+        self.state.ws_state = Some(WsState::Closed);
+        self.state.host_label = client.host_label();
+        self.state.base_url = client.base_url().to_string();
+
+        match client.snapshot().await {
+            Ok(snap) => {
+                if !self.is_current_connection(client, generation) {
+                    return;
+                }
+                self.state.mode = Some(ConnectionMode::Live);
+                self.state.latest_seq = snap.status.latest_seq;
+                self.latest_seq_atomic
+                    .fetch_max(self.state.latest_seq, Ordering::SeqCst);
+                self.state.wiki_commit = snap.status.wiki_commit;
+                self.state.upsert_ledger_entries(snap.ledger.entries);
+                for t in snap.threads {
+                    self.state.threads.insert(t.id.clone(), t);
+                }
+                self.state.approvals = snap.approvals;
+                self.state.proposals = snap.proposals;
+                self.state.queue = snap.queued_messages;
+                self.state.ledger_tags = snap.ledger_tags;
+                self.state.ledger_summaries = snap.ledger_summaries;
+                for cu in snap.status.context_usage {
+                    self.state.context_usage.insert(cu.owner_id.clone(), cu);
+                }
+                if let Some(seg) = snap.status.active_main_segment {
+                    self.state.selected_provider = Some(seg.provider);
+                    self.state.selected_model = seg.model;
+                }
+            }
+            Err(_) => {
+                if !self.is_current_connection(client, generation) {
+                    return;
+                }
+                self.state.mode = Some(ConnectionMode::Offline);
+                self.state.notify(
+                    format!(
+                        "Could not reach fkd at {}; use --demo for offline mode",
+                        client.base_url()
+                    ),
+                    ToastLevel::Error,
+                );
+            }
+        }
+        if !self.is_current_connection(client, generation) {
+            return;
+        }
+
+        if let Ok(snap) = client.list_attention().await {
+            if !self.is_current_connection(client, generation) {
+                return;
+            }
+            self.state.set_attention_snapshot(snap.items);
+        }
+        if let Ok(topics) = client.topics(true).await {
+            if !self.is_current_connection(client, generation) {
+                return;
+            }
+            self.state.topics = topics.topics;
+        }
+        if let Ok(skills) = client.skills().await {
+            if !self.is_current_connection(client, generation) {
+                return;
+            }
+            self.state.installed_skills = skills.skills;
+        }
+        if let Ok(provs) = client.providers().await {
+            if !self.is_current_connection(client, generation) {
+                return;
+            }
+            self.state.providers = provs.providers;
+            for p in self.state.providers.clone() {
+                if let Ok(m) = client.provider_models(&p.id).await {
+                    if !self.is_current_connection(client, generation) {
+                        return;
+                    }
+                    self.state.models_by_provider.insert(p.id.clone(), m.models);
+                }
+            }
+        }
+        if let Ok(lib) = client.library().await {
+            if !self.is_current_connection(client, generation) {
+                return;
+            }
+            self.state.pages = lib.pages;
+            self.state.designs = lib.designs;
+        }
+        if let Ok(wt) = client.wiki_tree(None).await {
+            if !self.is_current_connection(client, generation) {
+                return;
+            }
+            self.state.wiki_tree = wt.entries;
+        }
+        if let Ok(rows) = client.wiki_usage_rows(false).await {
+            if !self.is_current_connection(client, generation) {
+                return;
+            }
+            for r in rows {
+                self.state.wiki_usage.insert(r.path.clone(), r);
+            }
+        }
+        if let Ok(cull) = client.wiki_cull().await {
+            if !self.is_current_connection(client, generation) {
+                return;
+            }
+            self.state.wiki_cull_batches = cull.batches;
+        }
+        if let Some(first_wiki) = self.state.wiki_tree.first().map(|e| e.path.clone())
+            && let Ok(node) = client.wiki_node(&first_wiki).await
+            && self.is_current_connection(client, generation)
+        {
+            self.state.wiki_nodes.insert(first_wiki, node);
+        }
+        self.state.dirty_timeline = true;
+    }
+
+    /// Re-hydrates the currently selected server (used by the `run` loop after a
+    /// live switch; also lets tests await the switch deterministically).
+    pub async fn hydrate_current_server(&mut self) {
+        if let Some(client) = self.client.clone() {
+            self.hydrate_from_client(&client).await;
+            self.refresh_timeline();
+            self.state.dirty_timeline = true;
+        }
+    }
+
+    /// Highlights a profile in the switcher/header without writing the file
+    /// (used for `--server <name>` one-off startup selection).
+    pub fn mark_active_server_for_display(&mut self, key: &str) {
+        if let Some(id) = self.server_store.find(key).map(|p| p.id.clone()) {
+            self.server_store.active = Some(id);
+        }
+    }
+
+    /// Switches the live connection to `profile`: bumps the connection
+    /// generation, swaps the client (URL + that profile's own token), clears
+    /// every server-scoped buffer/cursor, and requests a fresh WS + snapshot.
+    pub fn begin_server_switch(&mut self, profile: ServerProfile) {
+        let token = match self.server_store.resolved_token(&profile) {
+            Ok(token) => token,
+            Err(err) => {
+                let msg = format!("Cannot read token for {}: {err}", profile.display_name());
+                self.server_switcher.status = Some(msg.clone());
+                self.state.notify(msg, ToastLevel::Error);
+                return;
+            }
+        };
+        let Ok(client) = FkdClient::new(profile.normalized_url(), token) else {
+            let msg = "Server URL must be an http(s) address".to_string();
+            self.server_switcher.status = Some(msg.clone());
+            self.state.notify(msg, ToastLevel::Error);
+            return;
+        };
+        self.apply_server_switch(profile, client, true, None);
+    }
+
+    fn apply_server_switch(
+        &mut self,
+        profile: ServerProfile,
+        client: FkdClient,
+        persist: bool,
+        toast_prefix: Option<&str>,
+    ) {
+        let generation = self.advance_connection_generation();
+        client.set_generation(generation);
+        self.client = Some(client.clone());
+        self.server_store.set_active(&profile.id);
+        let persist_err = if persist {
+            self.persist_server_store().err()
+        } else {
+            None
+        };
+        self.reset_server_scoped_state();
+        self.state.host_label = client.host_label();
+        self.state.base_url = client.base_url().to_string();
+        self.server_switcher.close();
+        self.ws_restart_requested = true;
+        let base_msg = match persist_err {
+            Some(err) => format!("Switched to {} (not saved: {err})", profile.display_name()),
+            None => format!(
+                "Switched to {} ({})",
+                profile.display_name(),
+                client.base_url()
+            ),
+        };
+        let message = match toast_prefix {
+            Some(prefix) => format!("{prefix}; {base_msg}"),
+            None => base_msg,
+        };
+        self.state.notify(message, ToastLevel::Info);
+    }
+
+    /// Clears everything scoped to the outgoing server: ledger, threads,
+    /// topics, attention/secret buffers, queue, pages, designs, wiki, caches,
+    /// active cursors, panes, and media placements. Theme and saved profiles
+    /// are app-level and survive the switch.
+    fn reset_server_scoped_state(&mut self) {
+        let deleted = self.media_overlay.clear_all_bytes();
+        if !deleted.is_empty() {
+            self.pending_media_delete.extend_from_slice(&deleted);
+        }
+        self.media_overlay.inflight.clear();
+        self.state = AppState::new();
+        self.state.generation = self.connection_generation;
+        self.state.mode = Some(ConnectionMode::Connecting);
+        self.timeline.clear();
+        self.composer = ComposerState::default();
+        self.library_ui = LibraryUiState::default();
+        self.reader_ui = ReaderUiState::default();
+        self.wiki_ui = WikiUiState::default();
+        self.new_tab_ui = NewTabUiState::default();
+        self.zoom_target = None;
+        self.pending_tg_launch = None;
+        self.discuss_attached = None;
+        self.secret_entry = None;
+        self.inbox_open = false;
+        self.inbox_selected = 0;
+        self.attention_open = false;
+        self.attention_selected = 0;
+        self.new_project_open = false;
+        self.new_project_title.clear();
+        self.new_project_delegated = false;
+        self.goal_editing = false;
+        self.goal_draft.clear();
+        self.ledger_searching = false;
+        self.settings_scroll = 0;
+        self.help_open = false;
+        self.narrow_drawer_open = false;
+        self.active_resync = None;
+        self.library_req_seq = 0;
+        self.page_req_seq = 0;
+        self.design_req_seq = 0;
+        self.wiki_node_req_seq = 0;
+        self.wiki_tree_req_seq = 0;
+        self.cull_req_seq = 0;
+        self.latest_seq_atomic.store(0, Ordering::SeqCst);
+        self.refresh_timeline();
+        self.state.dirty_timeline = true;
     }
 
     pub fn set_active_resync(&mut self, generation: u64, connection_id: u64, resync_id: u64) {
@@ -485,6 +719,7 @@ impl App {
             self.refresh_timeline();
         }
         let now_ms = now_unix_ms();
+        let server_badge = active_server_badge(&self.state, &self.server_store);
         let mut captured = None;
         terminal.draw(|frame| {
             let view = RenderView {
@@ -516,6 +751,9 @@ impl App {
                 settings_scroll: self.settings_scroll,
                 help_open: self.help_open,
                 now_ms,
+                server_badge: server_badge.as_deref(),
+                server_store: &self.server_store,
+                server_switcher: &self.server_switcher,
             };
             captured = Some(render_app(frame, &view));
         })?;
@@ -807,8 +1045,8 @@ impl App {
 
     pub async fn run<B: Backend>(&mut self, terminal: &mut Terminal<B>) -> std::io::Result<()> {
         let (ws_tx, mut ws_rx) = mpsc::unbounded_channel();
-        let (ws_ctrl_tx, ws_ctrl_rx) = mpsc::unbounded_channel();
-        let ws_handle = self.client.as_ref().map(|c| {
+        let (mut ws_ctrl_tx, ws_ctrl_rx) = mpsc::unbounded_channel();
+        let mut ws_handle = self.client.as_ref().map(|c| {
             spawn_ws_loop(
                 c.clone(),
                 c.current_generation(),
@@ -824,6 +1062,40 @@ impl App {
 
         while !self.should_quit {
             self.process_dirty_ws_refreshes();
+
+            // Live server switch: tear down Server A's socket and cursors, flush
+            // any cleared Kitty placements, reconnect to Server B, and re-hydrate.
+            if self.ws_restart_requested {
+                self.ws_restart_requested = false;
+                let mut deleted = std::mem::take(&mut self.pending_media_delete);
+                deleted.extend_from_slice(&self.media_overlay.clear_all_bytes());
+                if !deleted.is_empty() {
+                    let mut out = stdout();
+                    let _ = std::io::Write::write_all(&mut out, &deleted);
+                    let _ = std::io::Write::flush(&mut out);
+                }
+                let _ = ws_ctrl_tx.send(WsControl::Shutdown);
+                drop(ws_rx);
+                if let Some(handle) = ws_handle.take() {
+                    handle.abort();
+                }
+                let (new_ws_tx, new_ws_rx) = mpsc::unbounded_channel();
+                let (new_ctrl_tx, new_ctrl_rx) = mpsc::unbounded_channel();
+                ws_ctrl_tx = new_ctrl_tx;
+                if let Some(c) = self.client.clone() {
+                    let generation = c.current_generation();
+                    ws_handle = Some(spawn_ws_loop(
+                        c,
+                        generation,
+                        Arc::clone(&self.latest_seq_atomic),
+                        new_ws_tx,
+                        new_ctrl_rx,
+                    ));
+                }
+                ws_rx = new_ws_rx;
+                self.hydrate_current_server().await;
+                dirty_render = true;
+            }
 
             if let Some(target) = self.pending_tg_launch.take() {
                 let del = self.media_overlay.clear_all_bytes();
@@ -947,6 +1219,12 @@ impl App {
             handle.abort();
         }
         Ok(())
+    }
+
+    /// Receives the next queued async action (used after a live switch to flush
+    /// any late Server A response and prove the generation guard drops it).
+    pub async fn next_action(&mut self) -> Option<AsyncAction> {
+        self.action_rx.recv().await
     }
 
     pub fn apply_async_action(&mut self, action: AsyncAction) {
@@ -1614,7 +1892,7 @@ impl App {
             || self.wiki_ui.searching
     }
 
-    fn handle_key(&mut self, key: KeyEvent) {
+    pub fn handle_key(&mut self, key: KeyEvent) {
         // Global quit always wins
         if key.modifiers.contains(KeyModifiers::CONTROL)
             && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('q'))
@@ -1623,7 +1901,36 @@ impl App {
             return;
         }
 
-        // Fullscreen zoom modal takes top priority
+        // Server switcher toggle works from every surface except active Wiki editing
+        // (where Ctrl+S saves the wiki page). Opening the switcher closes Help/Zoom
+        // so input dispatch and top-modal render precedence always agree.
+        let wiki_edit_owns_ctrl_s = self.state.main_surface == MainSurface::Wiki
+            && self.wiki_ui.editing
+            && !self.server_switcher.open
+            && self.zoom_target.is_none()
+            && !self.help_open
+            && !self.new_project_open
+            && !self.goal_editing
+            && !self.attention_open
+            && !self.inbox_open
+            && !self.composer.model_picker_open
+            && !self.composer.split_menu_open
+            && !self.ledger_searching;
+        if key.modifiers.contains(KeyModifiers::CONTROL)
+            && key.code == KeyCode::Char('s')
+            && !wiki_edit_owns_ctrl_s
+        {
+            if self.server_switcher.open {
+                self.server_switcher.close();
+            } else {
+                self.zoom_target = None;
+                self.help_open = false;
+                self.server_switcher.open_on_active(&self.server_store);
+            }
+            return;
+        }
+
+        // Fullscreen zoom modal takes top priority (matches render Z-order)
         if let Some(target) = self.zoom_target.clone() {
             match key.code {
                 KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('z') => {
@@ -1634,6 +1941,12 @@ impl App {
                 }
                 _ => {}
             }
+            return;
+        }
+
+        // Server switcher renders above Help and other workspace modals
+        if self.server_switcher.open {
+            self.handle_server_switcher_key(key);
             return;
         }
 
@@ -1956,6 +2269,11 @@ impl App {
                     } else if cmd == "/help" {
                         self.composer.draft.clear();
                         self.help_open = true;
+                    } else if cmd == "/servers" {
+                        self.composer.draft.clear();
+                        self.zoom_target = None;
+                        self.help_open = false;
+                        self.server_switcher.open_on_active(&self.server_store);
                     } else {
                         self.composer.draft = format!("{cmd} ");
                     }
@@ -3184,6 +3502,236 @@ impl App {
                     self.new_tab_ui.selected = 0;
                 }
             }
+        }
+    }
+
+    /// Persists the shared `servers.json` atomically. Surfaces failures inline
+    /// without dropping in-memory profiles.
+    fn try_save_store(&self, store: &ServerStore) -> Result<(), String> {
+        let Some(path) = self.servers_path.clone() else {
+            return Err("servers.json path unavailable (set HOME or XDG_CONFIG_HOME)".to_string());
+        };
+        servers::save_to(&path, store).map_err(|e| e.to_string())
+    }
+
+    fn persist_server_store(&mut self) -> Result<(), String> {
+        let result = self.try_save_store(&self.server_store);
+        match &result {
+            Ok(()) => self.servers_error = None,
+            Err(msg) => self.servers_error = Some(msg.clone()),
+        }
+        result
+    }
+
+    fn move_server_selection(&mut self, delta: isize) {
+        let len = self.server_store.servers.len();
+        if len == 0 {
+            return;
+        }
+        let current = self.server_switcher.selected.min(len - 1);
+        self.server_switcher.selected = if delta >= 0 {
+            (current + 1) % len
+        } else {
+            (current + len - 1) % len
+        };
+    }
+
+    fn handle_server_switcher_key(&mut self, key: KeyEvent) {
+        match self.server_switcher.mode.clone() {
+            ServerFormMode::List => match key.code {
+                KeyCode::Esc => self.server_switcher.close(),
+                KeyCode::Down | KeyCode::Char('j') => self.move_server_selection(1),
+                KeyCode::Up | KeyCode::Char('k') => self.move_server_selection(-1),
+                KeyCode::Enter => {
+                    let selected = self.server_switcher.selected;
+                    if let Some(profile) = self.server_store.servers.get(selected).cloned() {
+                        let is_active = match self.server_store.resolved_token(&profile) {
+                            Ok(target_token) => {
+                                self.server_store
+                                    .active_profile()
+                                    .is_some_and(|p| p.id == profile.id)
+                                    && self.client.as_ref().is_none_or(|c| {
+                                        c.base_url() == profile.normalized_url()
+                                            && c.token() == target_token.as_deref()
+                                    })
+                            }
+                            Err(_) => false,
+                        };
+                        if is_active {
+                            self.server_switcher.close();
+                        } else {
+                            self.begin_server_switch(profile);
+                        }
+                    } else {
+                        self.server_switcher.close();
+                    }
+                }
+                KeyCode::Char('a') => self.server_switcher.begin_add(),
+                KeyCode::Char('d') | KeyCode::Char('x') => {
+                    if self.server_store.servers.len() <= 1 {
+                        self.server_switcher.status = Some(
+                            "Keep at least one server (use --url for a one-off daemon)".to_string(),
+                        );
+                    } else if let Some(profile) =
+                        self.server_store.servers.get(self.server_switcher.selected)
+                    {
+                        self.server_switcher.begin_remove(profile.id.clone());
+                    }
+                }
+                _ => {}
+            },
+            ServerFormMode::Add => match key.code {
+                KeyCode::Esc => {
+                    self.server_switcher.mode = ServerFormMode::List;
+                    self.server_switcher.status = None;
+                }
+                KeyCode::Tab | KeyCode::Down => self.server_switcher.field_next(),
+                KeyCode::BackTab | KeyCode::Up => self.server_switcher.field_prev(),
+                KeyCode::Backspace => self.server_switcher.field_backspace(),
+                KeyCode::Enter => self.submit_new_server(),
+                _ => {
+                    if let Some(c) = is_plain_char(key) {
+                        self.server_switcher.field_push(c);
+                    }
+                }
+            },
+            ServerFormMode::ConfirmRemove => match key.code {
+                KeyCode::Char('y') | KeyCode::Char('Y') => self.confirm_remove_server(),
+                KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
+                    self.server_switcher.mode = ServerFormMode::List;
+                    self.server_switcher.target = None;
+                    self.server_switcher.status = None;
+                }
+                _ => {}
+            },
+        }
+    }
+
+    fn submit_new_server(&mut self) {
+        let name = self.server_switcher.name.trim().to_string();
+        let url = self.server_switcher.url.trim().to_string();
+        if name.is_empty() || url.is_empty() {
+            self.server_switcher.status = Some("Name and URL are required".to_string());
+            return;
+        }
+        let normalized = url.trim_end_matches('/');
+        let valid = normalized
+            .parse::<url::Url>()
+            .map(|u| (u.scheme() == "http" || u.scheme() == "https") && u.host_str().is_some())
+            .unwrap_or(false);
+        if !valid {
+            self.server_switcher.status = Some("URL must be an http(s) host".to_string());
+            return;
+        }
+        if self.server_store.find(&name).is_some() {
+            self.server_switcher.status =
+                Some("A server with that name already exists".to_string());
+            return;
+        }
+        if self
+            .server_store
+            .servers
+            .iter()
+            .any(|p| p.normalized_url() == normalized)
+        {
+            self.server_switcher.status = Some("That URL is already saved".to_string());
+            return;
+        }
+        let token = self.server_switcher.token.trim();
+        let profile = ServerProfile {
+            id: self.server_store.next_generated_id(),
+            name,
+            url: normalized.to_string(),
+            token: if token.is_empty() {
+                None
+            } else {
+                Some(token.to_string())
+            },
+            token_file: None,
+            token_env: None,
+        };
+        self.server_store.upsert(profile.clone());
+        if let Err(err) = self.persist_server_store() {
+            self.server_store.remove(&profile.id);
+            self.server_switcher.status = Some(format!("Not saved: {err}"));
+            return;
+        }
+        self.server_switcher.selected = self.server_store.find_index(&profile.id).unwrap_or(0);
+        self.server_switcher.mode = ServerFormMode::List;
+        self.server_switcher.token.clear();
+        self.server_switcher.status = Some(format!("Saved {}", profile.display_name()));
+    }
+
+    fn confirm_remove_server(&mut self) {
+        let Some(target) = self.server_switcher.target.clone() else {
+            return;
+        };
+        let mut candidate = self.server_store.clone();
+        let Some(removed) = candidate.remove(&target) else {
+            self.server_switcher.mode = ServerFormMode::List;
+            self.server_switcher.target = None;
+            return;
+        };
+        let was_active = self
+            .server_store
+            .active_profile()
+            .is_some_and(|p| p.id == removed.id);
+        let promoted = if was_active {
+            candidate.active_profile().cloned()
+        } else {
+            None
+        };
+        // Validate the promoted profile before mutating disk/memory so removing
+        // the active profile never leaves the UI claiming B is active while
+        // talking to A.
+        let prepared_client = if let Some(ref next) = promoted {
+            let token = match candidate.resolved_token(next) {
+                Ok(token) => token,
+                Err(err) => {
+                    let msg = format!(
+                        "Not removed: cannot read token for {}: {err}",
+                        next.display_name()
+                    );
+                    self.server_switcher.status = Some(msg.clone());
+                    self.state.notify(msg, ToastLevel::Error);
+                    return;
+                }
+            };
+            match FkdClient::new(next.normalized_url(), token) {
+                Ok(client) => Some(client),
+                Err(_) => {
+                    let msg = format!(
+                        "Not removed: {} URL must be an http(s) address",
+                        next.display_name()
+                    );
+                    self.server_switcher.status = Some(msg.clone());
+                    self.state.notify(msg, ToastLevel::Error);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+
+        if let Err(err) = self.try_save_store(&candidate) {
+            self.server_switcher.status = Some(format!("Not removed: {err}"));
+            return;
+        }
+        self.servers_error = None;
+        self.server_store = candidate;
+
+        if let (Some(next), Some(client)) = (promoted, prepared_client) {
+            let prefix = format!("Removed {}", removed.display_name());
+            self.apply_server_switch(next, client, false, Some(&prefix));
+        } else {
+            self.server_switcher.mode = ServerFormMode::List;
+            self.server_switcher.target = None;
+            self.server_switcher.selected = self
+                .server_store
+                .active_index()
+                .unwrap_or(0)
+                .min(self.server_store.servers.len().saturating_sub(1));
+            self.server_switcher.status = Some(format!("Removed {target}"));
         }
     }
 

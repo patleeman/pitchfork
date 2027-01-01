@@ -50,6 +50,10 @@ impl FkdClient {
         &self.base_url
     }
 
+    pub fn token(&self) -> Option<&str> {
+        self.token.as_deref()
+    }
+
     pub fn host_label(&self) -> String {
         Url::parse(&self.base_url)
             .ok()
@@ -59,6 +63,12 @@ impl FkdClient {
 
     pub fn current_generation(&self) -> u64 {
         self.generation.load(Ordering::SeqCst)
+    }
+
+    /// Adopts the app-level connection generation so every async action,
+    /// WebSocket frame, and resync carries the current server's token.
+    pub fn set_generation(&self, generation: u64) {
+        self.generation.store(generation, Ordering::SeqCst);
     }
 
     pub fn bump_generation(&self) -> u64 {

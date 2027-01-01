@@ -4,11 +4,60 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use pf_core::servers::{self, ServerProfile, ServerStore, ServersError};
+
 #[derive(Debug, Clone)]
 pub struct DaemonConfig {
     pub base_url: String,
     pub token: Option<String>,
     pub source: String,
+}
+
+/// Process environment values used during resolution (injectable for tests).
+#[derive(Debug, Clone, Default)]
+pub struct DiscoveryEnv {
+    /// `PITCHFORK_URL` or `FK_URL`.
+    pub pitchfork_url: Option<String>,
+    /// `PITCHFORK_TOKEN`, `PITCHFORK_API_TOKEN`, or `FK_TOKEN`.
+    pub pitchfork_token: Option<String>,
+    /// `PITCHFORK_DATA_DIR` (daemon.json discovery directory).
+    pub pitchfork_data_dir: Option<String>,
+    /// `PITCHFORK_SERVERS_FILE` (exact shared profiles path).
+    pub pitchfork_servers_file: Option<String>,
+    /// Injectable env var overrides for profile `tokenEnv` lookups (tests).
+    pub env_overrides: std::collections::BTreeMap<String, String>,
+}
+
+impl DiscoveryEnv {
+    pub fn from_process() -> Self {
+        Self {
+            pitchfork_url: std::env::var("PITCHFORK_URL")
+                .ok()
+                .or_else(|| std::env::var("FK_URL").ok()),
+            pitchfork_token: std::env::var("PITCHFORK_TOKEN")
+                .ok()
+                .or_else(|| std::env::var("PITCHFORK_API_TOKEN").ok())
+                .or_else(|| std::env::var("FK_TOKEN").ok()),
+            pitchfork_data_dir: std::env::var("PITCHFORK_DATA_DIR").ok(),
+            pitchfork_servers_file: std::env::var("PITCHFORK_SERVERS_FILE").ok(),
+            env_overrides: std::collections::BTreeMap::new(),
+        }
+    }
+}
+
+fn non_empty(value: Option<String>) -> Option<String> {
+    value.filter(|s| !s.trim().is_empty())
+}
+
+/// Loads the shared profiles file, treating a missing file as an empty store.
+pub fn load_server_store(env: &DiscoveryEnv) -> Result<ServerStore, ServersError> {
+    if let Some(path) = non_empty(env.pitchfork_servers_file.clone()) {
+        return servers::load_from(Path::new(&path));
+    }
+    match servers::servers_file() {
+        Some(path) => servers::load_from(&path),
+        None => Ok(ServerStore::default()),
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -123,6 +172,106 @@ pub fn discover_daemon_with_data_dir(
         token,
         source,
     }
+}
+
+/// Resolves startup config with an optional `--server <name-or-id>` selection
+/// from the shared `servers.json` store.
+///
+/// Precedence: `--server` > `--url` > `PITCHFORK_URL`/`FK_URL` > the store's
+/// `active` profile > `daemon.json` > loopback default. Profile tokens are
+/// strictly isolated per server: a saved profile (including loopback profiles)
+/// only uses its own inline token, `tokenFile`, or `tokenEnv`, and sends no
+/// bearer token when none is configured.
+pub fn discover_daemon_with_server(
+    explicit_url: Option<&str>,
+    explicit_token: Option<&str>,
+    explicit_data_dir: Option<&Path>,
+    server: Option<&str>,
+) -> Result<DaemonConfig, ServersError> {
+    discover_daemon_with_server_in(
+        explicit_url,
+        explicit_token,
+        explicit_data_dir,
+        server,
+        &DiscoveryEnv::from_process(),
+    )
+}
+
+pub fn discover_daemon_with_server_in(
+    explicit_url: Option<&str>,
+    explicit_token: Option<&str>,
+    explicit_data_dir: Option<&Path>,
+    server: Option<&str>,
+    env: &DiscoveryEnv,
+) -> Result<DaemonConfig, ServersError> {
+    let store = load_server_store(env)?;
+    let server_key = non_empty(server.map(str::to_string));
+    let selected: Option<ServerProfile> = match server_key.as_deref() {
+        Some(key) => match store.find(key) {
+            Some(p) => Some(p.clone()),
+            None => {
+                return Err(ServersError::ProfileNotFound {
+                    key: key.to_string(),
+                });
+            }
+        },
+        None => store.active_profile().cloned(),
+    };
+
+    let explicit_url = non_empty(explicit_url.map(str::to_string));
+    let explicit_token = non_empty(explicit_token.map(str::to_string));
+    let env_url = non_empty(env.pitchfork_url.clone());
+    let env_token = non_empty(env.pitchfork_token.clone());
+
+    let data_dir = explicit_data_dir
+        .map(Path::to_path_buf)
+        .or_else(|| non_empty(env.pitchfork_data_dir.clone()).map(PathBuf::from))
+        .or_else(default_data_dir);
+    let discovered = data_dir.as_deref().and_then(read_discovery_file);
+    let file_token = data_dir.as_deref().and_then(read_token_file);
+
+    let (base_url, source, token) = if let Some(u) = explicit_url {
+        (
+            normalize_url(&u),
+            "cli".to_string(),
+            explicit_token.or(env_token).or(file_token),
+        )
+    } else if let Some(profile) = selected {
+        let token = servers::resolve_profile_token(&profile, &|key| {
+            non_empty(env.env_overrides.get(key).cloned())
+                .or_else(|| non_empty(std::env::var(key).ok()))
+        })?;
+        let source = if server_key.is_some() {
+            format!("server:{}", profile.name)
+        } else {
+            "servers.json".to_string()
+        };
+        (profile.normalized_url(), source, token)
+    } else if let Some(u) = env_url {
+        (
+            normalize_url(&u),
+            "env".to_string(),
+            explicit_token.or(env_token).or(file_token),
+        )
+    } else if let Some(rec) = discovered {
+        (
+            normalize_url(&rec.url),
+            "daemon.json".to_string(),
+            explicit_token.or(env_token).or(file_token),
+        )
+    } else {
+        (
+            "http://127.0.0.1:4790".to_string(),
+            "default".to_string(),
+            explicit_token.or(env_token).or(file_token),
+        )
+    };
+
+    Ok(DaemonConfig {
+        base_url,
+        token,
+        source,
+    })
 }
 
 fn normalize_url(raw: &str) -> String {

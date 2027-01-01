@@ -242,8 +242,14 @@ impl MediaOverlayManager {
         Ok(())
     }
 
-    /// Emits delete commands for all resident Kitty image IDs (used on exit/reset).
+    /// Clears all resident Kitty image IDs, decoded LRU cache entries, raw
+    /// image bytes/LRU order, and pending/inflight keys (used on exit/reset
+    /// and server switches).
     pub fn clear_all_bytes(&mut self) -> Vec<u8> {
+        self.raw_bytes.clear();
+        self.raw_order.clear();
+        self.raw_resident_bytes = 0;
+        self.inflight.clear();
         let mut ids: Vec<u32> = std::mem::take(&mut self.pending_deletes);
         ids.extend(self.active_ids.drain().map(|(_, id)| id));
         ids.extend(self.cache.clear());

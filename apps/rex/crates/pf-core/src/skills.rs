@@ -56,6 +56,13 @@ pub fn builtin_commands() -> Vec<SlashSuggestion> {
             source: "builtin".to_string(),
             is_builtin: true,
         },
+        SlashSuggestion {
+            command: "/servers".to_string(),
+            title: "Server switcher".to_string(),
+            summary: "Switch, add, or remove saved fkd server profiles".to_string(),
+            source: "builtin".to_string(),
+            is_builtin: true,
+        },
     ]
 }
 

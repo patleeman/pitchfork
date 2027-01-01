@@ -32,6 +32,8 @@ pub struct MainViewParams<'a> {
     pub goal_draft: &'a str,
     pub ledger_searching: bool,
     pub now_ms: i64,
+    /// Subtle active-server name (multiple profiles or remote connection).
+    pub server_badge: Option<&'a str>,
 }
 
 pub fn render_main_view(
@@ -47,6 +49,7 @@ pub fn render_main_view(
         goal_draft,
         ledger_searching,
         now_ms,
+        server_badge,
     } = *params;
     let has_topic = state.active_topic().is_some();
     let strip_height = if has_topic {
@@ -64,7 +67,7 @@ pub fn render_main_view(
         ])
         .split(area);
 
-    render_header(frame, chunks[0], state, theme);
+    render_header(frame, chunks[0], state, theme, server_badge);
 
     let strip_area = if let Some(topic) = state.active_topic() {
         render_project_header_strip(frame, chunks[1], topic, theme, goal_editing, goal_draft);
@@ -87,7 +90,13 @@ pub fn render_main_view(
     }
 }
 
-fn render_header(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
+fn render_header(
+    frame: &mut Frame,
+    area: Rect,
+    state: &AppState,
+    theme: &Theme,
+    server_badge: Option<&str>,
+) {
     let w = area.width as usize;
     let title = state
         .active_topic()
@@ -125,7 +134,10 @@ fn render_header(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme)
         String::new()
     };
 
-    let right_len = 16 + inbox_badge.width();
+    let badge = server_badge
+        .map(|name| format!("[{}] ", truncate_to_width(name, 14)))
+        .unwrap_or_default();
+    let right_len = 17 + inbox_badge.width() + badge.width();
     let title_budget = w.saturating_sub(right_len + 2);
     let shown_title = truncate_to_width(title, title_budget);
     let pad = w.saturating_sub(shown_title.width() + right_len + 1).max(1);
@@ -138,6 +150,7 @@ fn render_header(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme)
                 .add_modifier(Modifier::BOLD),
         ),
         Span::raw(" ".repeat(pad)),
+        Span::styled(badge, Style::default().fg(theme.subtle)),
         Span::styled("[", Style::default().fg(theme.border)),
         toggle_chat,
         Span::styled("|", Style::default().fg(theme.border)),

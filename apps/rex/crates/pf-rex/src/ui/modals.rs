@@ -54,7 +54,7 @@ pub fn render_new_project_modal(
 
 pub fn render_help_modal(frame: &mut Frame, full_area: Rect, theme: &Theme) {
     let w = full_area.width.clamp(32, 58).min(full_area.width);
-    let h = 14.min(full_area.height);
+    let h = 15.min(full_area.height);
     let x = full_area.x + full_area.width.saturating_sub(w) / 2;
     let y = full_area.y + full_area.height.saturating_sub(h) / 2;
     let rect = Rect::new(x, y, w, h);
@@ -78,6 +78,7 @@ pub fn render_help_modal(frame: &mut Frame, full_area: Rect, theme: &Theme) {
         ("Ctrl+A", "Inbox & approvals drawer"),
         ("Ctrl+B", "Toggle Projects rail"),
         ("Ctrl+N", "New Project modal"),
+        ("Ctrl+S", "Server switcher & saved profiles"),
         ("Alt+L", "Toggle Chat | Ledger"),
         ("z / Enter", "Zoom visual Design / embed"),
         ("Ctrl+C / Ctrl+Q", "Quit fk-rex"),

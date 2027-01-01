@@ -3,6 +3,7 @@
 //! info, graphics diagnostics (`tmux allow-passthrough` & `tg` detection), and
 //! keyboard shortcuts reference.
 
+use pf_core::servers::ServerStore;
 use pf_core::{
     AppState, collapse_model_effort_variants, format_context_window_badge,
     format_reasoning_effort_label, visible_providers_for_picker,
@@ -17,15 +18,24 @@ use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use crate::ui::rail::truncate_to_width;
 use crate::ui::theme::Theme;
 
-pub fn render_settings_view(
-    frame: &mut Frame,
-    area: Rect,
-    state: &AppState,
-    cap: &MediaCapability,
-    tg_available: bool,
-    scroll: usize,
-    theme: &Theme,
-) {
+pub struct SettingsViewParams<'a> {
+    pub state: &'a AppState,
+    pub cap: &'a MediaCapability,
+    pub store: &'a ServerStore,
+    pub tg_available: bool,
+    pub scroll: usize,
+    pub theme: &'a Theme,
+}
+
+pub fn render_settings_view(frame: &mut Frame, area: Rect, params: SettingsViewParams<'_>) {
+    let SettingsViewParams {
+        state,
+        cap,
+        store,
+        tg_available,
+        scroll,
+        theme,
+    } = params;
     let block = Block::default()
         .title(" Settings & Diagnostics ")
         .borders(Borders::ALL)
@@ -111,6 +121,44 @@ pub fn render_settings_view(
     ]));
     lines.push(Line::from(""));
 
+    // Saved Servers (shared servers.json)
+    lines.push(Line::from(Span::styled(
+        format!(" Servers ({})", store.servers.len()),
+        Style::default()
+            .fg(theme.heading)
+            .add_modifier(Modifier::BOLD),
+    )));
+    if store.servers.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "   No saved profiles (legacy single-daemon mode).",
+            Style::default().fg(theme.muted),
+        )));
+    }
+    for p in &store.servers {
+        let active = store.active.as_deref().is_some_and(|id| id == p.id);
+        let marker = if active { "●" } else { "○" };
+        let color = if active { theme.success } else { theme.subtle };
+        let active_tag = if active { "  active" } else { "" };
+        let name = truncate_to_width(&p.display_name(), w.saturating_sub(16).max(4));
+        let url_budget = w.saturating_sub(5 + name.chars().count() + active_tag.len() + 2);
+        let url_part = if url_budget >= 8 {
+            format!("  {}", truncate_to_width(&p.normalized_url(), url_budget))
+        } else {
+            String::new()
+        };
+        lines.push(Line::from(vec![
+            Span::styled(format!("   {marker} "), Style::default().fg(color)),
+            Span::styled(name, Style::default().fg(theme.text)),
+            Span::styled(url_part, Style::default().fg(theme.subtle)),
+            Span::styled(active_tag, Style::default().fg(theme.success)),
+        ]));
+    }
+    lines.push(Line::from(Span::styled(
+        "   Ctrl+S or /servers to switch, add, or remove",
+        Style::default().fg(theme.info),
+    )));
+    lines.push(Line::from(""));
+
     // Daemon & Graphics Diagnostics
     lines.push(Line::from(Span::styled(
         " Daemon & Graphics",
@@ -190,6 +238,7 @@ pub fn render_settings_view(
     )));
     let shortcuts = [
         ("Ctrl+T", "Open New Tab"),
+        ("Ctrl+S", "Server switcher & saved profiles"),
         ("Alt+T", "Toggle Dark / Light theme"),
         ("Ctrl+M", "Model & reasoning picker"),
         ("Ctrl+A", "Inbox & approvals drawer"),

@@ -232,18 +232,20 @@ fn project_focus_shows_header_strip_and_filters_quiet_updates() {
 #[test]
 fn stale_generation_async_actions_are_dropped() {
     let mut app = App::new_demo(test_cap());
-    let current = app.state.next_generation();
-    let stale = current.wrapping_sub(1);
+    let current = app.active_generation();
+    // Simulate the monotonic bump a live server switch performs.
+    app.advance_connection_generation();
 
     app.apply_async_action(pf_rex::app::AsyncAction::Toast {
-        generation: stale,
+        generation: current,
         message: "stale toast".into(),
         level: pf_core::ToastLevel::Error,
     });
     assert!(app.state.toast.is_none());
 
+    let fresh = app.active_generation();
     app.apply_async_action(pf_rex::app::AsyncAction::Toast {
-        generation: current,
+        generation: fresh,
         message: "fresh toast".into(),
         level: pf_core::ToastLevel::Info,
     });
