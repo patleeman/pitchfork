@@ -42,58 +42,120 @@ impl ComposerState {
     }
 }
 
+/// Formats the Discuss tether pill while reserving display width for the
+/// `" Discussing: "` prefix and `" (Esc to clear)"` suffix (or compact `" (Esc)"`
+/// below 36 columns) FIRST, truncating only the attention item title.
+pub fn discuss_pill_text(title: &str, width: usize) -> String {
+    use unicode_width::UnicodeWidthStr;
+    if width == 0 {
+        return String::new();
+    }
+    let prefix = " Discussing: ";
+    let suffix = if width >= 36 {
+        " (Esc to clear)"
+    } else {
+        " (Esc)"
+    };
+    let prefix_w = prefix.width();
+    let suffix_w = suffix.width();
+    if width <= suffix_w {
+        return truncate_to_width(suffix, width);
+    }
+    if width < prefix_w + suffix_w {
+        let p = truncate_to_width(prefix, width.saturating_sub(suffix_w));
+        return format!("{p}{suffix}");
+    }
+    let title_budget = width.saturating_sub(prefix_w + suffix_w);
+    if title.is_empty() || title_budget == 0 {
+        let p = prefix.trim_end();
+        if p.width() + suffix_w <= width {
+            return format!("{p}{suffix}");
+        }
+        return format!("{prefix}{suffix}");
+    }
+    let shown = truncate_to_width(title, title_budget);
+    format!("{prefix}{shown}{suffix}")
+}
+
 pub fn render_composer(
     frame: &mut Frame,
     area: Rect,
     state: &AppState,
     composer: &ComposerState,
     theme: &Theme,
+    discuss_attached: Option<&str>,
 ) {
     let queue_items = state.visible_main_queue();
-    let has_queue = !queue_items.is_empty() && area.height >= 5;
+    let has_discuss = discuss_attached.is_some();
+    let min_queue_h = if has_discuss { 5 } else { 4 };
+    let has_queue = !queue_items.is_empty() && area.height >= min_queue_h;
     let block = Block::default()
         .borders(Borders::TOP)
         .border_style(Style::default().fg(theme.border))
         .style(Style::default().bg(theme.surface));
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
 
-    let constraints = if has_queue {
-        vec![
-            Constraint::Length(1), // Queue tray summary
-            Constraint::Min(1),    // Multi-line input
-            Constraint::Length(1), // Footer: model pill + ctx + split send
-        ]
-    } else {
-        vec![
-            Constraint::Min(1),    // Multi-line input
-            Constraint::Length(1), // Footer
-        ]
-    };
+    let mut constraints = Vec::with_capacity(4);
+    if has_queue {
+        constraints.push(Constraint::Length(1)); // Queue tray summary
+    }
+    if has_discuss {
+        constraints.push(Constraint::Length(1)); // Discuss tether pill
+    }
+    constraints.push(Constraint::Min(1)); // Multi-line input
+    constraints.push(Constraint::Length(1)); // Footer: model pill + ctx + split send
     let parts = Layout::default()
         .direction(Direction::Vertical)
         .constraints(constraints)
         .split(inner);
 
-    let (input_area, footer_area) = if has_queue {
+    let mut next_idx = 0usize;
+    if has_queue {
+        use unicode_width::UnicodeWidthStr;
         let first_text = queue_items.first().map(|q| q.text.as_str()).unwrap_or("");
+        let prefix = format!(" Queued ({}): ", queue_items.len());
+        let suffix = "  [Alt+X send · Alt+K drop] ";
+        let fixed_w = prefix.width() + suffix.width();
+        let avail_text = (inner.width as usize).saturating_sub(fixed_w);
         let label = format!(
-            " Queued ({}): {}  [Alt+X send · Alt+K drop]",
-            queue_items.len(),
-            truncate_to_width(first_text, inner.width.saturating_sub(39) as usize)
+            "{prefix}{}{suffix}",
+            truncate_to_width(first_text, avail_text)
         );
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 label,
                 Style::default().fg(theme.muted),
             ))),
-            parts[0],
+            parts[next_idx],
         );
-        (parts[1], parts[2])
-    } else {
-        (parts[0], parts[1])
-    };
+        next_idx += 1;
+    }
 
+    if let Some(id) = discuss_attached {
+        let title = state
+            .open_attention_items()
+            .into_iter()
+            .find(|i| i.id == id)
+            .map(|i| i.title)
+            .unwrap_or_default();
+        let pill_area = parts[next_idx];
+        let pill_text = discuss_pill_text(&title, pill_area.width as usize);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                pill_text,
+                Style::default().fg(theme.warning),
+            ))),
+            pill_area,
+        );
+        next_idx += 1;
+    }
+
+    let input_area = parts[next_idx];
+    let footer_area = parts[next_idx + 1];
     // Multi-line draft input (shows trailing visible lines including blank trailing line after Ctrl+J)
     let input_text = if composer.draft.is_empty() {
         vec![Line::from(Span::styled(
@@ -388,4 +450,45 @@ pub fn render_model_picker_popup(
     }
 
     frame.render_widget(Paragraph::new(lines), inner);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use unicode_width::UnicodeWidthStr;
+
+    #[test]
+    fn discuss_pill_preserves_clear_suffix_across_widths() {
+        let long_title = "Approve production deployment of payments gateway cluster ".repeat(3);
+        for w in [112usize, 80, 52, 46, 36] {
+            let pill = discuss_pill_text(&long_title, w);
+            assert!(
+                pill.starts_with(" Discussing: "),
+                "width {w}: missing prefix: {pill:?}"
+            );
+            assert!(
+                pill.ends_with(" (Esc to clear)"),
+                "width {w}: clipped suffix: {pill:?}"
+            );
+            assert!(
+                pill.width() <= w,
+                "width {w}: pill width {} exceeded: {pill:?}",
+                pill.width()
+            );
+        }
+        // Ultra-narrow (< 36 cols) switches to compact `(Esc)` and stays within width.
+        for w in [35usize, 28, 22] {
+            let pill = discuss_pill_text(&long_title, w);
+            assert!(
+                pill.ends_with(" (Esc)"),
+                "width {w}: clipped compact suffix: {pill:?}"
+            );
+            assert!(
+                pill.width() <= w,
+                "width {w}: pill width {} exceeded: {pill:?}",
+                pill.width()
+            );
+        }
+        assert_eq!(discuss_pill_text("", 52), " Discussing: (Esc to clear)");
+    }
 }

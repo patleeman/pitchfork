@@ -1509,6 +1509,21 @@ pub enum ServerEvent {
     WikiProposalResolved {
         proposal: Box<WikiProposalRecord>,
     },
+    AttentionCreated {
+        item: Box<crate::attention::AttentionItem>,
+        #[serde(default)]
+        counts: serde_json::Value,
+    },
+    AttentionUpdated {
+        item: Box<crate::attention::AttentionItem>,
+        #[serde(default)]
+        counts: serde_json::Value,
+    },
+    AttentionResolved {
+        item: Box<crate::attention::AttentionItem>,
+        #[serde(default)]
+        counts: serde_json::Value,
+    },
     InboxUpdated,
     PagesUpdated,
     DesignsUpdated,
@@ -1557,6 +1572,8 @@ pub struct SendMessageRequest {
     pub reasoning_level: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub topic_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_to_attention_id: Option<String>,
     #[serde(rename = "async")]
     pub is_async: bool,
 }

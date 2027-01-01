@@ -1274,3 +1274,359 @@ fn ledger_preserves_review_badge_at_narrow_width() {
         "expected [Review] badge to remain visible at 46x24, got:\n{text}"
     );
 }
+
+#[test]
+fn attention_dock_and_drawer_render_all_postures_dark_and_light() {
+    for (w, h, expected_hint) in [
+        (46, 24, "[Ctrl+A]"),
+        (80, 24, "[Ctrl+A open]"),
+        (140, 40, "[Ctrl+A open · d discuss]"),
+    ] {
+        for light in [false, true] {
+            let mut app = App::new_demo(test_cap());
+            if light {
+                app.theme = app.theme.toggle();
+            }
+            // Force a very long title to prove right-hand shortcut hint is never truncated.
+            let mut items = app.state.open_attention_items();
+            items[0].title =
+                "Extremely long approval request title that would otherwise swallow the hint"
+                    .to_string();
+            app.state.set_attention_snapshot(items);
+
+            let mut term = Terminal::new(TestBackend::new(w, h)).expect("term");
+            app.draw(&mut term).expect("draw dock");
+            let txt = buffer_text(&term);
+            assert!(
+                txt.contains("● 4 Attention"),
+                "dock prefix missing at {w}x{h} light={light}: {txt}"
+            );
+            assert!(
+                txt.contains(expected_hint),
+                "dock hint {expected_hint} truncated at {w}x{h} light={light}: {txt}"
+            );
+
+            app.attention_open = true;
+            // Find the approval item and assert approval key hints render cleanly.
+            let apr_idx = app
+                .state
+                .open_attention_items()
+                .iter()
+                .position(|i| i.kind == pf_core::AttentionKind::Approval)
+                .expect("approval seeded");
+            app.attention_selected = apr_idx;
+            let apr_id = app.state.open_attention_items()[apr_idx].id.clone();
+            let mut term2 = Terminal::new(TestBackend::new(w, h)).expect("term2");
+            app.draw(&mut term2).expect("draw drawer");
+            let txt2 = buffer_text(&term2);
+            assert!(
+                txt2.contains("(Esc close)"),
+                "drawer title truncated at {w}x{h} light={light}: {txt2}"
+            );
+            assert!(
+                txt2.contains("a allow · S session · n deny · d discuss"),
+                "approval hints missing at {w}x{h} light={light}: {txt2}"
+            );
+
+            // Pending badge + error row render visibly in both dark & light themes.
+            app.state.mark_attention_pending(&apr_id);
+            app.state.attention_error = Some("HTTP 500 server error".into());
+            let mut term3 = Terminal::new(TestBackend::new(w, h)).expect("term3");
+            app.draw(&mut term3).expect("draw pending/error drawer");
+            let txt3 = buffer_text(&term3);
+            assert!(
+                txt3.contains("[sending…]"),
+                "pending badge missing at {w}x{h} light={light}: {txt3}"
+            );
+            assert!(
+                txt3.contains("Error: HTTP 500 server error"),
+                "error row missing at {w}x{h} light={light}: {txt3}"
+            );
+        }
+    }
+}
+
+#[test]
+fn attention_drawer_shows_notice_custom_action_and_kind_hints() {
+    let mut app = App::new_demo(test_cap());
+    app.state.set_attention_snapshot(vec![
+        pf_core::AttentionItem {
+            id: "att_notice_act".into(),
+            kind: pf_core::AttentionKind::Notice,
+            title: "Worker stalled".into(),
+            body: "Click retry to resume.".into(),
+            action: Some(serde_json::json!({
+                "label": "Retry",
+                "kind": "retry_thread",
+                "target": "thr_1"
+            })),
+            created_at: "2026-01-01T00:00:00Z".into(),
+            ..Default::default()
+        },
+        pf_core::AttentionItem {
+            id: "att_sec".into(),
+            kind: pf_core::AttentionKind::Secret,
+            title: "Token".into(),
+            created_at: "2026-01-01T00:01:00Z".into(),
+            ..Default::default()
+        },
+    ]);
+    app.attention_open = true;
+    app.attention_selected = 0; // Secret sorts first
+    let mut term = Terminal::new(TestBackend::new(80, 24)).expect("term");
+    app.draw(&mut term).expect("draw secret");
+    assert!(buffer_text(&term).contains("s enter secret · d discuss"));
+
+    app.attention_selected = 1; // Notice with action
+    let mut term2 = Terminal::new(TestBackend::new(80, 24)).expect("term2");
+    app.draw(&mut term2).expect("draw notice");
+    let txt2 = buffer_text(&term2);
+    assert!(txt2.contains("Enter: Retry"), "{txt2}");
+    assert!(
+        txt2.contains("Enter Retry · x dismiss · d discuss"),
+        "{txt2}"
+    );
+}
+
+#[test]
+fn discuss_tether_own_row_no_overlap() {
+    let mut app = App::new_demo(test_cap());
+    app.attention_open = true;
+    app.handle_term_event(Event::Key(crossterm::event::KeyEvent::new(
+        crossterm::event::KeyCode::Char('d'),
+        crossterm::event::KeyModifiers::NONE,
+    )));
+    assert!(app.discuss_attached.is_some());
+    app.composer.draft = "k".into();
+    let mut term = Terminal::new(TestBackend::new(80, 24)).expect("term");
+    app.draw(&mut term).expect("draw");
+    let txt = buffer_text(&term);
+    assert!(txt.contains("Discussing:"), "{txt}");
+    assert!(txt.contains("k▌"), "typed input must render cleanly: {txt}");
+    assert!(
+        !txt.contains("k▌scussing"),
+        "tether overlapped draft: {txt}"
+    );
+}
+
+#[test]
+fn empty_queue_discuss_shows_pill_and_draft_on_distinct_rows_dark_and_light() {
+    for (w, h) in [(80, 24), (46, 24)] {
+        for light in [false, true] {
+            let mut app = App::new_demo(test_cap());
+            if light {
+                app.theme = app.theme.toggle();
+            }
+            app.state.queue.clear();
+            assert!(app.state.visible_main_queue().is_empty());
+
+            app.attention_open = true;
+            app.handle_term_event(Event::Key(KeyEvent::new(
+                KeyCode::Char('d'),
+                KeyModifiers::NONE,
+            )));
+            assert!(app.discuss_attached.is_some());
+            app.composer.draft = "hello world".into();
+
+            let mut term = Terminal::new(TestBackend::new(w, h)).expect("term");
+            app.draw(&mut term).expect("draw empty-queue discuss");
+            let txt = buffer_text(&term);
+            let lines: Vec<&str> = txt.lines().collect();
+
+            let dock_row = lines
+                .iter()
+                .position(|l| l.contains("● 4 Attention"))
+                .unwrap_or_else(|| panic!("dock missing at {w}x{h} light={light}:\n{txt}"));
+            let pill_row = lines
+                .iter()
+                .position(|l| l.contains("Discussing:") && l.contains("(Esc to clear)"))
+                .unwrap_or_else(|| panic!("discuss pill missing at {w}x{h} light={light}:\n{txt}"));
+            let draft_row = lines
+                .iter()
+                .position(|l| l.contains("hello world▌"))
+                .unwrap_or_else(|| {
+                    panic!("typed draft+cursor missing at {w}x{h} light={light}:\n{txt}")
+                });
+
+            assert!(
+                dock_row < pill_row && pill_row < draft_row,
+                "expected dock < pill < draft at {w}x{h} light={light}, got dock={dock_row} pill={pill_row} draft={draft_row}:\n{txt}"
+            );
+        }
+    }
+}
+
+#[test]
+fn dock_and_queue_coexist_with_optical_padding_and_flush_drawer() {
+    for (w, h, expected_hint) in [
+        (80, 24, "[Ctrl+A open]"),
+        (140, 40, "[Ctrl+A open · d discuss]"),
+    ] {
+        let mut app = App::new_demo(test_cap());
+        assert_eq!(app.state.visible_main_queue().len(), 1);
+
+        let mut term = Terminal::new(TestBackend::new(w, h)).expect("term");
+        app.draw(&mut term).expect("draw dock+queue");
+        let txt = buffer_text(&term);
+        let lines: Vec<&str> = txt.lines().collect();
+
+        let dock_row = lines
+            .iter()
+            .position(|l| l.contains("● 4 Attention") && l.contains(expected_hint))
+            .unwrap_or_else(|| panic!("dock missing at {w}x{h}:\n{txt}"));
+        let queue_row = lines
+            .iter()
+            .position(|l| l.contains("Queued (1):"))
+            .unwrap_or_else(|| panic!("Queued (1) hidden by dock at {w}x{h}:\n{txt}"));
+        assert!(
+            lines[queue_row].contains("  [Alt+X send · Alt+K drop] "),
+            "Queued (1) suffix clipped or missing trailing pad at {w}x{h}: {:?}",
+            lines[queue_row]
+        );
+        assert!(
+            dock_row < queue_row,
+            "dock must render above Queued (1) at {w}x{h}: dock={dock_row} queue={queue_row}"
+        );
+
+        // Optical 1-space leading/trailing padding aligns with Main / Queued (1) / footer.
+        let content_x = if w >= 80 { 28 } else { 0 };
+        let dock_slice = &lines[dock_row][lines[dock_row]
+            .char_indices()
+            .nth(content_x)
+            .map(|(i, _)| i)
+            .unwrap_or(0)..];
+        assert!(
+            dock_slice.starts_with(" ● 4 Attention"),
+            "missing 1-space leading pad at {w}x{h}: {dock_slice:?}"
+        );
+        assert!(
+            dock_slice.ends_with(&format!("{expected_hint} ")),
+            "missing 1-space trailing pad at {w}x{h}: {dock_slice:?}"
+        );
+
+        // Open drawer: sits flush right above the dock with Queued (1) intact below.
+        if w == 80 && h == 24 {
+            app.attention_open = true;
+            let mut term2 = Terminal::new(TestBackend::new(w, h)).expect("term2");
+            app.draw(&mut term2).expect("draw open drawer");
+            let txt2 = buffer_text(&term2);
+            let lines2: Vec<&str> = txt2.lines().collect();
+            let drawer_bottom_row = lines2
+                .iter()
+                .rposition(|l| l.contains('└') && l.contains('┘'))
+                .unwrap_or_else(|| panic!("drawer bottom border missing:\n{txt2}"));
+            let dock_row2 = lines2
+                .iter()
+                .position(|l| l.contains("● 4 Attention") && l.contains(expected_hint))
+                .unwrap_or_else(|| panic!("dock occluded by drawer:\n{txt2}"));
+            let queue_row2 = lines2
+                .iter()
+                .position(|l| l.contains("Queued (1):"))
+                .unwrap_or_else(|| panic!("Queued (1) occluded by drawer:\n{txt2}"));
+            assert_eq!(
+                drawer_bottom_row + 1,
+                dock_row2,
+                "drawer must sit flush above dock (no gap, no overlap): bottom={drawer_bottom_row} dock={dock_row2}\n{txt2}"
+            );
+            assert!(
+                dock_row2 < queue_row2,
+                "dock must sit above Queued (1): dock={dock_row2} queue={queue_row2}\n{txt2}"
+            );
+        }
+    }
+}
+
+#[test]
+fn discuss_pill_keeps_esc_to_clear_untruncated_for_100_char_title() {
+    let long_title = "X".repeat(100);
+    for (w, h) in [(80, 24), (46, 24)] {
+        let mut app = App::new_demo(test_cap());
+        app.state.queue.clear();
+        app.state
+            .set_attention_snapshot(vec![pf_core::AttentionItem {
+                id: "att_long".into(),
+                kind: pf_core::AttentionKind::Approval,
+                title: long_title.clone(),
+                created_at: "2026-01-01T00:00:00Z".into(),
+                ..Default::default()
+            }]);
+        app.attention_open = true;
+        app.handle_term_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('d'),
+            KeyModifiers::NONE,
+        )));
+        app.composer.draft = "check".into();
+
+        let mut term = Terminal::new(TestBackend::new(w, h)).expect("term");
+        app.draw(&mut term).expect("draw long discuss title");
+        let txt = buffer_text(&term);
+        assert!(
+            txt.contains("Discussing:") && txt.contains(" (Esc to clear)"),
+            "expected untruncated (Esc to clear) at {w}x{h}:\n{txt}"
+        );
+        assert!(
+            txt.contains("… (Esc to clear)"),
+            "expected title ellipsis immediately before (Esc to clear) at {w}x{h}:\n{txt}"
+        );
+        assert!(
+            txt.contains("check▌"),
+            "draft+cursor must remain visible with long discuss title at {w}x{h}:\n{txt}"
+        );
+    }
+}
+
+#[test]
+fn attention_drawer_occludes_kitty_media_slots_on_library_and_design_reader() {
+    use pf_core::{LibraryViewMode, MainSurface};
+
+    let mut app = App::new_demo(test_cap());
+    let mut term = Terminal::new(TestBackend::new(120, 32)).expect("term");
+
+    // 1. Library Grid
+    app.state.main_surface = MainSurface::Library;
+    app.library_ui.view_mode = LibraryViewMode::Grid;
+    app.draw(&mut term).expect("library grid unoccluded");
+    assert!(
+        !app.last_layout
+            .as_ref()
+            .expect("layout")
+            .media_slots
+            .is_empty(),
+        "Library Grid must reserve media slots when Attention Drawer is closed"
+    );
+    app.attention_open = true;
+    app.draw(&mut term).expect("library grid occluded");
+    assert!(
+        app.last_layout
+            .as_ref()
+            .expect("layout")
+            .media_slots
+            .is_empty(),
+        "Attention Drawer must clear Kitty media slots on Library Grid"
+    );
+
+    // 2. Design Reader
+    app.attention_open = false;
+    app.open_design("des_shell");
+    app.draw(&mut term).expect("design reader unoccluded");
+    let had_design_slots = !app
+        .last_layout
+        .as_ref()
+        .expect("layout")
+        .media_slots
+        .is_empty();
+    assert!(
+        had_design_slots,
+        "Design Reader must reserve media slots when Attention Drawer is closed"
+    );
+    app.attention_open = true;
+    app.draw(&mut term).expect("design reader occluded");
+    assert!(
+        app.last_layout
+            .as_ref()
+            .expect("layout")
+            .media_slots
+            .is_empty(),
+        "Attention Drawer must clear Kitty media slots on Design Reader"
+    );
+}

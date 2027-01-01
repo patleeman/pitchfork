@@ -5,13 +5,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use pf_core::{
-    ApprovalRecord, ApprovalsResponse, CreateTopicRequest, DesignComment, DesignDetail,
-    HealthResponse, InboxSnapshot, LedgerResponse, LibraryResponse, ModelsResponse, PageComment,
-    PageDetail, ProvidersResponse, QueueResponse, SendMessageRequest, SendMessageResponse,
-    SendReviewRequest, SendReviewResponse, SkillsResponse, SnapshotResponse, ThreadRecord,
-    ThreadsResponse, Topic, TopicEnvelope, TopicHubResponse, TopicMergeResponse, TopicPatch,
-    TopicsResponse, WikiCullBatch, WikiCullResponse, WikiNodeResponse, WikiTreeResponse,
-    WikiUsageResponse, WikiUsageStats,
+    ApprovalRecord, ApprovalsResponse, AttentionItem, AttentionKind, AttentionSnapshot,
+    CreateTopicRequest, DesignComment, DesignDetail, HealthResponse, LedgerResponse,
+    LibraryResponse, ModelsResponse, PageComment, PageDetail, ProvidersResponse, QueueResponse,
+    SendMessageRequest, SendMessageResponse, SendReviewRequest, SendReviewResponse, SkillsResponse,
+    SnapshotResponse, ThreadRecord, ThreadsResponse, Topic, TopicEnvelope, TopicHubResponse,
+    TopicMergeResponse, TopicPatch, TopicsResponse, WikiCullBatch, WikiCullResponse,
+    WikiNodeResponse, WikiTreeResponse, WikiUsageResponse, WikiUsageStats,
 };
 use reqwest::{Client, Method, RequestBuilder, StatusCode};
 use serde::Serialize;
@@ -447,10 +447,81 @@ impl FkdClient {
             .await
     }
 
-    // --- Inbox / Approvals ---
+    // --- Attention (unified queue; live ops: answer/approve/ack/action/secret) ---
 
-    pub async fn inbox(&self) -> Result<InboxSnapshot, ClientError> {
-        self.get("/api/v1/inbox").await
+    pub async fn list_attention(&self) -> Result<AttentionSnapshot, ClientError> {
+        self.get("/api/v1/attention?status=open").await
+    }
+    /// Resolve by kind: decision->answer, approval->approve, secret->secret, notice->ack.
+    /// `choice` is an option id (decision) or decision string (approval); `text` free text.
+    pub async fn resolve_attention(
+        &self,
+        item: &AttentionItem,
+        choice: Option<&str>,
+        text: Option<&str>,
+    ) -> Result<AttentionItem, ClientError> {
+        let id = encode_segment(&item.id);
+        let (path, body) = match item.kind {
+            AttentionKind::Decision => {
+                let mut b = serde_json::json!({});
+                if let Some(c) = choice {
+                    b["optionId"] = serde_json::json!(c);
+                }
+                if let Some(t) = text {
+                    b["text"] = serde_json::json!(t);
+                }
+                (format!("/api/v1/attention/{id}/answer"), b)
+            }
+            AttentionKind::Approval => {
+                let d = choice.unwrap_or("allow");
+                (
+                    format!("/api/v1/attention/{id}/approve"),
+                    serde_json::json!({"decision": d}),
+                )
+            }
+            AttentionKind::Secret => {
+                let v = text.ok_or_else(|| ClientError::Invalid("secret value required".into()))?;
+                (
+                    format!("/api/v1/attention/{id}/secret"),
+                    serde_json::json!({"value": v}),
+                )
+            }
+            AttentionKind::Notice => (format!("/api/v1/attention/{id}/ack"), serde_json::json!({})),
+        };
+        let v: serde_json::Value = self.post_json(&path, &body).await?;
+        serde_json::from_value(v.get("item").cloned().unwrap_or(v)).map_err(ClientError::Json)
+    }
+    /// Submit strictly to /secret for the pinned id — never /answer.
+    pub async fn submit_secret(&self, id: &str, value: &str) -> Result<AttentionItem, ClientError> {
+        if value.is_empty() {
+            return Err(ClientError::Invalid("secret value required".into()));
+        }
+        let v: serde_json::Value = self
+            .post_json(
+                &format!("/api/v1/attention/{}/secret", encode_segment(id)),
+                &serde_json::json!({"value": value}),
+            )
+            .await?;
+        serde_json::from_value(v.get("item").cloned().unwrap_or(v)).map_err(ClientError::Json)
+    }
+    pub async fn post_attention_action(&self, id: &str) -> Result<AttentionItem, ClientError> {
+        let v: serde_json::Value = self
+            .post_json(
+                &format!("/api/v1/attention/{}/action", encode_segment(id)),
+                &serde_json::json!({}),
+            )
+            .await?;
+        serde_json::from_value(v.get("item").cloned().unwrap_or(v)).map_err(ClientError::Json)
+    }
+    pub async fn dismiss_attention(&self, id: &str) -> Result<AttentionItem, ClientError> {
+        // Live dismiss = ack (notice acknowledgement).
+        let v: serde_json::Value = self
+            .post_json(
+                &format!("/api/v1/attention/{}/ack", encode_segment(id)),
+                &serde_json::json!({}),
+            )
+            .await?;
+        serde_json::from_value(v.get("item").cloned().unwrap_or(v)).map_err(ClientError::Json)
     }
 
     pub async fn approvals(&self, status: Option<&str>) -> Result<ApprovalsResponse, ClientError> {

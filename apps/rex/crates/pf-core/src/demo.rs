@@ -20,6 +20,62 @@ pub fn load_demo_state() -> AppState {
     state.base_url = "http://localhost:4790".to_string();
     state.wiki_commit = "a1b2c3d4e5f6".to_string();
     state.last_seen_seq = Some(4);
+    state.set_attention_snapshot(vec![
+        crate::attention::AttentionItem {
+            id: "att_demo_decision".into(),
+            kind: crate::attention::AttentionKind::Decision,
+            title: "Ship the Rex shell?".into(),
+            body: "Pick a release track.".into(),
+            options: Some(vec![
+                crate::attention::AttentionOption {
+                    id: "stable".into(),
+                    label: "Stable".into(),
+                    detail: None,
+                    style: None,
+                },
+                crate::attention::AttentionOption {
+                    id: "beta".into(),
+                    label: "Beta".into(),
+                    detail: None,
+                    style: None,
+                },
+            ]),
+            created_at: "2026-12-30T21:40:00Z".into(),
+            ..Default::default()
+        },
+        crate::attention::AttentionItem {
+            id: "att_demo_approval".into(),
+            kind: crate::attention::AttentionKind::Approval,
+            title: "Approve deploy".into(),
+            body: "Deploy the demo build.".into(),
+            blocking: true,
+            created_at: "2026-12-30T21:41:00Z".into(),
+            ..Default::default()
+        },
+        crate::attention::AttentionItem {
+            id: "att_demo_secret".into(),
+            kind: crate::attention::AttentionKind::Secret,
+            title: "API key needed".into(),
+            body: "Provide the demo API key.".into(),
+            secret_meta: Some(crate::attention::AttentionSecretMeta {
+                name: "DEMO_API_KEY".into(),
+                hint: Some("starts with demo_".into()),
+                key: None,
+                env_file: None,
+                inject_threads: true,
+            }),
+            created_at: "2026-12-30T21:42:00Z".into(),
+            ..Default::default()
+        },
+        crate::attention::AttentionItem {
+            id: "att_demo_notice".into(),
+            kind: crate::attention::AttentionKind::Notice,
+            title: "Benchmark baseline ready".into(),
+            body: "Baseline results are in.".into(),
+            created_at: "2026-12-30T21:43:00Z".into(),
+            ..Default::default()
+        },
+    ]);
 
     let now_ts = "2026-12-30T21:45:00Z";
     state.topics = vec![

@@ -18,6 +18,8 @@ pub enum ClientError {
 
     #[error("WebSocket error: {0}")]
     WebSocket(String),
+    #[error("Invalid request: {0}")]
+    Invalid(String),
 
     #[error("Stale response discarded (generation {got} != {expected})")]
     StaleGeneration { got: u64, expected: u64 },

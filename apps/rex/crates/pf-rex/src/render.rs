@@ -10,6 +10,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 
+use crate::ui::attention::{render_attention_drawer, render_dock};
 use crate::ui::composer::{ComposerState, render_composer, render_model_picker_popup};
 use crate::ui::inbox::render_inbox_drawer;
 use crate::ui::library::{LibraryUiState, render_library_view};
@@ -40,6 +41,10 @@ pub struct RenderView<'a> {
     pub narrow_drawer_open: bool,
     pub inbox_open: bool,
     pub inbox_selected: usize,
+    pub attention_open: bool,
+    pub attention_selected: usize,
+    pub secret_entry: Option<(String, String)>,
+    pub discuss_attached: Option<String>,
     pub new_project_open: bool,
     pub new_project_title: &'a str,
     pub new_project_delegated: bool,
@@ -121,22 +126,45 @@ pub fn render_app(frame: &mut Frame, view: &RenderView<'_>) -> FrameLayout {
     };
 
     let show_composer = view.state.main_surface == MainSurface::Main;
-    let (surface_area, composer_area) = if show_composer {
-        let composer_h = if !view.state.visible_main_queue().is_empty() && content_area.height >= 16
-        {
+    let (surface_area, dock_area, composer_area) = if show_composer {
+        let has_attention = !view.state.open_attention_items().is_empty();
+        let dock_h: u16 = if has_attention && content_area.height >= 6 {
+            1
+        } else {
+            0
+        };
+        let has_queue = !view.state.visible_main_queue().is_empty() && content_area.height >= 16;
+        let has_discuss = view.discuss_attached.is_some();
+        let base_composer_h: u16 = if has_queue {
             5
         } else if content_area.height < 14 {
             3
         } else {
             4
         };
+        let discuss_h: u16 = if has_discuss { 1 } else { 0 };
+        let composer_h = (base_composer_h + discuss_h)
+            .min(content_area.height.saturating_sub(dock_h + 1))
+            .max(1);
         let split = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([Constraint::Min(1), Constraint::Length(composer_h)])
+            .constraints(if dock_h > 0 {
+                vec![
+                    Constraint::Min(1),
+                    Constraint::Length(1),
+                    Constraint::Length(composer_h),
+                ]
+            } else {
+                vec![Constraint::Min(1), Constraint::Length(composer_h)]
+            })
             .split(content_area);
-        (split[0], Some(split[1]))
+        if dock_h > 0 {
+            (split[0], Some(split[1]), Some(split[2]))
+        } else {
+            (split[0], None, Some(split[1]))
+        }
     } else {
-        (content_area, None)
+        (content_area, None, None)
     };
 
     let mut wiki_hits: Vec<WikiTreeHit> = Vec::new();
@@ -218,12 +246,23 @@ pub fn render_app(frame: &mut Frame, view: &RenderView<'_>) -> FrameLayout {
         }
     };
 
+    if let Some(da) = dock_area {
+        render_dock(frame, da, view.state, view.theme);
+    }
     if let Some(ca) = composer_area {
-        render_composer(frame, ca, view.state, view.composer, view.theme);
+        render_composer(
+            frame,
+            ca,
+            view.state,
+            view.composer,
+            view.theme,
+            view.discuss_attached.as_deref(),
+        );
     }
 
     // Clear media slots whenever an opaque modal/drawer occludes the workspace
     let occluded = view.inbox_open
+        || view.attention_open
         || view.new_project_open
         || view.help_open
         || view.composer.model_picker_open
@@ -261,6 +300,17 @@ pub fn render_app(frame: &mut Frame, view: &RenderView<'_>) -> FrameLayout {
         );
     }
 
+    if view.attention_open {
+        render_attention_drawer(
+            frame,
+            workspace,
+            dock_area.map(|d| d.y),
+            view.state,
+            view.attention_selected,
+            view.secret_entry.as_ref().map(|(_, b)| b.as_str()),
+            view.theme,
+        );
+    }
     if view.inbox_open {
         render_inbox_drawer(
             frame,

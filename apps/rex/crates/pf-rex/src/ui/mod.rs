@@ -1,3 +1,4 @@
+pub mod attention;
 pub mod composer;
 pub mod inbox;
 pub mod library;

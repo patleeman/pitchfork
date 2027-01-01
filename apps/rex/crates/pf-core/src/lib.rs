@@ -1,6 +1,7 @@
 //! Pure domain models, reducers, timeline derivation, ledger tree builder,
 //! model effort grouping, skill autocomplete, and neutral demo fixtures for Pitchfork.
 
+pub mod attention;
 pub mod demo;
 pub mod format;
 pub mod ledger_tree;
@@ -12,6 +13,7 @@ pub mod state;
 pub mod timeline;
 pub mod types;
 
+pub use attention::*;
 pub use format::{
     ClockCache, compact_tokens, format_wiki_breadcrumb, format_wiki_display_name, parse_iso_ms,
     plain_truncate, relative_time, sanitize_ledger_text, short_sha, strip_markdown_excerpt,

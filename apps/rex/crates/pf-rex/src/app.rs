@@ -99,6 +99,19 @@ pub enum AsyncAction {
         generation: u64,
         id: String,
     },
+    AttentionLoaded {
+        generation: u64,
+        items: Vec<pf_core::AttentionItem>,
+    },
+    AttentionResolved {
+        generation: u64,
+        item: Box<pf_core::AttentionItem>,
+    },
+    AttentionFailed {
+        generation: u64,
+        id: String,
+        error: String,
+    },
     LibraryLoaded {
         generation: u64,
         seq: u64,
@@ -232,6 +245,10 @@ pub struct App {
     pub narrow_drawer_open: bool,
     pub inbox_open: bool,
     pub inbox_selected: usize,
+    pub attention_open: bool,
+    pub attention_selected: usize,
+    pub discuss_attached: Option<String>,
+    pub secret_entry: Option<(String, String)>,
     pub new_project_open: bool,
     pub new_project_title: String,
     pub new_project_delegated: bool,
@@ -281,6 +298,10 @@ impl App {
             narrow_drawer_open: false,
             inbox_open: false,
             inbox_selected: 0,
+            attention_open: false,
+            attention_selected: 0,
+            discuss_attached: None,
+            secret_entry: None,
             new_project_open: false,
             new_project_title: String::new(),
             new_project_delegated: false,
@@ -343,6 +364,9 @@ impl App {
             );
         }
 
+        if let Ok(snap) = client.list_attention().await {
+            state.set_attention_snapshot(snap.items);
+        }
         if let Ok(topics) = client.topics(true).await {
             state.topics = topics.topics;
         }
@@ -397,6 +421,10 @@ impl App {
             narrow_drawer_open: false,
             inbox_open: false,
             inbox_selected: 0,
+            attention_open: false,
+            attention_selected: 0,
+            discuss_attached: None,
+            secret_entry: None,
             new_project_open: false,
             new_project_title: String::new(),
             new_project_delegated: false,
@@ -475,6 +503,10 @@ impl App {
                 narrow_drawer_open: self.narrow_drawer_open,
                 inbox_open: self.inbox_open,
                 inbox_selected: self.inbox_selected,
+                attention_open: self.attention_open,
+                attention_selected: self.attention_selected,
+                secret_entry: self.secret_entry.clone(),
+                discuss_attached: self.discuss_attached.clone(),
                 new_project_open: self.new_project_open,
                 new_project_title: &self.new_project_title,
                 new_project_delegated: self.new_project_delegated,
@@ -838,6 +870,7 @@ impl App {
                         WsNotification::Connected { generation, .. } if generation == active_gen => {
                             self.active_resync = None;
                             self.state.ws_state = Some(WsState::Open);
+                            self.refresh_attention();
                             dirty_render = true;
                         }
                         WsNotification::Disconnected { generation, .. } if generation == active_gen => {
@@ -856,6 +889,7 @@ impl App {
                             resync_id,
                             after_seq,
                         } if generation == active_gen => {
+                            self.refresh_attention();
                             if let Some(client) = self.client.clone() {
                                 self.set_active_resync(generation, connection_id, resync_id);
                                 let tx = self.action_tx.clone();
@@ -957,6 +991,24 @@ impl App {
                     resync_id,
                     after_seq,
                 });
+            }
+            AsyncAction::AttentionLoaded { generation, items } if generation == active_gen => {
+                self.state.set_attention_snapshot(items);
+            }
+            AsyncAction::AttentionResolved { generation, item } if generation == active_gen => {
+                self.state.apply_attention_item(*item, true);
+            }
+            AsyncAction::AttentionFailed {
+                generation,
+                id,
+                error,
+            } if generation == active_gen => {
+                self.state.clear_attention_pending(&id);
+                self.state.attention_error = Some(error.clone());
+                self.state.notify(
+                    format!("Attention action failed: {error}"),
+                    ToastLevel::Error,
+                );
             }
             AsyncAction::ApprovalResolved {
                 generation,
@@ -1603,6 +1655,10 @@ impl App {
             return;
         }
 
+        if self.attention_open {
+            self.handle_attention_key(key);
+            return;
+        }
         if self.inbox_open {
             self.handle_inbox_key(key);
             return;
@@ -1650,7 +1706,11 @@ impl App {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {
                 KeyCode::Char('a') => {
-                    self.inbox_open = !self.inbox_open;
+                    self.attention_open = !self.attention_open;
+                    if !self.attention_open {
+                        self.secret_entry = None;
+                        self.state.attention_error = None;
+                    }
                     return;
                 }
                 KeyCode::Char('b') => {
@@ -1937,6 +1997,7 @@ impl App {
                 self.composer.split_menu_open = false;
                 self.narrow_drawer_open = false;
                 self.state.toast = None;
+                self.discuss_attached = None;
             }
             _ => {
                 if let Some(c) = is_plain_char(key) {
@@ -3261,6 +3322,307 @@ impl App {
         }
     }
 
+    fn refresh_attention(&self) {
+        if let Some(client) = self.client.clone() {
+            let generation = client.current_generation();
+            let tx = self.action_tx.clone();
+            tokio::spawn(async move {
+                if let Ok(snap) = client.list_attention().await {
+                    let _ = tx.send(AsyncAction::AttentionLoaded {
+                        generation,
+                        items: snap.items,
+                    });
+                }
+            });
+        }
+    }
+    fn handle_attention_key(&mut self, key: KeyEvent) {
+        // Ctrl+A while open = toggle-close (never an approval shortcut).
+        if key.code == KeyCode::Char('a') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            self.attention_open = false;
+            self.secret_entry = None;
+            self.state.attention_error = None;
+            return;
+        }
+        if self.secret_entry.is_some() {
+            match key.code {
+                KeyCode::Esc => {
+                    self.secret_entry = None;
+                    self.state.attention_error = None;
+                }
+                KeyCode::Enter => {
+                    let Some((pinned_id, value)) = self.secret_entry.as_ref().cloned() else {
+                        return;
+                    };
+                    if self.state.attention_pending.contains(&pinned_id) {
+                        return;
+                    }
+                    if value.is_empty() {
+                        self.state.attention_error = Some("Secret value required.".to_string());
+                        return;
+                    }
+                    self.secret_entry = None;
+                    self.state.attention_error = None;
+                    // Verify pinned id still open + Secret by id, never by index.
+                    let still = self
+                        .state
+                        .open_attention_items()
+                        .into_iter()
+                        .find(|i| i.id == pinned_id)
+                        .filter(|i| i.kind == pf_core::AttentionKind::Secret);
+                    if still.is_none() {
+                        let msg = "Secret item no longer open; not sent.".to_string();
+                        self.state.attention_error = Some(msg.clone());
+                        self.state.notify(msg, ToastLevel::Error);
+                        return;
+                    }
+                    if let Some(client) = self.client.clone() {
+                        self.state.mark_attention_pending(&pinned_id);
+                        self.attention_open = false;
+                        let generation = client.current_generation();
+                        let tx = self.action_tx.clone();
+                        tokio::spawn(async move {
+                            match client.submit_secret(&pinned_id, &value).await {
+                                Ok(item) => {
+                                    let _ = tx.send(AsyncAction::AttentionResolved {
+                                        generation,
+                                        item: Box::new(item),
+                                    });
+                                }
+                                Err(err) => {
+                                    let _ = tx.send(AsyncAction::AttentionFailed {
+                                        generation,
+                                        id: pinned_id,
+                                        error: err.to_string(),
+                                    });
+                                }
+                            }
+                        });
+                    } else {
+                        self.attention_open = false;
+                        self.state.notify(
+                            "Offline: connect to a daemon to submit secrets.".to_string(),
+                            ToastLevel::Info,
+                        );
+                    }
+                }
+                KeyCode::Backspace => {
+                    if let Some((_, b)) = self.secret_entry.as_mut() {
+                        b.pop();
+                    }
+                }
+                KeyCode::Char(c) if key.modifiers.is_empty() => {
+                    if let Some((_, b)) = self.secret_entry.as_mut() {
+                        b.push(c);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        let items = self.state.open_attention_items();
+        let sel = if items.is_empty() {
+            0
+        } else {
+            self.attention_selected.min(items.len() - 1)
+        };
+        let plain = key.modifiers.is_empty();
+        match key.code {
+            KeyCode::Esc => {
+                self.attention_open = false;
+                self.secret_entry = None;
+                self.state.attention_error = None;
+            }
+            KeyCode::Down if !items.is_empty() => {
+                self.attention_selected = (sel + 1) % items.len();
+            }
+            KeyCode::Up if !items.is_empty() => {
+                self.attention_selected = sel.checked_sub(1).unwrap_or(items.len() - 1);
+            }
+            KeyCode::Char('d') if plain && !items.is_empty() => {
+                let it = items[sel].clone();
+                self.discuss_attached = Some(it.id);
+                self.state.attention_error = None;
+                self.attention_open = false;
+            }
+            // ack only for non-blocking notices
+            KeyCode::Char('x')
+                if plain
+                    && items.get(sel).is_some_and(|i| {
+                        i.kind == pf_core::AttentionKind::Notice && !i.blocking
+                    }) =>
+            {
+                let it = items[sel].clone();
+                if self.state.attention_pending.contains(&it.id) {
+                    return;
+                }
+                self.state.attention_error = None;
+                if let Some(client) = self.client.clone() {
+                    self.state.mark_attention_pending(&it.id);
+                    let generation = client.current_generation();
+                    let tx = self.action_tx.clone();
+                    tokio::spawn(async move {
+                        match client.dismiss_attention(&it.id).await {
+                            Ok(item) => {
+                                let _ = tx.send(AsyncAction::AttentionResolved {
+                                    generation,
+                                    item: Box::new(item),
+                                });
+                            }
+                            Err(err) => {
+                                let _ = tx.send(AsyncAction::AttentionFailed {
+                                    generation,
+                                    id: it.id,
+                                    error: err.to_string(),
+                                });
+                            }
+                        }
+                    });
+                } else {
+                    self.state.notify(
+                        "Offline: connect to a daemon to dismiss notices.".to_string(),
+                        ToastLevel::Info,
+                    );
+                }
+            }
+            // Execute backend `item.action` via POST /api/v1/attention/:id/action
+            KeyCode::Enter
+                if plain
+                    && items
+                        .get(sel)
+                        .is_some_and(crate::ui::attention::can_trigger_action) =>
+            {
+                let it = items[sel].clone();
+                if self.state.attention_pending.contains(&it.id) {
+                    return;
+                }
+                self.state.attention_error = None;
+                if let Some(client) = self.client.clone() {
+                    self.state.mark_attention_pending(&it.id);
+                    let generation = client.current_generation();
+                    let tx = self.action_tx.clone();
+                    tokio::spawn(async move {
+                        match client.post_attention_action(&it.id).await {
+                            Ok(item) => {
+                                let _ = tx.send(AsyncAction::AttentionResolved {
+                                    generation,
+                                    item: Box::new(item),
+                                });
+                            }
+                            Err(err) => {
+                                let _ = tx.send(AsyncAction::AttentionFailed {
+                                    generation,
+                                    id: it.id,
+                                    error: err.to_string(),
+                                });
+                            }
+                        }
+                    });
+                } else {
+                    self.state.notify(
+                        "Offline: connect to a daemon to run attention actions.".to_string(),
+                        ToastLevel::Info,
+                    );
+                }
+            }
+            KeyCode::Char('s')
+                if plain
+                    && items
+                        .get(sel)
+                        .is_some_and(|i| i.kind == pf_core::AttentionKind::Secret) =>
+            {
+                let id = items[sel].id.clone();
+                if self.state.attention_pending.contains(&id) {
+                    return;
+                }
+                self.state.attention_error = None;
+                self.secret_entry = Some((id, String::new()));
+            }
+            KeyCode::Char(c @ ('a' | 'n' | 'S' | 'e'))
+                if (plain || (c == 'S' && key.modifiers == KeyModifiers::SHIFT))
+                    && items
+                        .get(sel)
+                        .is_some_and(|i| i.kind == pf_core::AttentionKind::Approval) =>
+            {
+                let decision = match c {
+                    'a' => "allow",
+                    'S' | 'e' => "allow_session",
+                    _ => "deny",
+                };
+                let it = items[sel].clone();
+                if self.state.attention_pending.contains(&it.id) {
+                    return;
+                }
+                self.state.attention_error = None;
+                if let Some(client) = self.client.clone() {
+                    self.state.mark_attention_pending(&it.id);
+                    let generation = client.current_generation();
+                    let tx = self.action_tx.clone();
+                    tokio::spawn(async move {
+                        match client.resolve_attention(&it, Some(decision), None).await {
+                            Ok(item) => {
+                                let _ = tx.send(AsyncAction::AttentionResolved {
+                                    generation,
+                                    item: Box::new(item),
+                                });
+                            }
+                            Err(err) => {
+                                let _ = tx.send(AsyncAction::AttentionFailed {
+                                    generation,
+                                    id: it.id,
+                                    error: err.to_string(),
+                                });
+                            }
+                        }
+                    });
+                } else {
+                    self.state.notify(
+                        "Offline: connect to a daemon to resolve approvals.".to_string(),
+                        ToastLevel::Info,
+                    );
+                }
+            }
+            KeyCode::Char(c @ '1'..='4') if plain && !items.is_empty() => {
+                let it = items[sel].clone();
+                let n = (c as u8 - b'1') as usize;
+                if let Some(opt) = it.options.as_ref().and_then(|o| o.get(n)).cloned() {
+                    if self.state.attention_pending.contains(&it.id) {
+                        return;
+                    }
+                    self.state.attention_error = None;
+                    if let Some(client) = self.client.clone() {
+                        self.state.mark_attention_pending(&it.id);
+                        let generation = client.current_generation();
+                        let tx = self.action_tx.clone();
+                        tokio::spawn(async move {
+                            match client.resolve_attention(&it, Some(&opt.id), None).await {
+                                Ok(item) => {
+                                    let _ = tx.send(AsyncAction::AttentionResolved {
+                                        generation,
+                                        item: Box::new(item),
+                                    });
+                                }
+                                Err(err) => {
+                                    let _ = tx.send(AsyncAction::AttentionFailed {
+                                        generation,
+                                        id: it.id,
+                                        error: err.to_string(),
+                                    });
+                                }
+                            }
+                        });
+                    } else {
+                        self.state.notify(
+                            "Offline: connect to a daemon to answer decisions.".to_string(),
+                            ToastLevel::Info,
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn handle_inbox_key(&mut self, key: KeyEvent) {
         let pending_ids: Vec<String> = self
             .state
@@ -3542,6 +3904,7 @@ impl App {
         self.composer.split_menu_open = false;
 
         let topic_id = self.state.active_topic().map(|t| t.id.clone());
+        let reply_to_attention_id = self.discuss_attached.take();
         let mode_str = if queue_mode { "queue" } else { "immediate" }.to_string();
 
         if let Some(client) = self.client.clone() {
@@ -3553,6 +3916,7 @@ impl App {
                 model: self.state.selected_model.clone(),
                 reasoning_level: self.state.selected_reasoning.clone(),
                 topic_id,
+                reply_to_attention_id,
                 is_async: true,
             };
             let tx = self.action_tx.clone();
@@ -3643,4 +4007,352 @@ fn create_unique_temp_png(bytes: &[u8]) -> std::io::Result<(std::fs::File, std::
         std::io::ErrorKind::AlreadyExists,
         "could not allocate unique temp PNG file",
     ))
+}
+
+#[cfg(test)]
+mod attention_tests {
+    use super::*;
+    use pf_media::probe::{GraphicsMode, MediaCapability};
+    fn demo() -> App {
+        App::new_demo(MediaCapability {
+            mode: GraphicsMode::TextOnly,
+            terminal: String::new(),
+            in_tmux: false,
+            over_ssh: false,
+            tmux_passthrough_hint: None,
+        })
+    }
+    fn key(code: KeyCode, mods: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(code, mods)
+    }
+    #[test]
+    fn ctrl_a_twice_opens_then_closes_without_approval() {
+        let mut app = demo();
+        assert!(
+            app.state.open_attention_items().len() >= 4,
+            "demo seeds attention"
+        );
+        app.handle_key(key(KeyCode::Char('a'), KeyModifiers::CONTROL));
+        assert!(app.attention_open);
+        app.handle_key(key(KeyCode::Char('a'), KeyModifiers::CONTROL));
+        assert!(!app.attention_open);
+        // No approval resolved: demo items still open.
+        assert!(app.state.open_attention_items().len() >= 4);
+    }
+    #[test]
+    fn secret_entry_pins_id_after_reorder() {
+        let mut app = demo();
+        app.attention_open = true;
+        // Select secret item by finding its index.
+        let idx = app
+            .state
+            .open_attention_items()
+            .iter()
+            .position(|i| i.kind == pf_core::AttentionKind::Secret)
+            .expect("secret seeded");
+        app.attention_selected = idx;
+        app.handle_attention_key(key(KeyCode::Char('s'), KeyModifiers::NONE));
+        assert_eq!(
+            app.secret_entry.as_ref().map(|(id, _)| id.clone()),
+            Some("att_demo_secret".to_string())
+        );
+        // Reorder state: move secret to front via snapshot shuffle (reverse).
+        let mut items = app.state.open_attention_items();
+        items.reverse();
+        app.state.set_attention_snapshot(items);
+        for c in "abc".chars() {
+            app.handle_attention_key(key(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        assert_eq!(
+            app.secret_entry.as_ref().map(|(_, b)| b.as_str()),
+            Some("abc")
+        );
+        // Enter with no client: item stays (pending only if client present); buffer cleared.
+        app.handle_attention_key(key(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.secret_entry.is_none());
+    }
+    #[test]
+    fn discuss_tether_clears_on_esc() {
+        let mut app = demo();
+        app.attention_open = true;
+        app.handle_attention_key(key(KeyCode::Char('d'), KeyModifiers::NONE));
+        assert!(app.discuss_attached.is_some());
+        // Simulate composer Esc via handle_key (main surface text input path).
+        app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.discuss_attached.is_none());
+    }
+
+    async fn spawn_mock_attention_server(
+        status: u16,
+        body_json: String,
+    ) -> (
+        String,
+        std::sync::Arc<tokio::sync::Mutex<Vec<(String, String, String)>>>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let requests = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let req_log = requests.clone();
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let log = req_log.clone();
+                let resp_body = body_json.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let Ok(n) = sock.read(&mut buf).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let mut lines = raw.lines();
+                    let req_line = lines.next().unwrap_or("");
+                    let mut parts = req_line.split_whitespace();
+                    let method = parts.next().unwrap_or("").to_string();
+                    let path = parts.next().unwrap_or("").to_string();
+                    let body = raw
+                        .split_once("\r\n\r\n")
+                        .map(|(_, b)| b.to_string())
+                        .unwrap_or_default();
+                    log.lock().await.push((method, path, body));
+
+                    let reason = match status {
+                        200 => "OK",
+                        500 => "Internal Server Error",
+                        _ => "Status",
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        resp_body.len(),
+                        resp_body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+
+        (format!("http://{addr}"), requests)
+    }
+
+    async fn drain_one_action(app: &mut App) {
+        let act = tokio::time::timeout(Duration::from_secs(3), app.action_rx.recv())
+            .await
+            .expect("action timeout")
+            .expect("channel open");
+        app.apply_async_action(act);
+    }
+
+    #[tokio::test]
+    async fn secret_submit_after_ws_reorder_hits_only_pinned_secret_endpoint() {
+        let resolved_json = serde_json::json!({
+            "item": {
+                "id": "att_pin_secret",
+                "kind": "secret",
+                "title": "API key",
+                "status": "fulfilled",
+                "createdAt": "2026-01-01T00:00:00Z"
+            }
+        })
+        .to_string();
+        let (base_url, reqs) = spawn_mock_attention_server(200, resolved_json).await;
+        let mut app = demo();
+        app.client = Some(FkdClient::new(base_url, None).expect("client"));
+
+        let sec = pf_core::AttentionItem {
+            id: "att_pin_secret".into(),
+            kind: pf_core::AttentionKind::Secret,
+            title: "API key".into(),
+            created_at: "2026-01-01T00:00:00Z".into(),
+            ..Default::default()
+        };
+        let dec = pf_core::AttentionItem {
+            id: "att_front_decision".into(),
+            kind: pf_core::AttentionKind::Decision,
+            title: "Track?".into(),
+            urgent: true,
+            options: Some(vec![pf_core::AttentionOption {
+                id: "opt1".into(),
+                label: "Stable".into(),
+                ..Default::default()
+            }]),
+            created_at: "2026-01-01T00:01:00Z".into(),
+            ..Default::default()
+        };
+        // Start with only secret open at index 0.
+        app.state.set_attention_snapshot(vec![sec.clone()]);
+        app.attention_open = true;
+        app.attention_selected = 0;
+        app.handle_attention_key(key(KeyCode::Char('s'), KeyModifiers::NONE));
+        assert_eq!(
+            app.secret_entry.as_ref().map(|(id, _)| id.as_str()),
+            Some("att_pin_secret")
+        );
+        // Simulate WS snapshot pushing a Decision to the front (index 0) and moving secret down.
+        let mut approval_front = dec.clone();
+        approval_front.kind = pf_core::AttentionKind::Approval;
+        app.state
+            .set_attention_snapshot(vec![approval_front, dec, sec]);
+        app.attention_selected = 0;
+        for c in "topsecret".chars() {
+            app.handle_attention_key(key(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        app.handle_attention_key(key(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.state.attention_pending.contains("att_pin_secret"));
+        drain_one_action(&mut app).await;
+
+        let captured = reqs.lock().await;
+        assert_eq!(
+            captured.len(),
+            1,
+            "expected exactly 1 HTTP request: {captured:?}"
+        );
+        assert_eq!(captured[0].0, "POST");
+        assert_eq!(captured[0].1, "/api/v1/attention/att_pin_secret/secret");
+        assert!(
+            !captured[0].1.contains("/answer"),
+            "secret must never route to /answer"
+        );
+        let parsed: serde_json::Value = serde_json::from_str(&captured[0].2).expect("json body");
+        assert_eq!(parsed["value"], "topsecret");
+        assert!(!app.state.attention_pending.contains("att_pin_secret"));
+        assert!(
+            app.state
+                .open_attention_items()
+                .iter()
+                .all(|i| i.id != "att_pin_secret")
+        );
+    }
+
+    #[tokio::test]
+    async fn secret_submit_aborts_when_pinned_item_removed_before_enter() {
+        let (base_url, reqs) = spawn_mock_attention_server(200, "{}".into()).await;
+        let mut app = demo();
+        app.client = Some(FkdClient::new(base_url, None).expect("client"));
+        app.state
+            .set_attention_snapshot(vec![pf_core::AttentionItem {
+                id: "att_gone".into(),
+                kind: pf_core::AttentionKind::Secret,
+                title: "API key".into(),
+                created_at: "2026-01-01T00:00:00Z".into(),
+                ..Default::default()
+            }]);
+        app.attention_open = true;
+        app.attention_selected = 0;
+        app.handle_attention_key(key(KeyCode::Char('s'), KeyModifiers::NONE));
+        for c in "secret".chars() {
+            app.handle_attention_key(key(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        // Remove pinned item before Enter (e.g., cancelled/resolved elsewhere).
+        app.state
+            .set_attention_snapshot(vec![pf_core::AttentionItem {
+                id: "att_other_dec".into(),
+                kind: pf_core::AttentionKind::Decision,
+                title: "Other".into(),
+                created_at: "2026-01-01T00:02:00Z".into(),
+                ..Default::default()
+            }]);
+        app.handle_attention_key(key(KeyCode::Enter, KeyModifiers::NONE));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(reqs.lock().await.is_empty(), "must not send removed secret");
+        assert!(app.secret_entry.is_none());
+        assert!(app.state.attention_error.is_some());
+    }
+
+    #[tokio::test]
+    async fn pending_blocks_duplicate_submissions_and_error_clears_on_close() {
+        let (base_url, reqs) = spawn_mock_attention_server(500, r#"{"error":"boom"}"#.into()).await;
+        let mut app = demo();
+        app.client = Some(FkdClient::new(base_url, None).expect("client"));
+        let apr = pf_core::AttentionItem {
+            id: "att_dup_apr".into(),
+            kind: pf_core::AttentionKind::Approval,
+            title: "Deploy prod".into(),
+            blocking: true,
+            created_at: "2026-01-01T00:00:00Z".into(),
+            ..Default::default()
+        };
+        app.state.set_attention_snapshot(vec![apr]);
+        app.attention_open = true;
+        app.attention_selected = 0;
+
+        // First press dispatches and marks pending.
+        app.handle_attention_key(key(KeyCode::Char('a'), KeyModifiers::NONE));
+        assert!(app.state.attention_pending.contains("att_dup_apr"));
+        // Repeat presses across all approval shortcuts are no-ops while pending.
+        app.handle_attention_key(key(KeyCode::Char('a'), KeyModifiers::NONE));
+        app.handle_attention_key(key(KeyCode::Char('S'), KeyModifiers::SHIFT));
+        app.handle_attention_key(key(KeyCode::Char('n'), KeyModifiers::NONE));
+        drain_one_action(&mut app).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        assert_eq!(
+            reqs.lock().await.len(),
+            1,
+            "duplicate submits must be blocked"
+        );
+        assert!(!app.state.attention_pending.contains("att_dup_apr"));
+        assert!(
+            app.state.attention_error.is_some(),
+            "error must be stored for drawer"
+        );
+
+        // Closing the drawer clears transient attention_error.
+        app.handle_attention_key(key(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(!app.attention_open);
+        assert!(app.state.attention_error.is_none());
+    }
+
+    #[tokio::test]
+    async fn custom_action_enter_calls_post_attention_action_endpoint() {
+        let resolved_json = serde_json::json!({
+            "item": {
+                "id": "att_retry_1",
+                "kind": "notice",
+                "title": "Worker stalled",
+                "status": "acknowledged",
+                "createdAt": "2026-01-01T00:00:00Z"
+            }
+        })
+        .to_string();
+        let (base_url, reqs) = spawn_mock_attention_server(200, resolved_json).await;
+        let mut app = demo();
+        app.client = Some(FkdClient::new(base_url, None).expect("client"));
+        app.state
+            .set_attention_snapshot(vec![pf_core::AttentionItem {
+                id: "att_retry_1".into(),
+                kind: pf_core::AttentionKind::Notice,
+                title: "Worker stalled".into(),
+                action: Some(serde_json::json!({
+                    "label": "Retry",
+                    "kind": "retry_thread",
+                    "target": "thr_1"
+                })),
+                created_at: "2026-01-01T00:00:00Z".into(),
+                ..Default::default()
+            }]);
+        app.attention_open = true;
+        app.attention_selected = 0;
+
+        app.handle_attention_key(key(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.state.attention_pending.contains("att_retry_1"));
+        // Repeat Enter while pending is blocked.
+        app.handle_attention_key(key(KeyCode::Enter, KeyModifiers::NONE));
+        drain_one_action(&mut app).await;
+
+        let captured = reqs.lock().await;
+        assert_eq!(captured.len(), 1);
+        assert_eq!(captured[0].0, "POST");
+        assert_eq!(captured[0].1, "/api/v1/attention/att_retry_1/action");
+        assert_eq!(captured[0].2, "{}");
+        assert!(app.state.open_attention_items().is_empty());
+    }
 }

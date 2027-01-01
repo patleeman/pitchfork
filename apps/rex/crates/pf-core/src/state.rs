@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::attention::{AttentionItem, sort_open_attention};
 use crate::format::ClockCache;
 use crate::ledger_tree::LedgerFilter;
 use crate::projects::ProjectSortMode;
@@ -114,6 +115,9 @@ pub struct AppState {
     pub threads: HashMap<String, ThreadRecord>,
     pub topics: Vec<Topic>,
     pub approvals: Vec<ApprovalRecord>,
+    pub attention: Vec<AttentionItem>,
+    pub attention_pending: std::collections::HashSet<String>,
+    pub attention_error: Option<String>,
     pub proposals: Vec<WikiProposalRecord>,
     pub providers: Vec<ProviderStatus>,
     pub models_by_provider: HashMap<String, Vec<ModelInfo>>,
@@ -235,6 +239,31 @@ impl AppState {
         });
     }
 
+    pub fn open_attention_items(&self) -> Vec<AttentionItem> {
+        sort_open_attention(self.attention.clone())
+    }
+    pub fn set_attention_snapshot(&mut self, items: Vec<AttentionItem>) {
+        self.attention = items;
+    }
+    pub fn apply_attention_item(&mut self, item: AttentionItem, resolved: bool) {
+        if resolved || !item.is_open() {
+            self.attention.retain(|i| i.id != item.id);
+            self.attention_pending.remove(&item.id);
+            self.attention_error = None;
+            return;
+        }
+        if let Some(existing) = self.attention.iter_mut().find(|i| i.id == item.id) {
+            *existing = item;
+        } else {
+            self.attention.push(item);
+        }
+    }
+    pub fn mark_attention_pending(&mut self, id: &str) {
+        self.attention_pending.insert(id.to_string());
+    }
+    pub fn clear_attention_pending(&mut self, id: &str) {
+        self.attention_pending.remove(id);
+    }
     pub fn pending_approvals(&self) -> Vec<&ApprovalRecord> {
         self.approvals.iter().filter(|a| a.is_pending()).collect()
     }
@@ -455,6 +484,15 @@ impl AppState {
                     self.designs_dirty = true;
                     self.thumbnail_bump = self.thumbnail_bump.wrapping_add(1);
                 }
+            }
+            ServerEvent::AttentionCreated { item, .. } => {
+                self.apply_attention_item(*item, false);
+            }
+            ServerEvent::AttentionUpdated { item, .. } => {
+                self.apply_attention_item(*item, false);
+            }
+            ServerEvent::AttentionResolved { item, .. } => {
+                self.apply_attention_item(*item, true);
             }
             ServerEvent::Usage { .. }
             | ServerEvent::InboxUpdated
