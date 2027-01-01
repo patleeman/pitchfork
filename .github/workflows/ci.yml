@@ -4,8 +4,13 @@ on: [push, pull_request]
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  check:
+  core:
+    name: core
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -18,3 +23,110 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm check
+
+  desktop:
+    name: desktop
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.26.0
+      - run: pnpm install --frozen-lockfile
+      # apps/desktop is its own pnpm workspace with its own lockfile,
+      # so the root install above does not cover Desktop dependencies.
+      - run: pnpm --dir apps/desktop install --frozen-lockfile
+      - run: pnpm build
+      # Browser-mounted suites discover /usr/bin/google-chrome, which
+      # ubuntu-latest preinstalls. Do not apt-install chromium: on
+      # Ubuntu 24.04 that installs a Snap stub, not a browser.
+      - run: pnpm --dir apps/desktop lint:ui
+      - run: pnpm --dir apps/desktop typecheck
+      - run: pnpm --dir apps/desktop build
+      - run: pnpm --dir apps/desktop exec vitest run --no-file-parallelism
+
+  rex:
+    name: rex
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/rex
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin
+            ~/.cargo/registry
+            ~/.cargo/git
+            apps/rex/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('apps/rex/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
+  mobile:
+    name: mobile
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: apps/mobile
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate Xcode project
+        run: xcodegen generate
+      - name: Run tests on an available iPhone Simulator
+        # Discover a device instead of naming one: runner Simulator
+        # versions and device names change, and a hardcoded name breaks.
+        env:
+          CODE_SIGNING_ALLOWED: "NO"
+        run: |
+          set -euo pipefail
+          # project.yml sets the iOS deployment target to 18.0, so pick
+          # only iOS 18+ runtimes (newest first) instead of the first
+          # listed device, which may sit on an older runtime.
+          DEVICE_UDID="$(xcrun simctl list devices available --json | python3 -c '
+          import json, re, sys
+          data = json.load(sys.stdin)
+          def runtime_version(key):
+              match = re.match(r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-(\d+)[.-](\d+)(?:[.-](\d+))?", key)
+              if not match:
+                  return None
+              parts = [int(p) for p in match.groups() if p is not None]
+              while len(parts) < 3:
+                  parts.append(0)
+              return tuple(parts)
+          candidates = []
+          for key, devices in data.get("devices", {}).items():
+              version = runtime_version(key)
+              if version is None or version[0] < 18:
+                  continue
+              for device in devices:
+                  if not device.get("name", "").startswith("iPhone") or not device.get("udid"):
+                      continue
+                  if device.get("availability") and "available" not in str(device["availability"]):
+                      continue
+                  candidates.append((version, device["udid"]))
+          if not candidates:
+              sys.exit("No available iPhone Simulator on iOS 18+ found")
+          candidates.sort(key=lambda candidate: candidate[0], reverse=True)
+          print(candidates[0][1])
+          ')"
+          echo "Using Simulator UDID: ${DEVICE_UDID}"
+          xcrun simctl boot "${DEVICE_UDID}" || true
+          xcrun simctl bootstatus "${DEVICE_UDID}" -b
+          xcodebuild test \
+            -project PitchforkMobile.xcodeproj \
+            -scheme PitchforkMobile \
+            -destination "id=${DEVICE_UDID}" \
+            CODE_SIGNING_ALLOWED=NO

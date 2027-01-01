@@ -1,0 +1,46 @@
+name: Bug report
+description: Report a bug in Pitchfork
+title: "Bug: "
+labels: [bug]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Where did this happen?
+      options: [Core / daemon, Desktop, Rex terminal, Mobile, Docs / setup]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Commit SHA or release version. Run `git rev-parse --short HEAD` if unsure, or use the release version once tagged.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Number the steps. Include exact commands if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Attach redacted logs or screenshots. Remove tokens, IPs, and personal paths first.
+    validations:
+      required: false
