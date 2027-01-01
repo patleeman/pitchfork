@@ -277,6 +277,7 @@ export async function captureHtmlToPng(input: {
   readonly chromiumPath: string;
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
+  readonly env?: NodeJS.ProcessEnv;
 }): Promise<Buffer> {
   if (input.signal?.aborted) {
     throw new Error("Design thumbnail capture aborted");
@@ -326,8 +327,16 @@ export async function captureHtmlToPng(input: {
     const captureUrl = `http://127.0.0.1:${port}${capturePath}`;
 
     await new Promise<void>((resolve, reject) => {
+      // Ubuntu 24.04 CI runners block Chromium's unprivileged user-namespace
+      // sandbox via AppArmor ("No usable sandbox!"). Only this headless,
+      // zero-network, zero-script capture path may drop the sandbox, and only
+      // in CI or when explicitly opted in via PITCHFORK_CHROMIUM_NO_SANDBOX=1.
+      const captureEnv = input.env ?? process.env;
+      const noSandbox =
+        captureEnv["CI"] === "true" || captureEnv["PITCHFORK_CHROMIUM_NO_SANDBOX"] === "1";
       const args = [
         "--headless=new",
+        ...(noSandbox ? ["--no-sandbox", "--disable-setuid-sandbox"] : []),
         "--disable-gpu",
         "--disable-background-networking",
         "--disable-default-apps",
@@ -540,7 +549,10 @@ export class DesignThumbnailService {
       this.renderer = options.renderer;
     } else {
       const chromiumPath = findChromiumBinary(options.env ?? process.env);
-      this.renderer = chromiumPath ? (input) => captureHtmlToPng({ ...input, chromiumPath }) : null;
+      const captureEnv = options.env ?? process.env;
+      this.renderer = chromiumPath
+        ? (input) => captureHtmlToPng({ ...input, chromiumPath, env: captureEnv })
+        : null;
     }
   }
 

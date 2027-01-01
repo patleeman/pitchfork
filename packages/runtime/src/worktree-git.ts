@@ -518,7 +518,12 @@ export function executeWorktreeMerge(params: {
 
   // mode === "squash"
   try {
-    runGit(repoTop, ["merge", "--squash", "--no-commit", validated.worktreeHead], MERGE_TIMEOUT_MS);
+    runGit(
+      repoTop,
+      ["merge", "--squash", "--no-commit", validated.worktreeHead],
+      MERGE_TIMEOUT_MS,
+      buildCommitIdentityArgs(repoTop),
+    );
   } catch (error) {
     rollbackSquashMerge(repoTop);
     const detail = error instanceof Error ? error.message : String(error);

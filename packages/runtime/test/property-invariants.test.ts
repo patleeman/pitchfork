@@ -1021,6 +1021,11 @@ describe("fast-check property-based invariant suites", () => {
 
     expect(isPathWithinOwnedScopes("/projects/alpha/index.md", ["/projects/alpha/"])).toBe(true);
     expect(isPathWithinOwnedScopes("/projects/beta.md", ["/projects/beta.md"])).toBe(true);
+    // Trailing NUL must fail closed even under a directory scope (prefix match).
+    expect(isPathWithinOwnedScopes("/projects/alpha/index.md\0", ["/projects/alpha/"])).toBe(false);
+    expect(isPathWithinOwnedScopes("/projects/beta.md\0", ["/projects/beta.md"])).toBe(false);
+    expect(isPathWithinOwnedScopes("/projects/alpha/index.md\0", ["/"])).toBe(false);
+    expect(isPathWithinOwnedScopes("/projects/alpha/index.md", ["/projects/alpha/\0"])).toBe(false);
     expect(
       deriveOwnedWikiScopes("thr-property-worker" as ThreadId, ["/projects/alpha/index.md"]),
     ).toEqual(["/projects/alpha/"]);

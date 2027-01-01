@@ -139,6 +139,16 @@ export function deriveOwnedWikiScopes(
 }
 
 export function isPathWithinOwnedScopes(wikiPath: string, ownedScopes: readonly string[]): boolean {
+  // Fail closed on NUL/control characters anywhere in the path or a scope:
+  // prefix matching would otherwise admit e.g. "/projects/alpha/index.md\0".
+  const hasControl = (value: string): boolean =>
+    [...value].some((ch) => {
+      const code = ch.charCodeAt(0);
+      return code < 0x20 || code === 0x7f;
+    });
+  if (hasControl(wikiPath) || ownedScopes.some(hasControl)) {
+    return false;
+  }
   const trimmed = wikiPath.trim();
   if (!trimmed.startsWith("/") || trimmed.includes("\\") || trimmed.includes("//")) {
     return false;

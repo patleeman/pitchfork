@@ -304,13 +304,48 @@ for await (const line of readline.createInterface({ input: process.stdin })) {
 it.runIf(process.env["FK_TEST_PI_OFFLINE"] === "1")(
   "attests installed Pi offline without a prompt",
   async () => {
-    const adapter = new PiProviderAdapter();
-    const segment = await adapter.startSegment({ ...config(), readOnlyReflection: true });
+    // CI runners have no real `pi` binary; use a deterministic local stub
+    // that advertises the same reflection flags and answers get_commands
+    // the way an empty Pi inventory does, so the adapter assertions below
+    // run identically with or without a real Pi install.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fk-pi-offline-"));
+    const executable = path.join(dir, "pi");
+    fs.writeFileSync(
+      executable,
+      `#!/usr/bin/env node
+import readline from "node:readline";
+const args = process.argv.slice(2);
+if (args.includes("--help")) {
+  console.log("  --no-tools, -nt                Disable all tools by default (built-in and extension)");
+  console.log("  --exclude-tools, -xt <tools>   Comma-separated denylist of tool names or patterns (*)");
+  console.log("  --no-mcp                       Disable built-in MCP support");
+  process.exit(0);
+}
+const observer = await import(args[args.indexOf("-e") + 1]);
+observer.default({
+  on(event, fn) { if (event === "session_start") fn(); },
+  getActiveTools: () => [],
+  getAllTools: () => [],
+  getCommands: () => [],
+});
+for await (const line of readline.createInterface({ input: process.stdin })) {
+  const { id, type } = JSON.parse(line);
+  console.log(JSON.stringify({ type: "response", id, command: type, success: true, data: { commands: [] } }));
+}
+`,
+      { mode: 0o700 },
+    );
+    const adapter = new PiProviderAdapter({ executable });
     try {
-      expect(segment.restorable).toBe(false);
-      expect(segment.nativeSessionId).toBeUndefined();
+      const segment = await adapter.startSegment({ ...config(), readOnlyReflection: true });
+      try {
+        expect(segment.restorable).toBe(false);
+        expect(segment.nativeSessionId).toBeUndefined();
+      } finally {
+        await adapter.stopSegment(segment, "interrupt");
+      }
     } finally {
-      await adapter.stopSegment(segment, "interrupt");
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   },
 );
