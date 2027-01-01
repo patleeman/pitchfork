@@ -396,8 +396,25 @@ describe("extension management API wiring", () => {
       }
     } finally {
       ws?.close();
-      if (!chrome.killed) chrome.kill("SIGKILL");
-      fs.rmSync(profileDir, { recursive: true, force: true });
+      if (chrome.exitCode === null && chrome.signalCode === null) {
+        const killed = chrome.killed || chrome.kill("SIGKILL");
+        // Wait for Chromium to exit before removing its profile dir: helper
+        // subprocesses can still flush files for a few ms, causing ENOTEMPTY.
+        if (killed && chrome.exitCode === null && chrome.signalCode === null) {
+          await new Promise<void>((resolve) => {
+            const onExit = () => {
+              clearTimeout(timer);
+              resolve();
+            };
+            const timer = setTimeout(() => {
+              chrome.off("exit", onExit);
+              resolve();
+            }, 5_000);
+            chrome.once("exit", onExit);
+          });
+        }
+      }
+      fs.rmSync(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
 
     // Without DOMParser, helper must fail closed with escaped text.

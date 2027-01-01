@@ -192,24 +192,28 @@ describe("Multi-client /api/ws streaming and server-owned queue REST routes", ()
       // 4. Release turn #1 -> completes, then server auto-drains "Queued follow-up" as turn #2!
       releaseFirstTurn?.();
 
-      const hasAllTurnEvents = (events: Record<string, unknown>[]) => {
-        const finished = events.filter((e) => e["type"] === "turn_finished");
-        return finished.length >= 2;
-      };
-      const hasDrainedQueueEvent = (events: Record<string, unknown>[]) =>
-        events.some(
-          (e) =>
+      // Wait until both surviving clients receive both turn_finished events AND the
+      // trailing queue_updated(items: []) emitted after turn #2's sendMainMessage resolves.
+      const hasDrainedQueueAfterSecondTurn = (events: Record<string, unknown>[]) => {
+        let finished = 0;
+        for (const e of events) {
+          if (e["type"] === "turn_finished") {
+            finished += 1;
+          } else if (
+            finished >= 2 &&
             e["type"] === "queue_updated" &&
             e["ownerId"] === "main" &&
             Array.isArray(e["items"]) &&
-            e["items"].length === 0,
-        );
+            e["items"].length === 0
+          ) {
+            return true;
+          }
+        }
+        return false;
+      };
       await waitFor(
         () =>
-          hasAllTurnEvents(c2.events) &&
-          hasAllTurnEvents(c3.events) &&
-          hasDrainedQueueEvent(c2.events) &&
-          hasDrainedQueueEvent(c3.events),
+          hasDrainedQueueAfterSecondTurn(c2.events) && hasDrainedQueueAfterSecondTurn(c3.events),
       );
 
       // Verify auto-drain preserved text, reasoningLevel, attachmentBlobs, and quotedText on turn #2.
