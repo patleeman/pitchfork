@@ -42,7 +42,9 @@ import {
   isThreadId,
 } from "@pitchfork/core";
 import {
+  AcpProviderAdapter,
   AntigravityProviderAdapter,
+  ClaudeCodeProviderAdapter,
   CodexProviderAdapter,
   createSshProviderSpec,
   NativeExternalSessionResolver,
@@ -589,6 +591,8 @@ export function createDefaultProviderRegistry(config: PitchforkDaemonConfig): Pr
   registry.register(new CodexProviderAdapter());
   registry.register(new AntigravityProviderAdapter());
   registry.register(new OpencodeProviderAdapter());
+  registry.register(new ClaudeCodeProviderAdapter());
+  registry.register(new AcpProviderAdapter());
   registry.registerExternalResolver(new NativeExternalSessionResolver());
 
   for (const [hostName, hostCfg] of Object.entries(config.sshHosts)) {
