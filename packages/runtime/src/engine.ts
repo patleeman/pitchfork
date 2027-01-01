@@ -4770,6 +4770,171 @@ export class PitchforkRuntime {
     return result;
   }
 
+  #formatAttentionAnswerText(
+    item: Pick<AttentionItem, "options">,
+    resolution?: Pick<AttentionResolution, "optionId" | "text">,
+  ): string {
+    const optionLabel = resolution?.optionId
+      ? (item.options?.find((o) => o.id === resolution.optionId)?.label ?? resolution.optionId)
+      : undefined;
+    const freeText = resolution?.text?.trim() || undefined;
+    if (optionLabel && freeText) return `${optionLabel} — ${freeText}`;
+    if (optionLabel) return optionLabel;
+    if (freeText) return freeText;
+    return "";
+  }
+
+  #formatApprovalAnswerText(
+    response: Extract<InteractionResponse, { kind: "user_question" }>,
+  ): string {
+    const joined = response.answers
+      .map((a) => a.trim())
+      .filter((a) => a.length > 0)
+      .join(", ");
+    const freeText = response.freeText?.trim() || undefined;
+    if (joined && freeText && freeText !== joined) return `${joined} — ${freeText}`;
+    return joined || freeText || "";
+  }
+
+  #shouldSkipAttentionWakeup(resolution?: AttentionResolution): boolean {
+    const method = resolution?.method;
+    return method === "discuss" || method === "discuss_reply" || method === "extension";
+  }
+
+  #deliverAttentionWakeup(params: {
+    readonly threadKey: "main" | ThreadId;
+    readonly title: string;
+    readonly prompt: string;
+    readonly topicId?: string;
+    readonly replyToEntryId?: string;
+  }): void {
+    if (this.#shuttingDown) return;
+    if (params.threadKey === "main") {
+      const msgOpts: SendMessageOptions = {
+        ...(params.topicId ? { topicId: params.topicId } : {}),
+        ...(params.replyToEntryId ? { replyToEntryId: params.replyToEntryId } : {}),
+      };
+      this.#trackBackgroundTask(
+        this.sendMainMessage(params.prompt, Object.keys(msgOpts).length > 0 ? msgOpts : undefined),
+        `Failed to wake Main for attention reply (${params.title})`,
+      );
+      return;
+    }
+
+    const threadId = params.threadKey;
+    const task = (async () => {
+      const thread = this.store.ledger.getThread(threadId);
+      const canSteer =
+        thread !== null &&
+        (thread.status === "active" ||
+          thread.status === "suspended" ||
+          thread.status === "waiting_human" ||
+          thread.status === "waiting_approval");
+      if (canSteer) {
+        try {
+          await this.steerThread(
+            { ownerId: thread.parentId, role: "supervisor", ownedWikiScopes: ["/"] },
+            thread.id,
+            params.prompt,
+            false,
+          );
+          return;
+        } catch {
+          // Fall back to waking Main below when steering fails (sealed, capacity, etc.).
+        }
+      }
+      if (this.#shuttingDown) return;
+      const fallbackPrompt = `[Thread ${threadId}] ${params.prompt}`;
+      await this.sendMainMessage(
+        fallbackPrompt,
+        params.topicId ? { topicId: params.topicId } : undefined,
+      );
+    })();
+    this.#trackBackgroundTask(
+      task,
+      `Failed to deliver attention reply for thread ${threadId} (${params.title})`,
+    );
+  }
+
+  #maybeWakeForAttentionResolution(
+    item: AttentionItem,
+    status: Exclude<AttentionStatus, "open">,
+    resolution: AttentionResolution | undefined,
+    linkedApprovalSource?: string,
+  ): void {
+    if (this.#shuttingDown) return;
+    if (this.#shouldSkipAttentionWakeup(resolution)) return;
+    const title = item.title.replace(/\s+/g, " ").trim() || "Question";
+    const lowerItemSource = item.source.toLowerCase();
+    const isIsolatedSource = lowerItemSource.startsWith("ext:") || lowerItemSource === "provider";
+    const isNonProviderAskHumanApproval =
+      linkedApprovalSource !== undefined ? linkedApprovalSource === "ask_human" : !isIsolatedSource;
+    let prompt: string | undefined;
+
+    if (status === "answered") {
+      const answerText = this.#formatAttentionAnswerText(item, resolution) || "Answered";
+      prompt = `[Reply to "${title}"]\n${answerText}`;
+    } else if (status === "fulfilled" && item.kind === "secret" && item.secretMeta?.name) {
+      if (isIsolatedSource || linkedApprovalSource === "provider") return;
+      // Never include the secret value in wakeup prompts, ledger entries, or logs.
+      prompt = `[Secret saved: ${item.secretMeta.name}]`;
+    } else if ((status === "approved" || status === "denied") && isNonProviderAskHumanApproval) {
+      const decision = resolution?.decision ?? (status === "denied" ? "deny" : "allow");
+      const reason = resolution?.reason?.trim();
+      prompt = reason
+        ? `[Approval ${decision} for "${title}"]\nReason: ${reason}`
+        : `[Approval ${decision} for "${title}"]`;
+    }
+
+    if (!prompt) return;
+    this.#deliverAttentionWakeup({
+      threadKey: item.threadKey,
+      title,
+      prompt,
+      ...(item.topicId ? { topicId: item.topicId } : {}),
+      ...(item.threadKey === "main" && item.anchorEntryId
+        ? { replyToEntryId: item.anchorEntryId }
+        : {}),
+    });
+  }
+
+  #maybeWakeForApprovalResolution(
+    approval: ApprovalRecord,
+    response: InteractionResponse,
+    linkedAttention?: AttentionItem | null,
+  ): void {
+    if (this.#shuttingDown || approval.source !== "ask_human") return;
+    const rawTitle =
+      linkedAttention?.title ??
+      (typeof approval.request["title"] === "string"
+        ? approval.request["title"]
+        : typeof approval.request["question"] === "string"
+          ? approval.request["question"]
+          : "Question");
+    const title = rawTitle.replace(/\s+/g, " ").trim() || "Question";
+    const topicId =
+      linkedAttention?.topicId ??
+      (typeof approval.request["topicId"] === "string" && approval.request["topicId"].trim()
+        ? approval.request["topicId"].trim()
+        : undefined);
+    const prompt =
+      response.kind === "user_question"
+        ? `[Reply to "${title}"]\n${this.#formatApprovalAnswerText(response) || "Answered"}`
+        : response.reason?.trim()
+          ? `[Approval ${response.decision} for "${title}"]\nReason: ${response.reason.trim()}`
+          : `[Approval ${response.decision} for "${title}"]`;
+
+    this.#deliverAttentionWakeup({
+      threadKey: approval.threadId,
+      title,
+      prompt,
+      ...(topicId ? { topicId } : {}),
+      ...(approval.threadId === "main" && linkedAttention?.anchorEntryId
+        ? { replyToEntryId: linkedAttention.anchorEntryId }
+        : {}),
+    });
+  }
+
   #formatAttentionResolutionSummary(
     item: AttentionItem,
     status: Exclude<AttentionStatus, "open">,
@@ -4785,12 +4950,9 @@ export class PitchforkRuntime {
       return resolution?.reason ? `Cancelled: ${resolution.reason}` : "Cancelled";
     }
     if (status === "expired") return "Expired";
-    if (resolution?.optionId && item.options) {
-      const matched = item.options.find((o) => o.id === resolution.optionId);
-      if (matched) return `Answered: ${matched.label}`;
-    }
-    if (resolution?.text) {
-      return `Answered: ${resolution.text.slice(0, 100)}`;
+    const answerText = this.#formatAttentionAnswerText(item, resolution);
+    if (answerText) {
+      return `Answered: ${answerText.slice(0, 100)}`;
     }
     return "Answered";
   }
@@ -4809,26 +4971,25 @@ export class PitchforkRuntime {
       throw new AttentionConflictError(`Attention item ${id} is already ${existing.status}`);
     }
 
+    let handledByLiveDelivery = false;
+    let linkedApprovalSource: string | undefined;
+
     // Sync linked legacy approval record first so provider gates / humanWaiters unblock.
     // Defense in depth: extension-namespaced attention items can never unblock system approvals.
     if (
       !opts?.skipApprovalSync &&
-      !existing.source.startsWith("ext:") &&
+      !existing.source.toLowerCase().startsWith("ext:") &&
       existing.legacyRef &&
       existing.legacyRef.startsWith("apr_")
     ) {
       const apr = this.store.ledger.getApproval(existing.legacyRef as ApprovalId);
       if (apr && apr.status === "pending") {
+        linkedApprovalSource = apr.source;
         let response: InteractionResponse;
         if (apr.request["kind"] === "user_question") {
           const answerText =
-            resolution?.text ??
-            (resolution?.optionId
-              ? (existing.options?.find((o) => o.id === resolution.optionId)?.label ??
-                resolution.optionId)
-              : status === "acknowledged"
-                ? "Acknowledged"
-                : "Dismissed");
+            this.#formatAttentionAnswerText(existing, resolution) ||
+            (status === "acknowledged" ? "Acknowledged" : "Dismissed");
           response = {
             kind: "user_question",
             answers: [answerText],
@@ -4841,9 +5002,24 @@ export class PitchforkRuntime {
             ...(resolution?.reason ? { reason: resolution.reason } : {}),
           };
         }
-        await this.resolveInteraction(apr.id, response);
-        const synced = this.store.ledger.getAttentionItem(id);
-        if (synced && synced.status !== "open") return synced;
+        const intRes = await this.#resolveInteractionInternal(apr.id, response, {
+          suppressWakeup: true,
+          attentionStatus: status,
+          ...(resolution ? { attentionResolution: resolution } : {}),
+        });
+        handledByLiveDelivery = intRes.handledByLiveDelivery;
+        const synced = intRes.updatedAttention ?? this.store.ledger.getAttentionItem(id);
+        if (synced && synced.status !== "open") {
+          if (!handledByLiveDelivery) {
+            this.#maybeWakeForAttentionResolution(
+              synced,
+              status,
+              synced.resolution ?? resolution,
+              linkedApprovalSource,
+            );
+          }
+          return synced;
+        }
       }
     }
 
@@ -4866,6 +5042,9 @@ export class PitchforkRuntime {
     });
 
     this.#emitAttention("attention_resolved", resolved);
+    if (!handledByLiveDelivery) {
+      this.#maybeWakeForAttentionResolution(resolved, status, resolution, linkedApprovalSource);
+    }
     return resolved;
   }
 
@@ -5218,14 +5397,19 @@ export class PitchforkRuntime {
             title
               .toLowerCase()
               .split(/[^a-z0-9]+/)
-              .filter((w) => w.length >= 4),
+              .filter((w) => w.length >= 4 || /\d/.test(w)),
           );
           if (qWords.size >= 2) {
             for (const hit of hits) {
-              const snippetLower = `${hit.title} ${hit.snippet}`.toLowerCase();
+              const haystackTokens = new Set(
+                `${hit.title.replace(/#\d+\b/g, " ")} ${hit.snippet}`
+                  .toLowerCase()
+                  .split(/[^a-z0-9]+/)
+                  .filter(Boolean),
+              );
               let matched = 0;
               for (const w of qWords) {
-                if (snippetLower.includes(w)) matched += 1;
+                if (haystackTokens.has(w)) matched += 1;
               }
               if (matched / qWords.size >= 0.75 && hit.entrySeq !== undefined) {
                 const entry = this.store.ledger.getEntryBySeq(hit.entrySeq);
@@ -5250,6 +5434,15 @@ export class PitchforkRuntime {
         ? input.metadata
         : undefined;
 
+    const rawMetaSource =
+      typeof validMetadata?.["source"] === "string" ? validMetadata["source"].trim() : "";
+    const lowerMetaSource = rawMetaSource.toLowerCase();
+    // Reserve "ext:" for ExtensionHost's isolated channel and "provider" for live tool gates.
+    const source =
+      rawMetaSource && !lowerMetaSource.startsWith("ext:") && lowerMetaSource !== "provider"
+        ? rawMetaSource
+        : "ask_human";
+
     // Check durable dedupe/cooldown BEFORE creating a paired approval or registering a waiter
     // so duplicate OR cooldown-suppressed calls never orphan waiters against an invisible approval ID.
     if (input.dedupeKey && input.dedupeKey.trim().length > 0) {
@@ -5259,10 +5452,7 @@ export class PitchforkRuntime {
       if (existingMatch) {
         const bumped = this.createAttention({
           kind,
-          source:
-            typeof validMetadata?.["source"] === "string" && validMetadata["source"].trim()
-              ? validMetadata["source"].trim()
-              : "ask_human",
+          source,
           threadId: caller.ownerId,
           segmentId: activeSeg?.id ?? null,
           topicId: topicId ?? null,
@@ -5325,11 +5515,6 @@ export class PitchforkRuntime {
       this.#emit({ type: "approval_created", approval });
     }
 
-    const source =
-      typeof validMetadata?.["source"] === "string" && validMetadata["source"].trim()
-        ? validMetadata["source"].trim()
-        : "ask_human";
-
     const created = this.createAttention({
       kind,
       source,
@@ -5371,6 +5556,23 @@ export class PitchforkRuntime {
     approvalId: ApprovalId,
     response: InteractionResponse,
   ): Promise<ApprovalRecord> {
+    const { approval } = await this.#resolveInteractionInternal(approvalId, response);
+    return approval;
+  }
+
+  async #resolveInteractionInternal(
+    approvalId: ApprovalId,
+    response: InteractionResponse,
+    opts?: {
+      readonly suppressWakeup?: boolean;
+      readonly attentionStatus?: Exclude<AttentionStatus, "open">;
+      readonly attentionResolution?: AttentionResolution;
+    },
+  ): Promise<{
+    readonly approval: ApprovalRecord;
+    readonly handledByLiveDelivery: boolean;
+    readonly updatedAttention: AttentionItem | null;
+  }> {
     const approval = this.store.ledger.getApproval(approvalId);
     if (!approval) {
       throw new Error(`Approval not found: ${approvalId}`);
@@ -5397,6 +5599,7 @@ export class PitchforkRuntime {
           : "approved";
 
     const providerLink = this.#providerInteractionMap.get(approvalId);
+    const handledByLiveProvider = Boolean(providerLink);
     if (providerLink) {
       const live = this.#liveSegments.get(providerLink.ownerId);
       if (!live) {
@@ -5454,15 +5657,18 @@ export class PitchforkRuntime {
     this.#emit({ type: "approval_resolved", approval: resolved });
 
     const linkedAttention = this.store.ledger.getAttentionByLegacyRef(approvalId);
+    let updatedAtt: AttentionItem | null = null;
     if (linkedAttention && linkedAttention.status === "open") {
       const attStatus =
-        response.kind === "user_question"
+        opts?.attentionStatus ??
+        (response.kind === "user_question"
           ? "answered"
           : response.decision === "deny"
             ? "denied"
-            : "approved";
+            : "approved");
       const resolution: AttentionResolution =
-        response.kind === "approval"
+        opts?.attentionResolution ??
+        (response.kind === "approval"
           ? {
               decision: response.decision,
               ...(response.reason ? { reason: response.reason } : {}),
@@ -5470,11 +5676,11 @@ export class PitchforkRuntime {
               method: "approval_api",
             }
           : {
-              text: response.answers.join(", "),
+              text: this.#formatApprovalAnswerText(response),
               actor: "human",
               method: "approval_api",
-            };
-      const updatedAtt = this.store.ledger.resolveAttentionItem(
+            });
+      updatedAtt = this.store.ledger.resolveAttentionItem(
         linkedAttention.id,
         attStatus,
         resolution,
@@ -5482,12 +5688,17 @@ export class PitchforkRuntime {
       if (updatedAtt) {
         this.#appendLedger({
           kind: "attention",
-          actor: "human",
+          actor: resolution.actor,
           attentionId: updatedAtt.id,
           attentionKind: updatedAtt.kind,
           threadId: updatedAtt.threadKey,
           ...(updatedAtt.topicId ? { topicId: updatedAtt.topicId } : {}),
-          status: "resolved",
+          status:
+            attStatus === "cancelled"
+              ? "cancelled"
+              : attStatus === "expired"
+                ? "expired"
+                : "resolved",
           ...(updatedAtt.urgent ? { urgent: true } : {}),
           summary: updatedAtt.title,
           resolution: this.#formatAttentionResolutionSummary(updatedAtt, attStatus, resolution),
@@ -5497,12 +5708,22 @@ export class PitchforkRuntime {
     }
 
     const waiter = this.#humanWaiters.get(approvalId);
+    const handledByLiveWaiter = Boolean(waiter);
     if (waiter) {
       this.#humanWaiters.delete(approvalId);
       waiter.resolve(response);
     }
 
-    return resolved;
+    const handledByLiveDelivery = handledByLiveProvider || handledByLiveWaiter;
+    if (!opts?.suppressWakeup && !handledByLiveDelivery) {
+      this.#maybeWakeForApprovalResolution(resolved, response, updatedAtt ?? linkedAttention);
+    }
+
+    return {
+      approval: resolved,
+      handledByLiveDelivery,
+      updatedAttention: updatedAtt,
+    };
   }
 
   attachExternalSession(input: {
