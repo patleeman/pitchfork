@@ -88,9 +88,55 @@ public final class DuoNavigationCoordinator {
 
     /// Wiki search & tree expand/collapse state (single source of truth across tab switches).
     public var wikiSearchOpen: Bool = false
+    public var wikiSearchText: String = ""
     public var wikiAllExpanded: Bool = false
     public var wikiExpandedFolders: Set<String> = ["root"]
     public var wikiCullAuditing: Bool = false
+    /// Stable coordinator-owned identity so recreated `WikiView` instances across posture
+    /// switches (`book` ↔ `folded`) always update or unregister the same `"Close search"` entry.
+    private let wikiSearchBackActionId = UUID()
+
+    /// True while a non-empty Wiki search query is active.
+    public var isWikiFiltering: Bool {
+        !wikiSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Resets per-server Wiki navigation, expansion, and search state on server switch.
+    public func resetWikiNavigationState() {
+        wikiPath.removeAll()
+        wikiSearchOpen = false
+        wikiSearchText = ""
+        wikiAllExpanded = false
+        wikiExpandedFolders = ["root"]
+        wikiCullAuditing = false
+        actionsByTab[.wiki] = nil
+    }
+
+    /// Synchronizes Wiki search visibility and the single coordinator-owned folded `"Close search"`
+    /// back action across posture transitions (`book` ↔ `folded`) and view recreations.
+    public func syncWikiSearchForPosture(
+        isFolded: Bool,
+        onCloseSearch: @escaping @MainActor () -> Void
+    ) {
+        if isFolded {
+            if isWikiFiltering && !wikiSearchOpen {
+                wikiSearchOpen = true
+            }
+            if wikiSearchOpen {
+                registerBackAction(
+                    id: wikiSearchBackActionId,
+                    on: .wiki,
+                    label: "Close search",
+                    rootOnly: true,
+                    handler: onCloseSearch
+                )
+            } else {
+                unregisterBackAction(id: wikiSearchBackActionId, on: .wiki)
+            }
+        } else {
+            unregisterBackAction(id: wikiSearchBackActionId, on: .wiki)
+        }
+    }
 
     /// Guards against duplicate Page/Design creations from rapid taps across rail & toolbar.
     @discardableResult
@@ -104,29 +150,50 @@ public final class DuoNavigationCoordinator {
         isCreatingLibraryItem = false
     }
 
-    /// Extracts sorted top-level folder names from wiki entries (excluding `/root.md`).
+    /// Collects every canonical expandable folder path (top-level and nested) from wiki entries.
     public static func wikiFolderNames(from entries: [WikiTreeEntry]) -> Set<String> {
-        var folders = Set<String>()
-        for entry in entries where entry.path != "/root.md" {
-            let trimmed = entry.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            let folder = trimmed.split(separator: "/").first.map(String.init) ?? "other"
-            folders.insert(folder)
-        }
-        return folders
+        let forest = WikiTreeBuilder.build(from: entries)
+        return WikiTreeBuilder.collectFolderKeys(in: forest)
     }
 
-    /// Toggles Wiki tree expansion using the shared expanded-folders set.
+    /// Toggles Wiki tree expansion across every canonical folder and subfolder key.
+    /// No-ops while search is active so saved pre-search expansion state is never corrupted.
+    /// Keeps `wikiAllExpanded` false when no expandable content folders exist.
     public func toggleWikiTreeExpanded(allFolders: Set<String>) {
+        guard !isWikiFiltering else { return }
+        let contentFolders = allFolders.subtracting(["root"])
+        guard !contentFolders.isEmpty else {
+            wikiAllExpanded = false
+            wikiExpandedFolders = ["root"]
+            return
+        }
         if wikiAllExpanded {
             wikiAllExpanded = false
             wikiExpandedFolders = ["root"]
         } else {
             wikiAllExpanded = true
-            wikiExpandedFolders = allFolders.isEmpty ? ["root"] : allFolders
+            wikiExpandedFolders = allFolders
         }
     }
 
-    /// Keeps `wikiAllExpanded` in sync after individual folder disclosure toggles.
+    /// Toggles one canonical folder path and keeps `wikiAllExpanded` in sync.
+    public func toggleWikiFolder(_ dirPath: String, allFolders: Set<String>) {
+        if wikiExpandedFolders.contains(dirPath) {
+            wikiExpandedFolders.remove(dirPath)
+        } else {
+            wikiExpandedFolders.insert(dirPath)
+        }
+        syncWikiExpandedFlag(allFolders: allFolders)
+    }
+
+    /// Ensures `dirPath` is expanded (used when opening a folder overview page) and syncs the rail flag.
+    public func expandWikiFolder(_ dirPath: String, allFolders: Set<String>) {
+        guard !wikiExpandedFolders.contains(dirPath) else { return }
+        wikiExpandedFolders.insert(dirPath)
+        syncWikiExpandedFlag(allFolders: allFolders)
+    }
+
+    /// Keeps `wikiAllExpanded` in sync after individual folder or subfolder disclosure toggles.
     public func syncWikiExpandedFlag(allFolders: Set<String>) {
         let contentFolders = allFolders.subtracting(["root"])
         wikiAllExpanded = !contentFolders.isEmpty && contentFolders.isSubset(of: wikiExpandedFolders)

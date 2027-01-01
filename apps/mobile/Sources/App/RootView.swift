@@ -44,6 +44,14 @@ public struct RootView: View {
         .task {
             applyLaunchFlagsIfPresent()
         }
+        .onChange(of: store.connectionGeneration) { _, _ in
+            duoNav.resetWikiNavigationState()
+            #if DEBUG || targetEnvironment(simulator)
+            if store.connectionState == .demo {
+                applyLaunchFlagsIfPresent()
+            }
+            #endif
+        }
         .environment(\.shellPosture, effectivePosture)
         .environment(\.shellInnerScreen, innerScreen)
         .environment(duoNav)
@@ -446,6 +454,26 @@ public struct RootView: View {
         }
         if DuoLaunchFlags.qaProjects {
             duoNav.showProjectsSheet = true
+        }
+        if let qaWikiExpand = DuoLaunchFlags.qaWikiExpand {
+            let trimmed = qaWikiExpand.trimmingCharacters(in: .whitespacesAndNewlines)
+            let allFolders = DuoNavigationCoordinator.wikiFolderNames(from: store.wikiEntries)
+            if trimmed.lowercased() == "all" {
+                duoNav.wikiExpandedFolders = allFolders
+                duoNav.syncWikiExpandedFlag(allFolders: allFolders)
+            } else if trimmed.lowercased() == "none" {
+                duoNav.wikiExpandedFolders = ["root"]
+                duoNav.syncWikiExpandedFlag(allFolders: allFolders)
+            } else if !trimmed.isEmpty {
+                let requested = Set(
+                    trimmed
+                        .split(separator: ",")
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty }
+                )
+                duoNav.wikiExpandedFolders.formUnion(requested)
+                duoNav.syncWikiExpandedFlag(allFolders: allFolders)
+            }
         }
         #endif
     }

@@ -949,9 +949,18 @@ public final class PitchforkStore {
             )
         }
         designDetails = Dictionary(DemoFixtures.designs.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        #if DEBUG || targetEnvironment(simulator)
+        if !loadedStressFixture {
+            wikiEntries = DemoFixtures.wikiEntries
+            wikiCullBatches = DemoFixtures.wikiCullBatches
+        } else {
+            wikiCullBatches = StressFixtures.wikiCullBatches
+        }
+        #else
         wikiEntries = DemoFixtures.wikiEntries
-        wikiUsageByPath = DemoFixtures.wikiUsageByPath
         wikiCullBatches = DemoFixtures.wikiCullBatches
+        #endif
+        wikiUsageByPath = DemoFixtures.wikiUsageByPath
         installedSkills = DemoFixtures.installedSkills
         wikiBodies.removeAll()
         for (path, body) in DemoFixtures.wikiBodies {

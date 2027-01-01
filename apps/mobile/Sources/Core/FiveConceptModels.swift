@@ -824,6 +824,17 @@ public enum WikiDisplayHelpers {
         return markdown
     }
 
+    /// Humanizes a single wiki path segment: `design-ref` -> `Design Ref`, `node_a` -> `Node A`.
+    public static func humanizeSegment(_ segment: String) -> String {
+        segment
+            .replacingOccurrences(of: "-", with: " ")
+            .replacingOccurrences(of: "_", with: " ")
+            .split(separator: " ")
+            .filter { !$0.isEmpty }
+            .map { $0.prefix(1).uppercased() + $0.dropFirst() }
+            .joined(separator: " ")
+    }
+
     /// Human-readable display label with zero `.md` extensions or leading slashes.
     public static func displayName(for wikiPath: String, entriesByPath: [String: WikiTreeEntry] = [:]) -> String {
         if let title = entriesByPath[wikiPath]?.title.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -840,12 +851,7 @@ public enum WikiDisplayHelpers {
         let parts = clean.split(separator: "/").map(String.init)
         let last = parts.last ?? clean
         let base = (last.lowercased() == "index" && parts.count > 1) ? parts[parts.count - 2] : last
-        return base
-            .replacingOccurrences(of: "-", with: " ")
-            .replacingOccurrences(of: "_", with: " ")
-            .split(separator: " ")
-            .map { $0.prefix(1).uppercased() + $0.dropFirst() }
-            .joined(separator: " ")
+        return humanizeSegment(base)
     }
 
     /// Clean breadcrumb (`Projects / Pitchfork Desktop`) with zero `.md` paths.
@@ -858,14 +864,7 @@ public enum WikiDisplayHelpers {
             return "Operating Root"
         }
         let parts = clean.split(separator: "/").map(String.init)
-        let folders = parts.dropLast().map { seg in
-            seg
-                .replacingOccurrences(of: "-", with: " ")
-                .replacingOccurrences(of: "_", with: " ")
-                .split(separator: " ")
-                .map { $0.prefix(1).uppercased() + $0.dropFirst() }
-                .joined(separator: " ")
-        }
+        let folders = parts.dropLast().map { humanizeSegment($0) }
         let title = displayName(for: wikiPath, entriesByPath: entriesByPath)
         return folders.isEmpty ? title : (folders + [title]).joined(separator: " / ")
     }

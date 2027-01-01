@@ -1591,6 +1591,56 @@ public enum StressFixtures: Sendable {
         triageMode: "tag_only"
     )
 
+    public static let wikiEntries: [WikiTreeEntry] = [
+        WikiTreeEntry(path: "/root.md", title: "Operating Root", summary: "Universal operating contract, taxonomy, and rules.", approvalPolicy: "supervisor-auto", involvement: "check-in", hasVerification: false),
+        WikiTreeEntry(path: "/monologue/notes.md", title: "Monologue Notes", summary: "Short notes, cooldowns, and open questions between runs.", approvalPolicy: "supervisor-auto", involvement: "hands-off", hasVerification: false),
+        WikiTreeEntry(path: "/monologue/roster.md", title: "Monologue Roster", summary: "Standing playbook queue maintained by internal monologue.", approvalPolicy: "supervisor-auto", involvement: "hands-off", hasVerification: false),
+        WikiTreeEntry(path: "/domains/doctrine.md", title: "Doctrine", summary: "Standing mental models for engineering craft and simplicity.", approvalPolicy: "supervisor-auto", involvement: "hands-off", hasVerification: false),
+        WikiTreeEntry(path: "/domains/writing-style.md", title: "Writing Style", summary: "Clear, direct, concrete Simple English rules.", approvalPolicy: "supervisor-auto", involvement: "check-in", hasVerification: false),
+        WikiTreeEntry(path: "/domains/local-llm.md", title: "Local LLM Routing", summary: "Multi-host gateway routing and fallback configuration.", approvalPolicy: "supervisor-auto", involvement: "hands-off", hasVerification: false),
+        WikiTreeEntry(path: "/domains/design/index.md", title: "Design Domain", summary: "Shared product and visual design craft rules.", approvalPolicy: "supervisor-auto", involvement: "check-in", hasVerification: true),
+        WikiTreeEntry(path: "/domains/design/anti-slop.md", title: "Anti-AI-Slop Catalog", summary: "Hard bans, clichés, and necessity tests for rendered UI.", approvalPolicy: "supervisor-auto", involvement: "hands-off", hasVerification: false),
+        WikiTreeEntry(path: "/domains/design/harness-taste.md", title: "Harness Taste", summary: "Empirical laws for visual critique loops and gating.", approvalPolicy: "supervisor-auto", involvement: "hands-off", hasVerification: false),
+        WikiTreeEntry(path: "/domains/design/visual-craft.md", title: "Visual Craft & Copy", summary: "Tonal ladders, contrast, typography, and motion rules.", approvalPolicy: "supervisor-auto", involvement: "hands-off", hasVerification: false),
+        WikiTreeEntry(path: "/domains/design-ref/adversarial-loops.md", title: "Adversarial Loops", summary: "Controlled critique ablations and judge gating results.", approvalPolicy: "supervisor-auto", involvement: "hands-off", hasVerification: false),
+        WikiTreeEntry(path: "/domains/design-ref/copywriting.md", title: "Copywriting", summary: "Direct microcopy, headings, and documentation clarity.", approvalPolicy: "supervisor-auto", involvement: "hands-off", hasVerification: false),
+        WikiTreeEntry(path: "/domains/design-ref/genre-playbooks.md", title: "Genre Playbooks", summary: "Surface blueprints for apps, docs, settings, and mobile.", approvalPolicy: "supervisor-auto", involvement: "hands-off", hasVerification: false),
+        WikiTreeEntry(path: "/domains/hosts.md", title: "Hosts", summary: "Build toolchains and preview server conventions.", approvalPolicy: "supervisor-auto", involvement: "hands-off", hasVerification: false),
+        WikiTreeEntry(path: "/domains/hosts/node-a.md", title: "Compute Server", summary: "Primary Linux workspace and multi-GPU runner.", approvalPolicy: "supervisor-auto", involvement: "hands-off", hasVerification: false),
+        WikiTreeEntry(path: "/domains/hosts/node-b.md", title: "Storage NAS", summary: "Home server for media, backups, and self-hosted tools.", approvalPolicy: "supervisor-auto", involvement: "hands-off", hasVerification: false),
+        WikiTreeEntry(path: "/projects/pitchfork/index.md", title: "Pitchfork", summary: "Continuous trunk agent, autonomous workers, ledger, and Wiki.", approvalPolicy: "supervisor-auto", involvement: "check-in", hasVerification: true),
+        WikiTreeEntry(path: "/projects/pitchfork/desktop.md", title: "Pitchfork Desktop", summary: "Five-concept shell and Workbench parity guidelines.", approvalPolicy: "supervisor-auto", involvement: "hands-off", hasVerification: false),
+        WikiTreeEntry(path: "/projects/pitchfork/mobile.md", title: "Pitchfork Mobile", summary: "Native SwiftUI iOS architecture and Duo ergonomics.", approvalPolicy: "supervisor-auto", involvement: "hands-off", hasVerification: true),
+        WikiTreeEntry(path: "/projects/demo-gateway/index.md", title: "Demo Gateway", summary: "Single-file index folder kept as a flat leaf row.", approvalPolicy: "supervisor-auto", involvement: "hands-off", hasVerification: false),
+        WikiTreeEntry(path: "/projects/bench-suite/index.md", title: "Bench Suite", summary: "Reproducible evaluation harness and scoring rules.", approvalPolicy: "supervisor-auto", involvement: "hands-off", hasVerification: false),
+        WikiTreeEntry(path: "/skills/design.md", title: "Design Skill", summary: "Iterative visual verification workflow.", approvalPolicy: "supervisor-auto", involvement: "check-in", hasVerification: true),
+        WikiTreeEntry(path: "/skills/swarm.md", title: "Swarm Runbook", summary: "Fan out parallel workers on independent slices.", approvalPolicy: "supervisor-auto", involvement: "hands-off", hasVerification: false),
+        WikiTreeEntry(path: "/skills/wiki-maintenance.md", title: "Wiki Maintenance", summary: "Playbook for autonomous updates, splitting, and culling.", approvalPolicy: "supervisor-auto", involvement: "hands-off", hasVerification: false),
+        WikiTreeEntry(path: "/skills/deep/a/b/nested-note.md", title: "Deep Nested Note", summary: "Multi-level subfolder stress fixture.", approvalPolicy: "supervisor-auto", involvement: "hands-off", hasVerification: false),
+    ]
+
+    public static let wikiCullBatches: [WikiCullBatch] = [
+        WikiCullBatch(
+            id: "cull_stress_1",
+            status: .pendingReview,
+            summary: "2 nested wiki entries need cleanup review.",
+            proposals: [
+                WikiCullProposal(
+                    path: "/domains/design-ref/copywriting.md",
+                    action: "trim",
+                    reason: "Condense repeated microcopy examples into Design Domain."
+                ),
+                WikiCullProposal(
+                    path: "/skills/design.md",
+                    action: "trim",
+                    reason: "Overlaps native skill instructions; keep only local rules."
+                )
+            ],
+            threadId: "thr_stress_cull",
+            createdAt: "2026-12-31T13:00:00.000Z"
+        )
+    ]
+
     public static func snapshot() -> SnapshotResponse {
         SnapshotResponse(
             status: StatusSnapshot(
@@ -1630,7 +1680,7 @@ public enum StressFixtures: Sendable {
             threads: threads,
             approvals: approvals,
             proposals: [],
-            wiki: SnapshotWiki(wikiCommit: "stress9c2", entries: DemoFixtures.wikiEntries),
+            wiki: SnapshotWiki(wikiCommit: "stress9c2", entries: wikiEntries),
             queuedMessages: ["main": queuedMessages],
             statusBoard: statusBoard,
             ledgerTags: ledgerTags,

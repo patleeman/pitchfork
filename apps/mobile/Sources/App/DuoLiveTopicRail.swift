@@ -224,6 +224,14 @@ public enum DuoLaunchFlags {
         #endif
     }
 
+    public static var qaWikiExpand: String? {
+        #if DEBUG || targetEnvironment(simulator)
+        argumentValue("-qaWikiExpand")
+        #else
+        nil
+        #endif
+    }
+
     public static var qaTopic: String? {
         #if DEBUG || targetEnvironment(simulator)
         argumentValue("-qaTopic")

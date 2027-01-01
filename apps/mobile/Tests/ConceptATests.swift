@@ -671,26 +671,25 @@ final class ConceptATests: XCTestCase {
         let entries = [
             WikiTreeEntry(path: "/root.md", title: "Root", summary: ""),
             WikiTreeEntry(path: "/domains/design.md", title: "Design", summary: ""),
+            WikiTreeEntry(path: "/domains/design/anti-slop.md", title: "Anti Slop", summary: ""),
             WikiTreeEntry(path: "/projects/pitchfork.md", title: "Pitchfork", summary: ""),
             WikiTreeEntry(path: "/skills/swarm.md", title: "Swarm", summary: ""),
         ]
         let allFolders = DuoNavigationCoordinator.wikiFolderNames(from: entries)
-        XCTAssertEqual(allFolders, Set(["domains", "projects", "skills"]))
+        XCTAssertEqual(allFolders, Set(["/domains", "/domains/design", "/projects", "/skills"]))
         XCTAssertFalse(nav.wikiAllExpanded)
 
-        // Expanding via rail toggles all folders open.
+        // Expanding via rail toggles all top-level and nested folders open.
         nav.toggleWikiTreeExpanded(allFolders: allFolders)
         XCTAssertTrue(nav.wikiAllExpanded)
         XCTAssertEqual(nav.wikiExpandedFolders, allFolders)
 
-        // Simulate user manually collapsing one folder while viewing Wiki.
-        nav.wikiExpandedFolders.remove("skills")
-        nav.syncWikiExpandedFlag(allFolders: allFolders)
+        // Simulate user manually collapsing one nested folder while viewing Wiki.
+        nav.toggleWikiFolder("/domains/design", allFolders: allFolders)
         XCTAssertFalse(nav.wikiAllExpanded)
 
         // Manually re-expanding it brings the rail flag back in sync cleanly.
-        nav.wikiExpandedFolders.insert("skills")
-        nav.syncWikiExpandedFlag(allFolders: allFolders)
+        nav.toggleWikiFolder("/domains/design", allFolders: allFolders)
         XCTAssertTrue(nav.wikiAllExpanded)
 
         // Toggling via rail folds all back to ["root"].

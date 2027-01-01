@@ -6,16 +6,25 @@ public struct WikiView: View {
     @Environment(\.palette) private var palette
     @Environment(\.shellPosture) private var posture
     @Environment(\.foldedContentTrailingInset) private var foldedTrailingInset
-    @State private var searchText = ""
+    @State private var searchCollapsedFolders: Set<String> = []
     @State private var auditing = false
     @State private var cullExpanded = false
-    @State private var searchBackActionId = UUID()
     @State private var confirmingCullApply = false
+
+    private static let visualIndentStep: CGFloat = 14
+    private static let baseLeadingPadding: CGFloat = 14
+    private static let baseTrailingPadding: CGFloat = 16
+    private static let folderIconWidth: CGFloat = 18
+    private static let maxVisualIndentDepth: Int = 4
+    private static let chevronFrameWidth: CGFloat = 12
 
     public init() {}
 
     private var entriesByPath: [String: WikiTreeEntry] {
-        Dictionary(store.wikiEntries.map { ($0.path, $0) }, uniquingKeysWith: { _, latest in latest })
+        Dictionary(
+            store.wikiEntries.map { (WikiTreeBuilder.canonicalPath($0.path), $0) },
+            uniquingKeysWith: { _, latest in latest }
+        )
     }
 
     private var activeCullBatch: WikiCullBatch? {
@@ -28,9 +37,42 @@ public struct WikiView: View {
         return Set(batch.proposals.map(\.path))
     }
 
+    private var isFiltering: Bool {
+        duoNav.isWikiFiltering
+    }
+
+    private var searchTextBinding: Binding<String> {
+        Binding(
+            get: { duoNav.wikiSearchText },
+            set: { duoNav.wikiSearchText = $0 }
+        )
+    }
+
+    private var guideLineColor: Color {
+        palette.isDark ? Color.white.opacity(0.18) : Color.black.opacity(0.16)
+    }
+
+    private var splitDividerColor: Color {
+        palette.isDark ? Color.white.opacity(0.28) : Color.black.opacity(0.24)
+    }
+
+    private var rowSeparatorColor: Color {
+        palette.isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.11)
+    }
+
     public var body: some View {
-        let filtered = filteredEntries
-        let groups = groupedFolders(from: filtered)
+        let fullForest = WikiTreeBuilder.build(from: store.wikiEntries)
+        let allFolderKeys = WikiTreeBuilder.collectFolderKeys(in: fullForest)
+        let cullFlaggedKeys = WikiTreeBuilder.cullFlaggedKeys(in: fullForest, flaggedPaths: flaggedPaths)
+        let filteredForest = WikiTreeBuilder.filter(fullForest, query: duoNav.wikiSearchText)
+        let filteredFolderKeys = WikiTreeBuilder.collectFolderKeys(in: filteredForest)
+        let effectiveExpanded = WikiTreeBuilder.resolveExpansion(
+            filtering: isFiltering,
+            filteredFolderKeys: filteredFolderKeys,
+            searchCollapsed: searchCollapsedFolders,
+            expandedFolders: duoNav.wikiExpandedFolders
+        )
+        let sections = WikiTreeBuilder.buildTopSections(from: filteredForest)
         let isFolded = posture == .folded
         let trailingPad: CGFloat = isFolded ? 0 : (foldedTrailingInset > 0 ? foldedTrailingInset : 0)
 
@@ -49,46 +91,105 @@ public struct WikiView: View {
                     }
                 }
 
-                if let rootEntry = filtered.first(where: { $0.path == "/root.md" }) {
+                if sections.isEmpty && isFiltering {
                     Section {
-                        NavigationLink(value: LibraryRoute.wikiNode(rootEntry)) {
-                            wikiRow(rootEntry)
+                        VStack(spacing: 8) {
+                            Text("No wiki pages match “\(duoNav.wikiSearchText.trimmingCharacters(in: .whitespacesAndNewlines))”.")
+                                .font(.subheadline)
+                                .foregroundStyle(palette.inkSecondary)
+                                .multilineTextAlignment(.center)
+                            Button("Clear search") {
+                                duoNav.wikiSearchText = ""
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.accent)
+                            .buttonStyle(.plain)
+                            .frame(minHeight: 36)
                         }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 16)
                     }
-                }
-
-                ForEach(groups, id: \.folder) { group in
-                    DisclosureGroup(
-                        isExpanded: Binding(
-                            get: { duoNav.wikiExpandedFolders.contains(group.folder) || !searchText.isEmpty },
-                            set: { isOpen in
-                                if isOpen { duoNav.wikiExpandedFolders.insert(group.folder) }
-                                else { duoNav.wikiExpandedFolders.remove(group.folder) }
-                                let allFolders = DuoNavigationCoordinator.wikiFolderNames(from: store.wikiEntries)
-                                duoNav.syncWikiExpandedFlag(allFolders: allFolders)
+                } else {
+                    ForEach(sections) { section in
+                        switch section {
+                        case .singleFile(let node):
+                            Section {
+                                fileRowView(
+                                    node: node,
+                                    depth: 0,
+                                    leadingIcon: "book",
+                                    isFlagged: node.path.map { cullFlaggedKeys.contains($0) } ?? false,
+                                    summaryLineLimit: 2
+                                )
+                                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                                .listRowSeparator(.hidden)
                             }
-                        )
-                    ) {
-                        ForEach(group.entries) { entry in
-                            NavigationLink(value: LibraryRoute.wikiNode(entry)) {
-                                wikiRow(entry)
+                        case .folder(let folderNode):
+                            let rows = WikiTreeBuilder.flatten(
+                                [folderNode],
+                                expandedFolders: effectiveExpanded,
+                                startingDepth: 0
+                            )
+                            Section {
+                                // Render each folder card inside a single VStack(spacing: 0) so
+                                // nested vertical guide hairlines stay strictly continuous (0px gap)
+                                // and group-closing separators outdent precisely to the next row depth.
+                                VStack(spacing: 0) {
+                                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                                        let nextDepth = (index + 1 < rows.count) ? rows[index + 1].depth : 0
+                                        treeRowView(
+                                            row: row,
+                                            allFolderKeys: allFolderKeys,
+                                            cullFlaggedKeys: cullFlaggedKeys
+                                        )
+                                        .overlay(alignment: .bottom) {
+                                            if index + 1 < rows.count {
+                                                let sepLeading = leadingIndent(for: min(row.depth, nextDepth))
+                                                Rectangle()
+                                                    .fill(rowSeparatorColor)
+                                                    .frame(height: 0.5)
+                                                    .padding(.leading, sepLeading)
+                                                    .padding(.trailing, Self.baseTrailingPadding)
+                                                    .allowsHitTesting(false)
+                                            }
+                                        }
+                                    }
+                                }
+                                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                                .listRowSeparator(.hidden)
                             }
-                        }
-                    } label: {
-                        HStack {
-                            Label(group.folder.capitalized, systemImage: "folder")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(palette.ink)
-                            Spacer()
-                            Text("\(group.entries.count)")
-                                .font(.caption2)
-                                .tabularDigits()
-                                .foregroundStyle(palette.inkMuted)
+                        case .files(let files):
+                            Section {
+                                VStack(spacing: 0) {
+                                    ForEach(Array(files.enumerated()), id: \.element.id) { index, fileNode in
+                                        fileRowView(
+                                            node: fileNode,
+                                            depth: 0,
+                                            leadingIcon: nil,
+                                            isFlagged: fileNode.path.map { cullFlaggedKeys.contains($0) } ?? false,
+                                            summaryLineLimit: 1
+                                        )
+                                        .overlay(alignment: .bottom) {
+                                            if index + 1 < files.count {
+                                                Rectangle()
+                                                    .fill(rowSeparatorColor)
+                                                    .frame(height: 0.5)
+                                                    .padding(.leading, Self.baseLeadingPadding)
+                                                    .padding(.trailing, Self.baseTrailingPadding)
+                                                    .allowsHitTesting(false)
+                                            }
+                                        }
+                                    }
+                                }
+                                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                                .listRowSeparator(.hidden)
+                            }
                         }
                     }
                 }
             }
             .listStyle(.insetGrouped)
+            .listSectionSpacing(10)
             .scrollContentBackground(.hidden)
             .padding(.trailing, isFolded ? 0 : max(0, trailingPad - 12))
         }
@@ -97,7 +198,7 @@ public struct WikiView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(isFolded ? .hidden : .visible, for: .navigationBar)
         .duoBackButtonHidden(isFolded)
-        .conditionalSearchable(enabled: !isFolded, text: $searchText, prompt: "Search Wiki")
+        .conditionalSearchable(enabled: !isFolded, text: searchTextBinding, prompt: "Search Wiki")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
@@ -117,27 +218,37 @@ public struct WikiView: View {
                 .accessibilityLabel("Run wiki cull audit")
             }
         }
-        .onChange(of: duoNav.wikiSearchOpen) { _, isOpen in
-            if !isOpen { searchText = "" }
-            if isFolded && isOpen {
-                duoNav.registerBackAction(id: searchBackActionId, on: .wiki, label: "Close search", rootOnly: true) {
-                    withAnimation(.easeOut(duration: 0.18)) {
-                        duoNav.wikiSearchOpen = false
-                        searchText = ""
-                    }
-                }
-            } else {
-                duoNav.unregisterBackAction(id: searchBackActionId, on: .wiki)
+        .onChange(of: duoNav.wikiSearchText) { _, next in
+            if next.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !searchCollapsedFolders.isEmpty {
+                searchCollapsedFolders.removeAll()
             }
+            syncSearchPresentation()
+        }
+        .onChange(of: duoNav.wikiSearchOpen) { _, isOpen in
+            if !isOpen {
+                duoNav.wikiSearchText = ""
+                searchCollapsedFolders.removeAll()
+            }
+            syncSearchPresentation()
         }
         .onChange(of: posture) { _, next in
-            if next != .folded {
-                duoNav.unregisterBackAction(id: searchBackActionId, on: .wiki)
-            }
+            syncSearchPresentation(for: next)
+        }
+        .onChange(of: store.connectionGeneration) { _, _ in
+            searchCollapsedFolders.removeAll()
+            cullExpanded = false
+            confirmingCullApply = false
+            auditing = false
+        }
+        .onChange(of: store.wikiEntries) { _, nextEntries in
+            let allFolders = DuoNavigationCoordinator.wikiFolderNames(from: nextEntries)
+            duoNav.syncWikiExpandedFlag(allFolders: allFolders)
         }
         .onAppear {
             let allFolders = DuoNavigationCoordinator.wikiFolderNames(from: store.wikiEntries)
             duoNav.syncWikiExpandedFlag(allFolders: allFolders)
+            syncSearchPresentation()
+            consumeAutoExpandCullFlag()
         }
         .refreshable {
             await store.loadWikiTree(forceRefresh: true)
@@ -150,11 +261,338 @@ public struct WikiView: View {
             await store.loadWikiCullBatches()
             consumeAutoExpandCullFlag()
         }
-        .onAppear {
-            consumeAutoExpandCullFlag()
-        }
         .onChange(of: store.autoExpandWikiCullBatchId) { _, _ in
             consumeAutoExpandCullFlag()
+        }
+    }
+
+    // MARK: - Tree Rows
+
+    private func visualDepth(for depth: Int) -> Int {
+        min(max(depth, 0), Self.maxVisualIndentDepth)
+    }
+
+    private func leadingIndent(for depth: Int) -> CGFloat {
+        Self.baseLeadingPadding + CGFloat(visualDepth(for: depth)) * Self.visualIndentStep
+    }
+
+    private func guideLinePositions(for depth: Int) -> [CGFloat] {
+        let count = visualDepth(for: depth)
+        guard count > 0 else { return [] }
+        return (0..<count).map { level in
+            Self.baseLeadingPadding + CGFloat(level) * Self.visualIndentStep + (Self.folderIconWidth / 2)
+        }
+    }
+
+    @ViewBuilder
+    private func treeRowView(
+        row: FlatWikiTreeRow,
+        allFolderKeys: Set<String>,
+        cullFlaggedKeys: Set<String>
+    ) -> some View {
+        let node = row.node
+        if node.kind == .folder {
+            let dirPath = node.dirPath ?? node.key
+            let isFlagged = cullFlaggedKeys.contains(dirPath)
+            if node.pagePath != nil {
+                folderWithOverviewRow(
+                    node: node,
+                    dirPath: dirPath,
+                    depth: row.depth,
+                    isExpanded: row.isExpanded,
+                    isFlagged: isFlagged,
+                    allFolderKeys: allFolderKeys
+                )
+            } else {
+                bareFolderRow(
+                    node: node,
+                    dirPath: dirPath,
+                    depth: row.depth,
+                    isExpanded: row.isExpanded,
+                    isFlagged: isFlagged,
+                    allFolderKeys: allFolderKeys
+                )
+            }
+        } else {
+            let isFlagged = node.path.map { cullFlaggedKeys.contains($0) } ?? false
+            fileRowView(
+                node: node,
+                depth: row.depth,
+                leadingIcon: nil,
+                isFlagged: isFlagged,
+                summaryLineLimit: 1
+            )
+        }
+    }
+
+    private func folderWithOverviewRow(
+        node: WikiTreeNode,
+        dirPath: String,
+        depth: Int,
+        isExpanded: Bool,
+        isFlagged: Bool,
+        allFolderKeys: Set<String>
+    ) -> some View {
+        let indent = leadingIndent(for: depth)
+        let guides = guideLinePositions(for: depth)
+        let count = node.descendantCount
+        let isTopLevel = depth == 0
+
+        return HStack(spacing: 0) {
+            Button {
+                openFolderOverview(node, dirPath: dirPath, allFolderKeys: allFolderKeys)
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: isExpanded ? "folder.fill" : "folder")
+                        .font(.system(size: isTopLevel ? 14 : 13, weight: .regular))
+                        .foregroundStyle(isExpanded ? palette.ink : palette.inkSecondary)
+                        .frame(width: Self.folderIconWidth)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(node.name)
+                            .font(isTopLevel ? .subheadline.weight(.semibold) : .subheadline.weight(.medium))
+                            .foregroundStyle(palette.ink)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        if let summary = node.entry?.summary, !summary.isEmpty, depth <= 1 {
+                            Text(summary)
+                                .font(.caption2)
+                                .foregroundStyle(palette.inkMuted)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
+
+                    Spacer(minLength: 6)
+                }
+                .padding(.leading, indent)
+                .padding(.vertical, 8)
+                .frame(minHeight: 46, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Open \(node.name) overview")
+
+            Rectangle()
+                .fill(splitDividerColor)
+                .frame(width: 1, height: 24)
+
+            Button {
+                toggleFolder(dirPath, allFolderKeys: allFolderKeys)
+            } label: {
+                HStack(spacing: 5) {
+                    if isFlagged {
+                        cullDot
+                            .accessibilityHidden(true)
+                    }
+                    Text("\(count)")
+                        .font(.caption2.weight(.medium))
+                        .tabularDigits()
+                        .foregroundStyle(palette.inkSecondary)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.inkSecondary)
+                        .frame(width: Self.chevronFrameWidth)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                }
+                .padding(.leading, 10)
+                .padding(.trailing, Self.baseTrailingPadding)
+                .frame(minWidth: 58, minHeight: 46, alignment: .trailing)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(
+                "\(isExpanded ? "Collapse" : "Expand") \(node.name), \(count) \(count == 1 ? "page" : "pages")\(isFlagged ? ", pending cleanup" : "")"
+            )
+            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+        }
+        .background(alignment: .leading) {
+            guideLinesOverlay(positions: guides)
+        }
+    }
+
+    private func bareFolderRow(
+        node: WikiTreeNode,
+        dirPath: String,
+        depth: Int,
+        isExpanded: Bool,
+        isFlagged: Bool,
+        allFolderKeys: Set<String>
+    ) -> some View {
+        let indent = leadingIndent(for: depth)
+        let guides = guideLinePositions(for: depth)
+        let count = node.descendantCount
+        let isTopLevel = depth == 0
+
+        return Button {
+            toggleFolder(dirPath, allFolderKeys: allFolderKeys)
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: isExpanded ? "folder.fill" : "folder")
+                    .font(.system(size: isTopLevel ? 14 : 13, weight: .regular))
+                    .foregroundStyle(isExpanded ? palette.ink : palette.inkSecondary)
+                    .frame(width: Self.folderIconWidth)
+
+                Text(node.name)
+                    .font(isTopLevel ? .subheadline.weight(.semibold) : .subheadline.weight(.medium))
+                    .foregroundStyle(palette.ink)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Spacer(minLength: 6)
+
+                HStack(spacing: 5) {
+                    if isFlagged {
+                        cullDot
+                            .accessibilityHidden(true)
+                    }
+                    Text("\(count)")
+                        .font(.caption2.weight(.medium))
+                        .tabularDigits()
+                        .foregroundStyle(palette.inkSecondary)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.inkSecondary)
+                        .frame(width: Self.chevronFrameWidth)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                }
+                .padding(.trailing, Self.baseTrailingPadding)
+            }
+            .padding(.leading, indent)
+            .padding(.vertical, 8)
+            .frame(minHeight: 46, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(
+            "\(isExpanded ? "Collapse" : "Expand") \(node.name), \(count) \(count == 1 ? "page" : "pages")\(isFlagged ? ", pending cleanup" : "")"
+        )
+        .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+        .background(alignment: .leading) {
+            guideLinesOverlay(positions: guides)
+        }
+    }
+
+    private func fileRowView(
+        node: WikiTreeNode,
+        depth: Int,
+        leadingIcon: String?,
+        isFlagged: Bool,
+        summaryLineLimit: Int
+    ) -> some View {
+        let indent = leadingIndent(for: depth)
+        let guides = guideLinePositions(for: depth)
+
+        return Button {
+            guard let targetEntry = node.entry else { return }
+            let route = LibraryRoute.wikiNode(targetEntry)
+            if duoNav.wikiPath.last != route {
+                duoNav.wikiPath.append(route)
+            }
+        } label: {
+            HStack(alignment: .center, spacing: 8) {
+                if let leadingIcon {
+                    Image(systemName: leadingIcon)
+                        .font(.system(size: 13.5, weight: .regular))
+                        .foregroundStyle(palette.inkSecondary)
+                        .frame(width: Self.folderIconWidth)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(node.name)
+                        .font(depth == 0 ? .subheadline.weight(.medium) : .subheadline)
+                        .foregroundStyle(palette.ink)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if let summary = node.entry?.summary, !summary.isEmpty {
+                        Text(summary)
+                            .font(.caption2)
+                            .foregroundStyle(palette.inkMuted)
+                            .lineLimit(summaryLineLimit)
+                            .truncationMode(.tail)
+                    }
+                }
+
+                Spacer(minLength: 6)
+
+                if isFlagged {
+                    cullDot
+                        .accessibilityLabel("Suggested in pending cull batch")
+                }
+            }
+            .padding(.leading, indent)
+            .padding(.trailing, Self.baseTrailingPadding + 3)
+            .padding(.vertical, 8)
+            .frame(minHeight: 46, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(alignment: .leading) {
+            guideLinesOverlay(positions: guides)
+        }
+    }
+
+    @ViewBuilder
+    private func guideLinesOverlay(positions: [CGFloat]) -> some View {
+        if !positions.isEmpty {
+            GeometryReader { geo in
+                ForEach(positions, id: \.self) { x in
+                    Rectangle()
+                        .fill(guideLineColor)
+                        .frame(width: 1, height: geo.size.height)
+                        .offset(x: x - 0.5)
+                }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+
+    private var cullDot: some View {
+        Circle()
+            .fill(palette.warning)
+            .frame(width: 6.5, height: 6.5)
+    }
+
+    // MARK: - Actions
+
+    private func syncSearchPresentation(for targetPosture: ShellPosture? = nil) {
+        let folded = (targetPosture ?? posture) == .folded
+        duoNav.syncWikiSearchForPosture(isFolded: folded) {
+            withAnimation(.easeOut(duration: 0.18)) {
+                duoNav.wikiSearchOpen = false
+                duoNav.wikiSearchText = ""
+                searchCollapsedFolders.removeAll()
+            }
+        }
+    }
+
+    private func toggleFolder(_ dirPath: String, allFolderKeys: Set<String>) {
+        PitchforkHaptics.light()
+        withAnimation(.easeOut(duration: 0.18)) {
+            if isFiltering {
+                if searchCollapsedFolders.contains(dirPath) {
+                    searchCollapsedFolders.remove(dirPath)
+                } else {
+                    searchCollapsedFolders.insert(dirPath)
+                }
+            } else {
+                duoNav.toggleWikiFolder(dirPath, allFolders: allFolderKeys)
+            }
+        }
+    }
+
+    private func openFolderOverview(_ node: WikiTreeNode, dirPath: String, allFolderKeys: Set<String>) {
+        guard let pageEntry = node.entry else { return }
+        PitchforkHaptics.light()
+        if isFiltering {
+            searchCollapsedFolders.remove(dirPath)
+        } else {
+            duoNav.expandWikiFolder(dirPath, allFolders: allFolderKeys)
+        }
+        let route = LibraryRoute.wikiNode(pageEntry)
+        if duoNav.wikiPath.last != route {
+            duoNav.wikiPath.append(route)
         }
     }
 
@@ -171,12 +609,12 @@ public struct WikiView: View {
             Image(systemName: "magnifyingglass")
                 .font(.caption)
                 .foregroundStyle(palette.inkMuted)
-            TextField("Search Wiki…", text: $searchText)
+            TextField("Search Wiki…", text: searchTextBinding)
                 .font(.subheadline)
                 .foregroundStyle(palette.ink)
                 .textInputAutocapitalization(.never)
-            if !searchText.isEmpty {
-                Button { searchText = "" } label: {
+            if !duoNav.wikiSearchText.isEmpty {
+                Button { duoNav.wikiSearchText = "" } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(palette.inkMuted)
                 }
@@ -185,7 +623,8 @@ public struct WikiView: View {
             Button("Done") {
                 withAnimation(.easeOut(duration: 0.18)) {
                     duoNav.wikiSearchOpen = false
-                    searchText = ""
+                    duoNav.wikiSearchText = ""
+                    searchCollapsedFolders.removeAll()
                 }
             }
             .font(.caption.weight(.semibold))
@@ -377,52 +816,6 @@ public struct WikiView: View {
             )
             .accessibilityIdentifier("wiki-cull-banner-\(batch.id)")
         }
-    }
-
-    private var filteredEntries: [WikiTreeEntry] {
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return store.wikiEntries }
-        return store.wikiEntries.filter {
-            $0.title.lowercased().contains(q)
-                || $0.summary.lowercased().contains(q)
-                || WikiDisplayHelpers.displayName(for: $0.path, entriesByPath: entriesByPath).lowercased().contains(q)
-        }
-    }
-
-    private func groupedFolders(from entries: [WikiTreeEntry]) -> [(folder: String, entries: [WikiTreeEntry])] {
-        var map: [String: [WikiTreeEntry]] = [:]
-        for entry in entries where entry.path != "/root.md" {
-            let trimmed = entry.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            let folder = trimmed.split(separator: "/").first.map(String.init) ?? "other"
-            map[folder, default: []].append(entry)
-        }
-        return map.keys.sorted().map { key in
-            (folder: key, entries: (map[key] ?? []).sorted { $0.path < $1.path })
-        }
-    }
-
-    private func wikiRow(_ entry: WikiTreeEntry) -> some View {
-        HStack(alignment: .center, spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(WikiDisplayHelpers.displayName(for: entry.path, entriesByPath: entriesByPath))
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(palette.ink)
-                if !entry.summary.isEmpty {
-                    Text(entry.summary)
-                        .font(.caption2)
-                        .foregroundStyle(palette.inkMuted)
-                        .lineLimit(2)
-                }
-            }
-            Spacer()
-            if flaggedPaths.contains(entry.path) {
-                Circle()
-                    .fill(palette.warning)
-                    .frame(width: 6.5, height: 6.5)
-                    .accessibilityLabel("Suggested in pending cull batch")
-            }
-        }
-        .padding(.vertical, 2)
     }
 }
 
