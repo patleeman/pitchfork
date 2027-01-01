@@ -158,10 +158,8 @@ pub struct AppState {
 pub fn effective_topic_filters(state: &AppState) -> &[String] {
     if !state.topic_filters.is_empty() {
         &state.topic_filters
-    } else if state.topic_filter.is_some() {
-        std::slice::from_ref(state.topic_filter.as_ref().unwrap())
     } else {
-        &[]
+        state.topic_filter.as_slice()
     }
 }
 
@@ -251,11 +249,25 @@ impl AppState {
             by_seq.insert(entry.seq, entry);
         }
         for entry in incoming {
-            if entry.seq > self.latest_seq {
-                self.latest_seq = entry.seq;
-            }
             by_seq.insert(entry.seq, entry);
         }
+
+        // A sequence is applied only when every preceding slot is present.
+        // Later entries stay buffered until a gap-fill/resync arrives. This is
+        // deliberately based on the contiguous cursor, not on the maximum seq.
+        let mut cursor = self.latest_seq;
+        while cursor < u64::MAX {
+            let next = match cursor.checked_add(1) {
+                Some(next) => next,
+                None => break,
+            };
+            if !by_seq.contains_key(&next) {
+                break;
+            }
+            cursor = next;
+        }
+        self.latest_seq = cursor;
+
         let mut merged: Vec<LedgerEntry> = by_seq.into_values().collect();
         merged.sort_by_key(|e| e.seq);
         self.ledger = merged;

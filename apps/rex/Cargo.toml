@@ -41,3 +41,4 @@ crossterm = { version = "0.28", features = ["event-stream"] }
 clap = { version = "4", features = ["derive"] }
 unicode-width = "0.2"
 tracing = "0.1"
+proptest = "1.12.0"

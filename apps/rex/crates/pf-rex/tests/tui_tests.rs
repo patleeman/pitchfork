@@ -254,6 +254,132 @@ fn stale_generation_async_actions_are_dropped() {
 }
 
 #[test]
+fn stale_resync_ledger_action_is_dropped_without_mutating_state() {
+    use std::sync::atomic::Ordering;
+
+    let make_entry = |seq: u64, text: &str| pf_core::LedgerEntry {
+        seq,
+        id: format!("ent_{seq}"),
+        actor: "human".into(),
+        created_at: "2027-01-01T00:00:00Z".into(),
+        refs: Vec::new(),
+        payload: pf_core::LedgerPayload::Message {
+            role: "human".into(),
+            text: text.into(),
+            quoted_text: None,
+            reply_to_entry_id: None,
+            concurrent_fork: None,
+            provider: None,
+            model: None,
+            attachment_blobs: Vec::new(),
+            tool_calls: Vec::new(),
+            visibility: None,
+            quiet: None,
+            topic_id: None,
+            trace_ref: None,
+        },
+    };
+    let entry_text = |app: &App, seq: u64| -> Option<String> {
+        app.state
+            .ledger
+            .iter()
+            .find(|e| e.seq == seq)
+            .and_then(|e| match &e.payload {
+                pf_core::LedgerPayload::Message { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+    };
+
+    let mut app = App::new_demo(test_cap());
+    let generation = app.active_generation();
+    app.state.ledger.clear();
+    app.state.latest_seq = 10;
+    app.latest_seq_atomic.store(10, Ordering::SeqCst);
+    app.state
+        .upsert_ledger_entries(vec![make_entry(10, "original-10")]);
+
+    let (ctrl_tx, mut ctrl_rx) = tokio::sync::mpsc::unbounded_channel();
+    app.set_active_resync(generation, 2, 5);
+
+    // Same generation, stale connection_id: dropped without touching ledger or cursor.
+    app.apply_async_action(pf_rex::app::AsyncAction::ResyncLedger {
+        generation,
+        connection_id: 1,
+        resync_id: 5,
+        after_seq: 10,
+        resync_ctrl_tx: ctrl_tx.clone(),
+        entries: vec![
+            make_entry(10, "stale-conn-overwrite"),
+            make_entry(11, "stale-conn-11"),
+        ],
+    });
+    assert_eq!(entry_text(&app, 10).as_deref(), Some("original-10"));
+    assert_eq!(entry_text(&app, 11), None);
+    assert_eq!(app.state.latest_seq, 10);
+    assert_eq!(app.latest_seq_atomic.load(Ordering::SeqCst), 10);
+    assert!(ctrl_rx.try_recv().is_err());
+
+    // Same generation and connection_id, stale resync_id: dropped without touching ledger or cursor.
+    app.apply_async_action(pf_rex::app::AsyncAction::ResyncLedger {
+        generation,
+        connection_id: 2,
+        resync_id: 4,
+        after_seq: 10,
+        resync_ctrl_tx: ctrl_tx.clone(),
+        entries: vec![
+            make_entry(10, "stale-resync-overwrite"),
+            make_entry(11, "stale-resync-11"),
+        ],
+    });
+    assert_eq!(entry_text(&app, 10).as_deref(), Some("original-10"));
+    assert_eq!(entry_text(&app, 11), None);
+    assert_eq!(app.state.latest_seq, 10);
+    assert_eq!(app.latest_seq_atomic.load(Ordering::SeqCst), 10);
+    assert!(ctrl_rx.try_recv().is_err());
+
+    // Matching (generation, connection_id, resync_id): applies and sends ResyncCompleted.
+    app.apply_async_action(pf_rex::app::AsyncAction::ResyncLedger {
+        generation,
+        connection_id: 2,
+        resync_id: 5,
+        after_seq: 10,
+        resync_ctrl_tx: ctrl_tx.clone(),
+        entries: vec![make_entry(11, "fresh-11")],
+    });
+    assert_eq!(entry_text(&app, 10).as_deref(), Some("original-10"));
+    assert_eq!(entry_text(&app, 11).as_deref(), Some("fresh-11"));
+    assert_eq!(app.state.latest_seq, 11);
+    assert_eq!(app.latest_seq_atomic.load(Ordering::SeqCst), 11);
+    assert!(matches!(
+        ctrl_rx.try_recv(),
+        Ok(pf_client::WsControl::ResyncCompleted {
+            generation: g,
+            connection_id: 2,
+            resync_id: 5,
+            after_seq: 10,
+        }) if g == generation
+    ));
+
+    // Replaying the already-consumed (generation, connection_id, resync_id) is also ignored.
+    app.apply_async_action(pf_rex::app::AsyncAction::ResyncLedger {
+        generation,
+        connection_id: 2,
+        resync_id: 5,
+        after_seq: 10,
+        resync_ctrl_tx: ctrl_tx,
+        entries: vec![
+            make_entry(11, "replay-overwrite"),
+            make_entry(12, "replay-12"),
+        ],
+    });
+    assert_eq!(entry_text(&app, 11).as_deref(), Some("fresh-11"));
+    assert_eq!(entry_text(&app, 12), None);
+    assert_eq!(app.state.latest_seq, 11);
+    assert_eq!(app.latest_seq_atomic.load(Ordering::SeqCst), 11);
+    assert!(ctrl_rx.try_recv().is_err());
+}
+
+#[test]
 fn failed_approval_rolls_back_status_and_sets_error_toast() {
     let mut app = App::new_demo(test_cap());
     let generation = app.active_generation();

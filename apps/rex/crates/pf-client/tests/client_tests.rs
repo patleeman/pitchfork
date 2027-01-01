@@ -395,12 +395,14 @@ async fn client_ws_receives_events_and_tracks_latest_seq() {
     let (url, _state) = spawn_mock_server().await;
     let client = FkdClient::new(&url, Some("test-secret".into())).expect("client");
     let generation_id = client.current_generation();
-    let latest_seq = Arc::new(AtomicU64::new(10));
+    let latest_seq = Arc::new(AtomicU64::new(14));
     let (tx, mut rx) = mpsc::unbounded_channel();
     let (ctrl_tx, ctrl_rx) = mpsc::unbounded_channel();
 
     let handle = spawn_ws_loop(client, generation_id, Arc::clone(&latest_seq), tx, ctrl_rx);
 
+    let mut state = pf_core::AppState::new();
+    state.latest_seq = 14;
     let mut got_event = false;
     let mut got_initial_resync = false;
     let deadline = tokio::time::sleep(Duration::from_secs(3));
@@ -410,14 +412,16 @@ async fn client_ws_receives_events_and_tracks_latest_seq() {
             _ = &mut deadline => break,
             msg = rx.recv() => {
                 match msg {
-                    Some(WsNotification::NeedsResync { generation, after_seq }) => {
+                    Some(WsNotification::NeedsResync { generation, after_seq, .. }) => {
                         assert_eq!(generation, generation_id);
-                        assert_eq!(after_seq, 10);
+                        assert_eq!(after_seq, 14);
                         got_initial_resync = true;
                     }
-                    Some(WsNotification::Event { generation, event: pf_core::ServerEvent::LedgerEntry { entry } }) => {
+                    Some(WsNotification::Event { generation, event: ref event @ pf_core::ServerEvent::LedgerEntry { ref entry } }) => {
                         assert_eq!(generation, generation_id);
                         assert_eq!(entry.seq, 15);
+                        state.apply_server_event(event.clone());
+                        latest_seq.fetch_max(state.latest_seq, Ordering::SeqCst);
                         got_event = true;
                         if got_initial_resync {
                             break;
@@ -439,6 +443,92 @@ async fn client_ws_receives_events_and_tracks_latest_seq() {
     );
     assert!(got_event, "expected ledger_entry WS frame");
     assert_eq!(latest_seq.load(Ordering::SeqCst), 15);
+}
+
+#[tokio::test]
+async fn client_ws_gap_does_not_advance_cursor() {
+    let gap_release = Arc::new(tokio::sync::Notify::new());
+    let gap_ack = Arc::clone(&gap_release);
+    let app = Router::new().route(
+        "/api/ws",
+        get(move |ws: WebSocketUpgrade| async move {
+            ws.on_upgrade(move |mut socket| async move {
+                gap_ack.notified().await;
+                use futures_util::SinkExt;
+                for text in [
+                    r#"{"type":"ledger_entry","entry":{"seq":12,"id":"ent_12","kind":"message","role":"human","text":"one"}}"#,
+                    r#"{"type":"ledger_entry","entry":{"seq":14,"id":"ent_14","kind":"message","role":"human","text":"three"}}"#,
+                    "{not-json",
+                    r#"{"type":"ledger_entry","entry":{"seq":13,"id":"ent_13","kind":"message","role":"human","text":"two"}}"#,
+                ] {
+                    let _ = socket.send(Message::Text(text.to_owned().into())).await;
+                }
+                let _ = socket.close().await;
+            })
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let client = FkdClient::new(format!("http://{addr}"), None).expect("client");
+    let latest_seq = Arc::new(AtomicU64::new(10));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (ctrl_tx, ctrl_rx) = mpsc::unbounded_channel();
+    let handle = spawn_ws_loop(client, 1, Arc::clone(&latest_seq), tx, ctrl_rx);
+
+    let mut initial_resync_count = 0;
+    let mut gap_resync_count = 0;
+    let mut ledger_events = Vec::new();
+    let deadline = tokio::time::sleep(Duration::from_secs(2));
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            _ = &mut deadline => break,
+            msg = rx.recv() => {
+                match msg {
+                    Some(WsNotification::NeedsResync { after_seq: 10, resync_id, .. }) => {
+                        if resync_id == 1 {
+                            initial_resync_count += 1;
+                            let _ = ctrl_tx.send(WsControl::ResyncCompleted {
+                                generation: 1,
+                                connection_id: 1,
+                                resync_id: 1,
+                                after_seq: 10,
+                            });
+                            gap_release.notify_waiters();
+                        } else {
+                            gap_resync_count += 1;
+                        }
+                    }
+                    Some(WsNotification::Event { event: pf_core::ServerEvent::LedgerEntry { entry }, .. }) => {
+                        ledger_events.push(entry.seq);
+                    }
+                    Some(WsNotification::Disconnected { .. }) => {
+                        let _ = ctrl_tx.send(WsControl::Shutdown);
+                        break;
+                    }
+                    None => break,
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    let _ = handle.await;
+    server.abort();
+    assert_eq!(
+        initial_resync_count, 1,
+        "drain the initial connect resync first"
+    );
+    assert_eq!(
+        gap_resync_count, 1,
+        "the gap itself must request one resync"
+    );
+    assert_eq!(ledger_events, vec![12, 14, 13]);
+    assert_eq!(latest_seq.load(Ordering::SeqCst), 10);
 }
 
 #[tokio::test]

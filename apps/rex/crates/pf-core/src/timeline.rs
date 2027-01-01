@@ -163,7 +163,9 @@ fn recompute_activity_group_summary(
     let Some(first) = item.activity_entries.first() else {
         return;
     };
-    let last = item.activity_entries.last().unwrap();
+    let Some(last) = item.activity_entries.last() else {
+        return;
+    };
     let range = if !first.time_label.is_empty()
         && !last.time_label.is_empty()
         && first.time_label != last.time_label
@@ -960,7 +962,9 @@ pub fn build_main_timeline(
         }
 
         let first = &activity_buf[0];
-        let last = activity_buf.last().unwrap();
+        let Some(last) = activity_buf.last() else {
+            return;
+        };
         let has_mono = activity_buf.iter().any(|e| e.is_monologue);
         let has_non_mono = activity_buf.iter().any(|e| !e.is_monologue);
         let _ = has_mono;

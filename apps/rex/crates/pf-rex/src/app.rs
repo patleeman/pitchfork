@@ -78,6 +78,10 @@ pub enum AsyncAction {
     },
     ResyncLedger {
         generation: u64,
+        connection_id: u64,
+        resync_id: u64,
+        after_seq: u64,
+        resync_ctrl_tx: mpsc::UnboundedSender<WsControl>,
         entries: Vec<LedgerEntry>,
     },
     ApprovalResolved {
@@ -245,6 +249,7 @@ pub struct App {
     action_rx: mpsc::UnboundedReceiver<AsyncAction>,
 
     // Per-resource monotonic sequence guards against out-of-order responses
+    active_resync: Option<(u64, u64, u64)>,
     library_req_seq: u64,
     page_req_seq: u64,
     design_req_seq: u64,
@@ -291,6 +296,7 @@ impl App {
             latest_seq_atomic: Arc::new(AtomicU64::new(latest)),
             action_tx,
             action_rx,
+            active_resync: None,
             library_req_seq: 0,
             page_req_seq: 0,
             design_req_seq: 0,
@@ -406,6 +412,7 @@ impl App {
             latest_seq_atomic: Arc::new(AtomicU64::new(latest)),
             action_tx,
             action_rx,
+            active_resync: None,
             library_req_seq: 0,
             page_req_seq: 0,
             design_req_seq: 0,
@@ -421,6 +428,10 @@ impl App {
         self.client
             .as_ref()
             .map_or(self.state.generation, FkdClient::current_generation)
+    }
+
+    pub fn set_active_resync(&mut self, generation: u64, connection_id: u64, resync_id: u64) {
+        self.active_resync = Some((generation, connection_id, resync_id));
     }
 
     pub fn refresh_timeline(&mut self) {
@@ -825,10 +836,12 @@ impl App {
                     let active_gen = self.active_generation();
                     match note {
                         WsNotification::Connected { generation, .. } if generation == active_gen => {
+                            self.active_resync = None;
                             self.state.ws_state = Some(WsState::Open);
                             dirty_render = true;
                         }
                         WsNotification::Disconnected { generation, .. } if generation == active_gen => {
+                            self.active_resync = None;
                             self.state.ws_state = Some(WsState::Closed);
                             dirty_render = true;
                         }
@@ -837,16 +850,41 @@ impl App {
                             self.latest_seq_atomic.fetch_max(self.state.latest_seq, Ordering::SeqCst);
                             dirty_render = true;
                         }
-                        WsNotification::NeedsResync { generation, after_seq } if generation == active_gen => {
+                        WsNotification::NeedsResync {
+                            generation,
+                            connection_id,
+                            resync_id,
+                            after_seq,
+                        } if generation == active_gen => {
                             if let Some(client) = self.client.clone() {
+                                self.set_active_resync(generation, connection_id, resync_id);
                                 let tx = self.action_tx.clone();
+                                let resync_ctrl_tx = ws_ctrl_tx.clone();
                                 tokio::spawn(async move {
-                                    if let Ok(entries) = client.ledger_since(after_seq, 200).await
-                                        && client.current_generation() == generation
-                                    {
+                                    let result = client.ledger_since(after_seq, 200).await;
+                                    if client.current_generation() != generation {
+                                        return;
+                                    }
+                                    if let Ok(entries) = result {
                                         let _ = tx.send(AsyncAction::ResyncLedger {
                                             generation,
+                                            connection_id,
+                                            resync_id,
+                                            after_seq,
+                                            resync_ctrl_tx,
                                             entries,
+                                        });
+                                    } else {
+                                        tracing::warn!(
+                                            generation,
+                                            after_seq,
+                                            "Ledger resync failed; reconnecting",
+                                        );
+                                        let _ = resync_ctrl_tx.send(WsControl::ResyncFailed {
+                                            generation,
+                                            connection_id,
+                                            resync_id,
+                                            after_seq,
                                         });
                                     }
                                 });
@@ -901,11 +939,24 @@ impl App {
             }
             AsyncAction::ResyncLedger {
                 generation,
+                connection_id,
+                resync_id,
+                after_seq,
+                resync_ctrl_tx,
                 entries,
-            } if generation == active_gen => {
+            } if generation == active_gen
+                && self.active_resync == Some((generation, connection_id, resync_id)) =>
+            {
+                self.active_resync = None;
                 self.state.upsert_ledger_entries(entries);
                 self.latest_seq_atomic
                     .fetch_max(self.state.latest_seq, Ordering::SeqCst);
+                let _ = resync_ctrl_tx.send(WsControl::ResyncCompleted {
+                    generation,
+                    connection_id,
+                    resync_id,
+                    after_seq,
+                });
             }
             AsyncAction::ApprovalResolved {
                 generation,
