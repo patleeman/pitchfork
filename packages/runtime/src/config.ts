@@ -38,6 +38,8 @@ export interface PitchforkRuntimeConfig {
   readonly workerContextStallRatio: number;
   /** Wall-clock stall timeout (ms) with zero forward progress before interrupting a local worker. */
   readonly workerStallTimeoutMs: number;
+  /** Maximum time (ms) to wait for a provider's stopSegment() during stop/discard/shutdown. */
+  readonly stopSegmentTimeoutMs: number;
 }
 
 export const DEFAULT_RUNTIME_CONFIG: Omit<PitchforkRuntimeConfig, "defaultProvider"> = {
@@ -58,6 +60,7 @@ export const DEFAULT_RUNTIME_CONFIG: Omit<PitchforkRuntimeConfig, "defaultProvid
   workerMaxConsecutiveTruncations: 2,
   workerContextStallRatio: 0.8,
   workerStallTimeoutMs: 15 * 60 * 1000,
+  stopSegmentTimeoutMs: 3_000,
 };
 
 export function resolveRuntimeConfig(

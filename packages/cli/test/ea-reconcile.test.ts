@@ -1160,7 +1160,58 @@ describe("ThrashDetector & test-gaming guard (Defect 7)", () => {
         message: expect.stringContaining("Test-gaming guard requires tier-3 review:"),
       });
 
-      // 5. Landed passing reviewerThreadId with matching thread and trees proceeds.
+      // 5. F4 fail-closed: missing/undefined or empty reviewedBaseTree/reviewedTree must be rejected.
+      for (const badTrees of [
+        { reviewedTree: "cand-sha" },
+        { reviewedBaseTree: "base-sha" },
+        {},
+        { reviewedBaseTree: "", reviewedTree: "cand-sha" },
+        { reviewedBaseTree: "base-sha", reviewedTree: "" },
+      ]) {
+        const missingTreeReviewer = store.ledger.createThread({
+          id: newThreadId(),
+          parentId: "main",
+          forkRef: `review-missing-${Math.random().toString(36).slice(2, 8)}`,
+          title: "Missing tree proof review",
+          goal: "Verify fail-closed behavior",
+          role: "reviewer",
+          status: "active",
+          wikiCommit: "abc",
+          wikiPaths: ["/root.md"],
+          involvement: "hands-off",
+          logPath: "threads/review-missing.jsonl",
+        });
+        store.ledger.updateThread(missingTreeReviewer.id, {
+          status: "landed",
+          verification: {
+            checks: [{ name: "tier3-review", passed: true }],
+            reviewedThreadId: worker.id,
+            reviewedRevision: "rev-1",
+            ...badTrees,
+            wikiPaths: ["/root.md"],
+          },
+        });
+        expect(
+          beforeLand!({
+            thread: worker,
+            summary: "Retire legacy feature",
+            artifacts: [],
+            baseTree: "base-sha",
+            candidateTree: "cand-sha",
+            diffText: removedAssertionDiff,
+            verification: {
+              checks: [{ name: "tests", passed: true }],
+              reviewerThreadId: missingTreeReviewer.id,
+              wikiPaths: ["/root.md"],
+            },
+          }),
+        ).toEqual({
+          action: "reject",
+          message: expect.stringContaining("Test-gaming guard requires tier-3 review:"),
+        });
+      }
+
+      // 6. Landed passing reviewerThreadId with matching thread and trees proceeds.
       expect(
         beforeLand!({
           thread: worker,

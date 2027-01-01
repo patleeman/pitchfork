@@ -945,6 +945,208 @@ describe("@pitchfork/runtime and PitchforkMcpServer", () => {
     }
   });
 
+  it("recomputes baseTree via git merge-base after rebasing a worktree and fails closed when merge-base cannot be resolved", async () => {
+    const dir = makeTempDir();
+    const repoDir = path.join(dir, "repo-rebase");
+    fs.mkdirSync(repoDir, { recursive: true });
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repoDir });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoDir });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir });
+    fs.writeFileSync(path.join(repoDir, "app.ts"), "export const v = 1;\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: repoDir });
+    execFileSync("git", ["commit", "-q", "-m", "m0"], { cwd: repoDir });
+    const m0Tree = execFileSync("git", ["rev-parse", "HEAD^{tree}"], {
+      cwd: repoDir,
+      encoding: "utf8",
+    }).trim();
+
+    const store = openDataStore(dir);
+    const wiki = new GitWikiStore(path.join(dir, "wiki"));
+    const providers = new ProviderRegistry();
+    providers.register(
+      new MockProviderAdapter("mock", async function* ({ input }) {
+        yield { kind: "turn_accepted", clientRequestId: input.clientRequestId };
+        yield { kind: "turn_completed", status: "completed", finalText: "done" };
+      }),
+    );
+    const runtime = new PitchforkRuntime({
+      store,
+      wiki,
+      providers,
+      config: resolveRuntimeConfig({ defaultProvider: "mock", defaultCwd: repoDir }),
+    });
+    const main = { ownerId: "main" as const, role: "supervisor" as const, ownedWikiScopes: ["/"] };
+    try {
+      const target = await runtime.forkThread(main, {
+        title: "Rebased worktree",
+        goal: "Edit app.ts after main moves",
+        role: "worker",
+        prompt: "Change v to 2",
+        wikiPaths: ["/root.md"],
+        cwd: repoDir,
+        workspace: "worktree",
+      });
+      await runtime.waitForThreads([target.id]);
+      const wtDir = runtime.getManagedWorktree(target.id)!.worktreeDir;
+
+      // Advance main with an unrelated commit M1.
+      fs.writeFileSync(path.join(repoDir, "other.ts"), "export const other = true;\n", "utf8");
+      execFileSync("git", ["add", "other.ts"], { cwd: repoDir });
+      execFileSync("git", ["commit", "-q", "-m", "m1"], { cwd: repoDir });
+      const m1Sha = execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: repoDir,
+        encoding: "utf8",
+      }).trim();
+      const m1Tree = execFileSync("git", ["rev-parse", "HEAD^{tree}"], {
+        cwd: repoDir,
+        encoding: "utf8",
+      }).trim();
+      expect(m1Tree).not.toBe(m0Tree);
+
+      // Commit worker change and rebase onto M1.
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: wtDir });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: wtDir });
+      fs.writeFileSync(path.join(wtDir, "app.ts"), "export const v = 2;\n", "utf8");
+      execFileSync("git", ["add", "app.ts"], { cwd: wtDir });
+      execFileSync("git", ["commit", "-q", "-m", "w1"], { cwd: wtDir });
+      execFileSync("git", ["rebase", "-q", m1Sha], { cwd: wtDir });
+      const rebasedHead = execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: wtDir,
+        encoding: "utf8",
+      }).trim();
+      const rebasedTree = execFileSync("git", ["rev-parse", "HEAD^{tree}"], {
+        cwd: wtDir,
+        encoding: "utf8",
+      }).trim();
+      const mergeBase = execFileSync("git", ["merge-base", rebasedHead, m1Sha], {
+        cwd: wtDir,
+        encoding: "utf8",
+      }).trim();
+      expect(mergeBase).toBe(m1Sha);
+
+      // thread_read must report the rebased merge-base tree (M1^{tree}), not creation baseSha (M0^{tree}),
+      // and the review diff must only contain the worker's app.ts change.
+      const inspected = await runtime.readThreadFormatted(target.id, { includeRevision: true });
+      expect(inspected.baseTree).toBe(m1Tree);
+      expect(inspected.baseTree).not.toBe(m0Tree);
+      expect(inspected.candidateTree).toBe(rebasedTree);
+      const review = runtime.getThreadReview(target.id);
+      expect(review.files.map((f) => f.path)).toEqual(["app.ts"]);
+
+      const reviewer = await runtime.forkThread(main, {
+        title: "Review rebased change",
+        goal: "Inspect rebased diff",
+        role: "reviewer",
+        prompt: "Review",
+        wikiPaths: ["/root.md"],
+        cwd: repoDir,
+      });
+      await runtime.waitForThreads([reviewer.id]);
+
+      // Pre-rebase creation baseTree must be rejected as stale.
+      await expect(
+        runtime.landThread(main, {
+          threadId: reviewer.id,
+          summary: "stale creation baseTree",
+          verification: {
+            checks: [{ name: "review", passed: true }],
+            wikiPaths: ["/root.md"],
+            reviewedThreadId: target.id,
+            reviewedRevision: inspected.revision!,
+            reviewedBaseTree: m0Tree,
+            reviewedTree: rebasedTree,
+          },
+        }),
+      ).rejects.toThrow("Base or candidate tree SHA");
+
+      // Post-rebase merge-base tree agrees between thread_read and thread_land.
+      await runtime.landThread(main, {
+        threadId: reviewer.id,
+        summary: "approved after rebase",
+        verification: {
+          checks: [{ name: "review", passed: true }],
+          wikiPaths: ["/root.md"],
+          reviewedThreadId: target.id,
+          reviewedRevision: inspected.revision!,
+          reviewedBaseTree: m1Tree,
+          reviewedTree: rebasedTree,
+        },
+      });
+
+      const landed = await runtime.landThread(main, {
+        threadId: target.id,
+        summary: "land rebased",
+        merge: "ff-only",
+        verification: {
+          checks: [],
+          wikiPaths: ["/root.md"],
+          reviewerThreadId: reviewer.id,
+        },
+      });
+      expect(landed.status).toBe("landed");
+
+      // Fail-closed: an orphan worktree branch with no merge-base must throw.
+      const orphan = await runtime.forkThread(main, {
+        title: "Orphan worktree",
+        goal: "Trigger missing merge-base",
+        role: "worker",
+        prompt: "orphan",
+        wikiPaths: ["/root.md"],
+        cwd: repoDir,
+        workspace: "worktree",
+      });
+      await runtime.waitForThreads([orphan.id]);
+      const orphanWt = runtime.getManagedWorktree(orphan.id)!.worktreeDir;
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: orphanWt });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: orphanWt });
+      execFileSync("git", ["checkout", "-q", "--orphan", "unrelated"], { cwd: orphanWt });
+      fs.writeFileSync(path.join(orphanWt, "orphan.txt"), "hi\n", "utf8");
+      execFileSync("git", ["add", "orphan.txt"], { cwd: orphanWt });
+      execFileSync("git", ["commit", "-q", "-m", "orphan"], { cwd: orphanWt });
+
+      await expect(
+        runtime.readThreadFormatted(orphan.id, { includeRevision: true }),
+      ).rejects.toThrow("merge-base");
+
+      // Fail-closed: mismatched repoTop (even a clone sharing commit history) must be rejected.
+      const cloneDir = path.join(dir, "repo-clone");
+      execFileSync("git", ["clone", "-q", repoDir, cloneDir]);
+      const mismatched = await runtime.forkThread(main, {
+        title: "Mismatched repo worktree",
+        goal: "Trigger git common-dir mismatch",
+        role: "worker",
+        prompt: "mismatch",
+        wikiPaths: ["/root.md"],
+        cwd: repoDir,
+        workspace: "worktree",
+      });
+      await runtime.waitForThreads([mismatched.id]);
+      const wtInfo = runtime.getManagedWorktree(mismatched.id)!;
+      const metaPath = path.join(path.dirname(wtInfo.worktreeDir), `${mismatched.id}.meta.json`);
+      fs.writeFileSync(
+        metaPath,
+        JSON.stringify({ repoTop: cloneDir, worktreeDir: wtInfo.worktreeDir }),
+        "utf8",
+      );
+      const reloaded = new PitchforkRuntime({
+        store,
+        wiki,
+        providers,
+        config: resolveRuntimeConfig({ defaultProvider: "mock", defaultCwd: repoDir }),
+      });
+      try {
+        await expect(
+          reloaded.readThreadFormatted(mismatched.id, { includeRevision: true }),
+        ).rejects.toThrow("common dir");
+      } finally {
+        await reloaded.shutdown();
+      }
+    } finally {
+      await runtime.shutdown();
+      store.close();
+    }
+  });
+
   it("enforces recursive forking, locality, MCP role gates, verification on land, full blob drill-down, and upward-only wiki stewardship", async () => {
     const dir = makeTempDir();
     const store = openDataStore(dir, { spillThresholdBytes: 120 });

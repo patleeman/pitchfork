@@ -1,6 +1,42 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import path from "node:path";
 import type { ThreadWorktreeStatus, WorktreeMergeMode } from "@pitchfork/core";
+
+const repoMergeQueues = new Map<string, Promise<void>>();
+
+function canonicalRepoKey(repoTop: string): string {
+  try {
+    return fs.realpathSync(repoTop);
+  } catch {
+    return path.resolve(repoTop);
+  }
+}
+
+/**
+ * Serializes merge, reset, clean, and rollback operations targeting the same
+ * parent repository so concurrent landings cannot interleave destructive Git
+ * cleanup (such as `git reset --hard HEAD` / `git clean -fd`).
+ */
+export async function withRepoMergeLock<T>(repoTop: string, fn: () => Promise<T> | T): Promise<T> {
+  const key = canonicalRepoKey(repoTop);
+  const prev = repoMergeQueues.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const next = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = prev.then(() => next);
+  repoMergeQueues.set(key, tail);
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (repoMergeQueues.get(key) === tail) {
+      repoMergeQueues.delete(key);
+    }
+  }
+}
 
 const STATUS_TIMEOUT_MS = 2_500;
 const MERGE_TIMEOUT_MS = 15_000;
@@ -373,6 +409,16 @@ export function validateWorktreeMerge(params: {
   return { baseSha, worktreeHead, targetHead, aheadOfBase };
 }
 
+/**
+ * Runs squash-merge rollback (`git reset --hard HEAD`, `git clean -fd`, and
+ * `SQUASH_MSG` removal) serialized under the per-repo merge lock.
+ */
+export async function rollbackSquashMergeLocked(repoTop: string): Promise<void> {
+  await withRepoMergeLock(repoTop, () => {
+    rollbackSquashMerge(repoTop);
+  });
+}
+
 function rollbackSquashMerge(repoTop: string): void {
   try {
     runGit(repoTop, ["reset", "--hard", "HEAD"], MERGE_TIMEOUT_MS);
@@ -407,6 +453,20 @@ function buildCommitIdentityArgs(repoTop: string): string[] {
   if (!hasEmail) args.push("-c", "user.email=pitchfork@local");
   args.push("-c", "commit.gpgsign=false");
   return args;
+}
+
+/**
+ * Executes a validated worktree merge serialized under the per-repo merge lock.
+ */
+export async function executeWorktreeMergeLocked(params: {
+  readonly repoTop: string;
+  readonly worktreeDir: string;
+  readonly baseSha?: string;
+  readonly mode: Exclude<WorktreeMergeMode, "none">;
+  readonly summary: string;
+  readonly threadId: string;
+}): Promise<WorktreeMergeResult> {
+  return withRepoMergeLock(params.repoTop, () => executeWorktreeMerge(params));
 }
 
 export function executeWorktreeMerge(params: {

@@ -492,12 +492,14 @@ export function createReconcilerExtension(options?: {
           const checks = revVer?.checks;
           const baseOk =
             ctx.baseTree === undefined ||
-            revVer?.reviewedBaseTree === undefined ||
-            revVer.reviewedBaseTree === ctx.baseTree;
+            (typeof revVer?.reviewedBaseTree === "string" &&
+              revVer.reviewedBaseTree.length > 0 &&
+              revVer.reviewedBaseTree === ctx.baseTree);
           const candidateOk =
             ctx.candidateTree === undefined ||
-            revVer?.reviewedTree === undefined ||
-            revVer.reviewedTree === ctx.candidateTree;
+            (typeof revVer?.reviewedTree === "string" &&
+              revVer.reviewedTree.length > 0 &&
+              revVer.reviewedTree === ctx.candidateTree);
           if (
             reviewer?.role === "reviewer" &&
             reviewer.status === "landed" &&

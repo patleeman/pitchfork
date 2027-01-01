@@ -20,10 +20,14 @@ export interface WorktreeSnapshot {
 
 // Freeze all diff inputs as Git objects. Only the temporary index gets staged,
 // so a review never changes the worker's staged selection.
-export function captureWorktree(cwd: string, baseSha: string | undefined): WorktreeSnapshot {
-  function git(args: string[], index?: string, maxBuffer = MAX_PATCH): Buffer {
+export function captureWorktree(
+  cwd: string,
+  baseSha: string | undefined,
+  targetRepoTop?: string,
+): WorktreeSnapshot {
+  function git(args: string[], index?: string, maxBuffer = MAX_PATCH, repoCwd = cwd): Buffer {
     return execFileSync("git", ["--literal-pathspecs", "-c", "core.hooksPath=/dev/null", ...args], {
-      cwd,
+      cwd: repoCwd,
       timeout: 15_000,
       maxBuffer,
       stdio: ["ignore", "pipe", "pipe"],
@@ -33,9 +37,60 @@ export function captureWorktree(cwd: string, baseSha: string | undefined): Workt
   const head = git(["rev-parse", "HEAD"]).toString().trim();
   // Pre-migration worktrees have no stored base. Their first HEAD reflog
   // entry records the detached checkout created by git worktree add.
-  const base =
+  const initialBase =
     baseSha ?? git(["reflog", "show", "--format=%H", "HEAD"]).toString().trim().split("\n").at(-1);
-  if (!base || !/^[0-9a-f]{40,64}$/.test(base)) throw new Error("Missing worktree base revision");
+  if (!initialBase || !/^[0-9a-f]{40,64}$/.test(initialBase))
+    throw new Error("Missing worktree base revision");
+  // Resolve the effective base via git merge-base against the target repo HEAD
+  // (or refs/heads/main when called standalone) so rebased worktrees match reviewers.
+  let targetHead: string;
+  try {
+    if (targetRepoTop) {
+      const worktreeCommonDir = fs.realpathSync(
+        git(["rev-parse", "--path-format=absolute", "--git-common-dir"]).toString().trim(),
+      );
+      const targetCommonDir = fs.realpathSync(
+        git(
+          ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+          undefined,
+          MAX_PATCH,
+          targetRepoTop,
+        )
+          .toString()
+          .trim(),
+      );
+      if (worktreeCommonDir !== targetCommonDir) {
+        throw new Error(
+          `Target repository common dir (${targetCommonDir}) does not match worktree common dir (${worktreeCommonDir})`,
+        );
+      }
+    }
+    targetHead = (
+      targetRepoTop
+        ? git(["rev-parse", "--verify", "HEAD^{commit}"], undefined, MAX_PATCH, targetRepoTop)
+        : git(["rev-parse", "--verify", "refs/heads/main^{commit}"])
+    )
+      .toString()
+      .trim();
+  } catch (err) {
+    throw new Error(
+      `Cannot resolve worktree target revision for merge-base: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  if (!/^[0-9a-f]{40,64}$/.test(targetHead)) {
+    throw new Error("Cannot resolve worktree target revision for merge-base");
+  }
+  let base: string;
+  try {
+    base = git(["merge-base", head, targetHead]).toString().trim();
+  } catch (err) {
+    throw new Error(
+      `Cannot resolve worktree merge-base between ${head} and ${targetHead}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  if (!/^[0-9a-f]{40,64}$/.test(base)) {
+    throw new Error(`Invalid worktree merge-base between ${head} and ${targetHead}`);
+  }
   const indexPath = git(["rev-parse", "--path-format=absolute", "--git-path", "index"])
     .toString()
     .trimEnd();

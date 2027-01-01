@@ -148,6 +148,7 @@ import {
   validateWorktreeMerge,
   WorktreeMergeError,
   type WorktreeMergeResult,
+  withRepoMergeLock,
 } from "./worktree-git.js";
 import { captureWorktree } from "./worktree-review.js";
 
@@ -439,6 +440,15 @@ export interface SendMessageOptions extends ExecutionOptions {
   readonly topicId?: string;
 }
 
+interface SteerBarrierState {
+  idle: PromiseWithResolvers<void> | undefined;
+  lastOutcomeSeq: number;
+  lastOutcome:
+    | { readonly kind: "completed"; readonly status: "completed" | "failed" | "interrupted" }
+    | { readonly kind: "error"; readonly error: unknown }
+    | undefined;
+}
+
 interface LiveSegmentState {
   readonly active: ActiveSegment;
   readonly record: SegmentRecord;
@@ -446,8 +456,34 @@ interface LiveSegmentState {
   readonly traceLogPath?: string;
   inFlight: boolean;
   turnGeneration: number;
-  activeTurn?: MutableActiveTurn | undefined;
+  activeSteerTurns?: number;
+  steerBarrier?: SteerBarrierState | undefined;
+  readonly activeTurns: Set<MutableActiveTurn>;
   interrupted?: boolean;
+  stopped?: boolean;
+  stopPromise?: Promise<void> | undefined;
+  stopNotifier?: PromiseWithResolvers<void> | undefined;
+}
+
+function latestLiveTurn(live: LiveSegmentState | undefined): MutableActiveTurn | undefined {
+  if (!live || live.activeTurns.size === 0) return undefined;
+  let latest: MutableActiveTurn | undefined;
+  for (const turn of live.activeTurns) {
+    latest = turn;
+  }
+  return latest;
+}
+
+function ignoreDetachedStreamError(): void {
+  // Stream was detached after stop, discard, or watchdog abort; late rejections are expected.
+}
+
+function closeIteratorDetached<T>(
+  iterator: AsyncIterator<T>,
+  pendingNext?: Promise<IteratorResult<T>>,
+): void {
+  void pendingNext?.catch(ignoreDetachedStreamError);
+  void iterator.return?.(undefined as never)?.catch(ignoreDetachedStreamError);
 }
 
 interface PendingHumanWaiter {
@@ -2319,7 +2355,7 @@ export class PitchforkRuntime {
                 heldSilentBuffer = "";
                 emittedVisibleDelta = false;
                 break;
-              case "text_delta":
+              case "text_delta": {
                 textChunks.push(event.text);
                 if (heldSilentBuffer !== null) {
                   heldSilentBuffer += event.text;
@@ -2339,6 +2375,7 @@ export class PitchforkRuntime {
                   });
                 }
                 break;
+              }
               case "thinking_delta":
                 this.#recordActiveTurnDelta(activeTurn, "thinkingText", event.text);
                 this.#emit({
@@ -2545,7 +2582,11 @@ export class PitchforkRuntime {
       this.#concurrentMain.unregisterFork(activeTurn.turnId);
       if (adapter && activeSegment) {
         try {
-          await adapter.stopSegment(activeSegment, forkState.interrupted ? "interrupt" : "release");
+          await this.#stopSegmentBounded(
+            forkState.providerId,
+            activeSegment,
+            forkState.interrupted ? "interrupt" : "release",
+          );
         } catch {
           // best-effort cleanup of ephemeral fork segment
         }
@@ -2685,12 +2726,12 @@ export class PitchforkRuntime {
               if (forkAdapter.interruptTurn) {
                 await forkAdapter.interruptTurn(fork.active);
               } else {
-                await forkAdapter.stopSegment(fork.active, "interrupt");
+                await this.#stopSegmentBounded(fork.providerId, fork.active, "interrupt");
               }
               return true;
             } catch {
               try {
-                await this.providers.get(fork.providerId).stopSegment(fork.active, "interrupt");
+                await this.#stopSegmentBounded(fork.providerId, fork.active, "interrupt");
               } catch {
                 // ignore cleanup failure during interrupt
               }
@@ -2708,8 +2749,7 @@ export class PitchforkRuntime {
       ownerId !== "main" ||
       turnIdSet === null ||
       (currentLive?.inFlight === true &&
-        currentLive.activeTurn?.turnId !== undefined &&
-        turnIdSet.has(currentLive.activeTurn.turnId));
+        Array.from(currentLive.activeTurns).some((t) => turnIdSet.has(t.turnId)));
     if (!shouldInterruptPrimary) {
       return { interrupted: concurrentInterrupted };
     }
@@ -2756,8 +2796,7 @@ export class PitchforkRuntime {
       if (
         latestLive !== currentLive ||
         !latestLive?.inFlight ||
-        latestLive.activeTurn?.turnId === undefined ||
-        !turnIdSet.has(latestLive.activeTurn.turnId)
+        !Array.from(latestLive.activeTurns).some((t) => turnIdSet.has(t.turnId))
       ) {
         return { interrupted: concurrentInterrupted };
       }
@@ -2988,7 +3027,7 @@ export class PitchforkRuntime {
       ledger: this.store.ledger,
       threadLogs: this.store.threadLogs,
       caller,
-      activeMainTriggerEntryId: this.#liveSegments.get("main")?.activeTurn?.replyToEntryId,
+      activeMainTriggerEntryId: latestLiveTurn(this.#liveSegments.get("main"))?.replyToEntryId,
       ...(input.origin !== undefined ? { origin: input.origin } : {}),
       ...(input.fromAgentTurn !== undefined ? { fromAgentTurn: input.fromAgentTurn } : {}),
     });
@@ -3194,20 +3233,28 @@ export class PitchforkRuntime {
     steerMode: "inject" | "queue" | "interrupt_and_restart",
     expectedTurnGen: number,
   ): void {
-    const task = (async () => {
-      try {
-        if (steerMode === "inject") {
+    if (steerMode === "inject") {
+      const stopPromise = this.#ensureLiveStopPromise(live);
+      const task = (async () => {
+        const iterator = stream[Symbol.asyncIterator]();
+        let stoppedEarly = false;
+        try {
+          if (this.#isStreamStale(thread.id, live) || live.turnGeneration !== expectedTurnGen) {
+            closeIteratorDetached(iterator);
+            return;
+          }
           // In inject mode (Pi/Codex), `steerTurn` usually returns an immediate ack stream
           // while the original in-flight turn owns completion and parent wakeup. Route any
           // events onto that existing active turn instead of creating a competing #activeTurns
           // entry; only finalize by exact turnId if the inject stream itself emits a terminal event.
+          const candidateTurn = latestLiveTurn(live);
           const existingTurn =
             this.#liveSegments.get(thread.id) === live &&
             live.inFlight &&
             live.turnGeneration === expectedTurnGen &&
-            live.activeTurn !== undefined &&
-            this.#activeTurns.has(live.activeTurn.turnId)
-              ? live.activeTurn
+            candidateTurn !== undefined &&
+            this.#activeTurns.has(candidateTurn.turnId)
+              ? candidateTurn
               : undefined;
           const turnMeta = existingTurn ? this.#turnEventMeta(existingTurn) : undefined;
           const textChunks: string[] = [];
@@ -3215,12 +3262,36 @@ export class PitchforkRuntime {
           let sawCompletion = false;
           let terminalStatus: "completed" | "failed" | "interrupted" = "completed";
           let terminalError: string | undefined;
-          for await (const event of stream) {
+          while (true) {
+            if (this.#isStreamStale(thread.id, live) || live.turnGeneration !== expectedTurnGen) {
+              stoppedEarly = true;
+              closeIteratorDetached(iterator);
+              break;
+            }
+            const nextPromise = iterator.next();
+            const step = await Promise.race([
+              nextPromise.then((res) => ({ kind: "event" as const, res })),
+              stopPromise.then(() => ({ kind: "stopped" as const })),
+            ]);
+            if (step.kind === "stopped") {
+              stoppedEarly = true;
+              closeIteratorDetached(iterator, nextPromise);
+              break;
+            }
+            if (step.res.done) {
+              break;
+            }
+            if (this.#isStreamStale(thread.id, live) || live.turnGeneration !== expectedTurnGen) {
+              stoppedEarly = true;
+              closeIteratorDetached(iterator);
+              break;
+            }
+            const event = step.res.value;
             this.#handleSharedSegmentEvents(thread.id, live, event);
             switch (event.kind) {
               case "text_delta":
                 textChunks.push(event.text);
-                if (existingTurn && turnMeta) {
+                if (existingTurn && turnMeta && this.#activeTurns.has(existingTurn.turnId)) {
                   this.#recordActiveTurnDelta(existingTurn, "streamingText", event.text);
                   this.#emit({
                     type: "text_delta",
@@ -3231,7 +3302,7 @@ export class PitchforkRuntime {
                 }
                 break;
               case "thinking_delta":
-                if (existingTurn && turnMeta) {
+                if (existingTurn && turnMeta && this.#activeTurns.has(existingTurn.turnId)) {
                   this.#recordActiveTurnDelta(existingTurn, "thinkingText", event.text);
                   this.#emit({
                     type: "thinking_delta",
@@ -3242,7 +3313,7 @@ export class PitchforkRuntime {
                 }
                 break;
               case "tool_call":
-                if (existingTurn && turnMeta) {
+                if (existingTurn && turnMeta && this.#activeTurns.has(existingTurn.turnId)) {
                   this.#recordActiveTurnToolCall(
                     existingTurn,
                     event.callId,
@@ -3267,7 +3338,7 @@ export class PitchforkRuntime {
                 });
                 break;
               case "tool_result":
-                if (existingTurn && turnMeta) {
+                if (existingTurn && turnMeta && this.#activeTurns.has(existingTurn.turnId)) {
                   this.#recordActiveTurnToolResult(
                     existingTurn,
                     event.callId,
@@ -3320,6 +3391,13 @@ export class PitchforkRuntime {
                 break;
             }
           }
+          if (
+            stoppedEarly ||
+            this.#isStreamStale(thread.id, live) ||
+            live.turnGeneration !== expectedTurnGen
+          ) {
+            return;
+          }
           const finalText = finalTextFromCompletion ?? textChunks.join("");
           if (finalText.length > 0) {
             this.#appendThreadEvent(thread, {
@@ -3333,18 +3411,125 @@ export class PitchforkRuntime {
             if (existingTurn && this.#activeTurns.has(existingTurn.turnId)) {
               this.#endActiveTurn(existingTurn.turnId, terminalStatus, terminalError);
             }
-            await this.#finalizeThreadTurnStatus(thread.id, terminalStatus);
+            await this.#enqueueThreadTurn(thread.id, async () => {
+              if (
+                stoppedEarly ||
+                this.#isStreamStale(thread.id, live) ||
+                live.turnGeneration !== expectedTurnGen
+              ) {
+                return;
+              }
+              await this.#finalizeThreadTurnStatus(thread.id, terminalStatus);
+            });
           }
-          return;
+        } catch (err) {
+          if (
+            stoppedEarly ||
+            this.#isStreamStale(thread.id, live) ||
+            live.turnGeneration !== expectedTurnGen
+          ) {
+            return;
+          }
+          await this.#enqueueThreadTurn(thread.id, async () => {
+            if (
+              stoppedEarly ||
+              this.#isStreamStale(thread.id, live) ||
+              live.turnGeneration !== expectedTurnGen
+            ) {
+              return;
+            }
+            await this.#recordThreadFailure(thread.id, err);
+          });
         }
+      })();
+      this.#trackBackgroundTask(task, `Failed to consume steered turn for ${thread.id}`);
+      return;
+    }
 
+    if (this.#isStreamStale(thread.id, live)) {
+      return;
+    }
+
+    // Hold ONE continuous #threadTurnChains barrier attached on `live` until the
+    // reservation continuation itself runs and synchronously observes
+    // `live.activeSteerTurns === 0`. Any steer arriving before then (including
+    // after activeSteerTurns temporarily hits 0 while the original turn is still
+    // winding down) re-arms this same barrier ahead of all queued wakeups.
+    const prevCount = live.activeSteerTurns ?? 0;
+    live.activeSteerTurns = prevCount + 1;
+    live.inFlight = true;
+    live.turnGeneration += 1;
+    const steerSeq = live.turnGeneration;
+
+    let barrier = live.steerBarrier;
+    const createdBarrier = barrier === undefined;
+    if (!barrier) {
+      barrier = {
+        idle: Promise.withResolvers<void>(),
+        lastOutcomeSeq: -1,
+        lastOutcome: undefined,
+      };
+      live.steerBarrier = barrier;
+    } else if (prevCount === 0 && !barrier.idle) {
+      barrier.idle = Promise.withResolvers<void>();
+    }
+    const ownedBarrier = barrier;
+
+    const steerTask = (async (): Promise<void> => {
+      let outcome:
+        | { readonly kind: "completed"; readonly status: "completed" | "failed" | "interrupted" }
+        | { readonly kind: "error"; readonly error: unknown };
+      try {
         const res = await this.#consumeThreadEventStream(thread, live, stream);
-        await this.#finalizeThreadTurnStatus(thread.id, res.status);
+        outcome = { kind: "completed", status: res.status };
       } catch (err) {
-        await this.#recordThreadFailure(thread.id, err);
+        outcome = { kind: "error", error: err };
+      }
+      if (live.steerBarrier !== ownedBarrier) {
+        return;
+      }
+      if (steerSeq >= ownedBarrier.lastOutcomeSeq) {
+        ownedBarrier.lastOutcomeSeq = steerSeq;
+        ownedBarrier.lastOutcome = outcome;
+      }
+      const remaining = Math.max(0, (live.activeSteerTurns ?? 1) - 1);
+      live.activeSteerTurns = remaining;
+      if (remaining === 0 && ownedBarrier.idle) {
+        const toResolve = ownedBarrier.idle;
+        ownedBarrier.idle = undefined;
+        toResolve.resolve();
       }
     })();
-    this.#trackBackgroundTask(task, `Failed to consume steered turn for ${thread.id}`);
+    this.#trackBackgroundTask(steerTask, `Failed to consume steered turn for ${thread.id}`);
+
+    if (createdBarrier) {
+      const reservation = this.#enqueueThreadTurn(thread.id, async () => {
+        while ((live.activeSteerTurns ?? 0) > 0) {
+          if (live.steerBarrier !== ownedBarrier) {
+            return;
+          }
+          if (!ownedBarrier.idle) {
+            ownedBarrier.idle = Promise.withResolvers<void>();
+          }
+          await ownedBarrier.idle.promise;
+        }
+        // Synchronously here, activeSteerTurns === 0: detach barrier, clear inFlight, and finalize.
+        if (live.steerBarrier !== ownedBarrier) {
+          return;
+        }
+        live.steerBarrier = undefined;
+        ownedBarrier.idle = undefined;
+        live.inFlight = live.activeTurns.size > 0;
+        const outcome = ownedBarrier.lastOutcome;
+        if (!outcome) return;
+        if (outcome.kind === "error") {
+          await this.#recordThreadFailure(thread.id, outcome.error);
+        } else {
+          await this.#finalizeThreadTurnStatus(thread.id, outcome.status);
+        }
+      });
+      this.#trackBackgroundTask(reservation, `Failed to finalize steered turn for ${thread.id}`);
+    }
   }
 
   async steerThread(
@@ -3372,7 +3557,7 @@ export class PitchforkRuntime {
     });
 
     const live = this.#liveSegments.get(threadId);
-    if (live && live.inFlight) {
+    if (live && live.inFlight && !live.stopped) {
       const adapter = this.providers.get(live.providerId);
       const steerMode = adapter.capabilities().steerMode;
       if (steerMode === "queue" && !interrupt) {
@@ -3383,6 +3568,7 @@ export class PitchforkRuntime {
       if (
         this.#liveSegments.get(threadId) === live &&
         live.inFlight &&
+        !live.stopped &&
         live.turnGeneration === expectedTurnGen
       ) {
         const clientRequestId = `req_${crypto.randomBytes(8).toString("hex")}`;
@@ -3464,7 +3650,9 @@ export class PitchforkRuntime {
     const meta = this.getManagedWorktree(thread.id);
     if (!meta && thread.baseSha && !thread.sealedAt)
       throw new Error("Missing managed worktree metadata");
-    const snapshot = meta ? captureWorktree(meta.worktreeDir, thread.baseSha) : undefined;
+    const snapshot = meta
+      ? captureWorktree(meta.worktreeDir, thread.baseSha, meta.repoTop)
+      : undefined;
     const cwd = thread.cwd ?? this.config.defaultCwd ?? process.cwd();
     const workspace =
       !meta && thread.origin === "automation" ? automationWorkspace(cwd) : undefined;
@@ -3904,73 +4092,82 @@ export class PitchforkRuntime {
 
     const mergeMode: WorktreeMergeMode = input.merge ?? "none";
     const managedWorktree = mergeMode !== "none" ? this.getManagedWorktree(thread.id) : undefined;
-    if (mergeMode !== "none") {
-      if (!managedWorktree) {
-        throw new WorktreeMergeError(
-          "no_worktree",
-          `no_worktree: cannot land ${thread.id} with merge='${mergeMode}' because it has no active managed Git worktree.`,
-          { threadId: thread.id, mergeMode },
-        );
-      }
-      // Pre-validate before stopping/sealing/reaping so dirty or diverged worktrees remain intact for thread_steer.
-      validateWorktreeMerge({
-        repoTop: managedWorktree.repoTop,
-        worktreeDir: managedWorktree.worktreeDir,
-        ...(thread.baseSha !== undefined ? { baseSha: thread.baseSha } : {}),
-        mode: mergeMode,
-        threadId: thread.id,
-      });
-    }
-
-    if (snapshot) {
-      const artifacts = [...(finalArtifacts ?? [])];
-      for (const { label, data } of snapshot.patches()) {
-        artifacts.push({ kind: "blob", value: this.store.blobs.put(data).blobHash, label });
-      }
-      finalArtifacts = artifacts;
-    }
-
-    await this.#stopLiveSegment(thread.id, "release");
-    // Recheck edits made during patch generation or provider shutdown.
-    if (snapshot || expectedRevision !== undefined) {
-      this.#reviewSnapshot(this.#requireThread(thread.id), revision);
-    }
-    if (reviewedId !== undefined) {
-      const recheckedTarget = this.#reviewSnapshot(
-        this.#requireThread(reviewedId),
-        reviewedRevision,
-      );
-      if (
-        recheckedTarget.snapshot &&
-        (reviewedBaseTree !== recheckedTarget.snapshot.baseTree ||
-          reviewedTree !== recheckedTarget.snapshot.candidateTree)
-      ) {
-        throw new Error(
-          "Stale review. Base or candidate tree SHA changed before reviewer landing.",
-        );
-      }
-    }
-
-    let mergeResult: WorktreeMergeResult | undefined;
-    if (mergeMode !== "none" && managedWorktree) {
-      mergeResult = executeWorktreeMerge({
-        repoTop: managedWorktree.repoTop,
-        worktreeDir: managedWorktree.worktreeDir,
-        ...(thread.baseSha !== undefined ? { baseSha: thread.baseSha } : {}),
-        mode: mergeMode,
-        summary: input.summary,
-        threadId: thread.id,
-      });
-      const artifacts = [...(finalArtifacts ?? [])];
-      if (!artifacts.some((a) => a.kind === "commit" && a.value === mergeResult!.landedSha)) {
-        artifacts.unshift({
-          kind: "commit",
-          value: mergeResult.landedSha,
-          label: mergeMode === "squash" ? "squash-merge" : "ff-only",
+    const runLandMergeSection = async (): Promise<WorktreeMergeResult | undefined> => {
+      if (mergeMode !== "none" && managedWorktree) {
+        // Pre-validate before stopping/sealing/reaping so dirty or diverged worktrees remain intact for thread_steer.
+        validateWorktreeMerge({
+          repoTop: managedWorktree.repoTop,
+          worktreeDir: managedWorktree.worktreeDir,
+          ...(thread.baseSha !== undefined ? { baseSha: thread.baseSha } : {}),
+          mode: mergeMode,
+          threadId: thread.id,
         });
       }
-      finalArtifacts = artifacts;
+
+      if (snapshot) {
+        const artifacts = [...(finalArtifacts ?? [])];
+        for (const { label, data } of snapshot.patches()) {
+          artifacts.push({ kind: "blob", value: this.store.blobs.put(data).blobHash, label });
+        }
+        finalArtifacts = artifacts;
+      }
+
+      await this.#stopLiveSegment(thread.id, "release");
+      // Recheck edits made during patch generation or provider shutdown.
+      if (snapshot || expectedRevision !== undefined) {
+        this.#reviewSnapshot(this.#requireThread(thread.id), revision);
+      }
+      if (reviewedId !== undefined) {
+        const recheckedTarget = this.#reviewSnapshot(
+          this.#requireThread(reviewedId),
+          reviewedRevision,
+        );
+        if (
+          recheckedTarget.snapshot &&
+          (reviewedBaseTree !== recheckedTarget.snapshot.baseTree ||
+            reviewedTree !== recheckedTarget.snapshot.candidateTree)
+        ) {
+          throw new Error(
+            "Stale review. Base or candidate tree SHA changed before reviewer landing.",
+          );
+        }
+      }
+
+      if (mergeMode !== "none" && managedWorktree) {
+        const result = executeWorktreeMerge({
+          repoTop: managedWorktree.repoTop,
+          worktreeDir: managedWorktree.worktreeDir,
+          ...(thread.baseSha !== undefined ? { baseSha: thread.baseSha } : {}),
+          mode: mergeMode,
+          summary: input.summary,
+          threadId: thread.id,
+        });
+        const artifacts = [...(finalArtifacts ?? [])];
+        if (!artifacts.some((a) => a.kind === "commit" && a.value === result.landedSha)) {
+          artifacts.unshift({
+            kind: "commit",
+            value: result.landedSha,
+            label: mergeMode === "squash" ? "squash-merge" : "ff-only",
+          });
+        }
+        finalArtifacts = artifacts;
+        return result;
+      }
+      return undefined;
+    };
+
+    if (mergeMode !== "none" && !managedWorktree) {
+      throw new WorktreeMergeError(
+        "no_worktree",
+        `no_worktree: cannot land ${thread.id} with merge='${mergeMode}' because it has no active managed Git worktree.`,
+        { threadId: thread.id, mergeMode },
+      );
     }
+
+    const mergeResult =
+      mergeMode !== "none" && managedWorktree
+        ? await withRepoMergeLock(managedWorktree.repoTop, runLandMergeSection)
+        : await runLandMergeSection();
 
     this.#sealCurrentSegment(thread.id, "thread_sealed");
     this.#cancelPendingOwnerWaits(thread.id, `Thread ${thread.id} landed`);
@@ -5423,19 +5620,20 @@ export class PitchforkRuntime {
     this.#retrySleepCancels.clear();
 
     const releases = Array.from(this.#liveSegments.values()).map(async (live) => {
+      this.#abortLiveSegment(live);
       try {
-        const adapter = this.providers.get(live.providerId);
-        await adapter.stopSegment(live.active, "release");
+        await this.#stopSegmentBounded(live.providerId, live.active, "release");
       } catch {
         // best-effort release on shutdown
+      } finally {
+        this.#releaseSteerBarrier(live);
       }
     });
     const forkReleases = this.#concurrentMain.getActiveForks().map(async (fork) => {
       fork.interrupted = true;
       if (!fork.active) return;
       try {
-        const adapter = this.providers.get(fork.providerId);
-        await adapter.stopSegment(fork.active, "interrupt");
+        await this.#stopSegmentBounded(fork.providerId, fork.active, "interrupt");
       } catch {
         // best-effort release on shutdown
       }
@@ -5799,7 +5997,7 @@ export class PitchforkRuntime {
       live.interrupted = false;
       live.inFlight = true;
       live.turnGeneration += 1;
-      live.activeTurn = activeTurn;
+      live.activeTurns.add(activeTurn);
       const textChunks: string[] = [];
       let finalTextFromCompletion: string | undefined;
       heldSilentBuffer = !bundle && !errorRecovery ? "" : null;
@@ -5836,7 +6034,7 @@ export class PitchforkRuntime {
             if (!bundle && !errorRecovery) heldSilentBuffer = "";
             emittedVisibleDelta = false;
             break;
-          case "text_delta":
+          case "text_delta": {
             textChunks.push(event.text);
             if (heldSilentBuffer !== null) {
               heldSilentBuffer += event.text;
@@ -5851,6 +6049,7 @@ export class PitchforkRuntime {
               this.#emit({ type: "text_delta", ownerId: "main", ...turnMeta, text: safeWakeup });
             }
             break;
+          }
           case "thinking_delta":
             this.#recordActiveTurnDelta(activeTurn, "thinkingText", event.text);
             this.#emit({ type: "thinking_delta", ownerId: "main", ...turnMeta, text: event.text });
@@ -6007,8 +6206,8 @@ export class PitchforkRuntime {
       terminalError = err instanceof Error ? err.message : String(err);
     } finally {
       if (live) {
-        live.activeTurn = undefined;
-        live.inFlight = false;
+        live.activeTurns.delete(activeTurn);
+        live.inFlight = live.activeTurns.size > 0;
       }
       if (bundle && terminalStatus !== "completed") {
         for (const { id } of bundle) {
@@ -6214,7 +6413,7 @@ export class PitchforkRuntime {
         live.interrupted = false;
         live.inFlight = true;
         live.turnGeneration += 1;
-        live.activeTurn = activeTurn;
+        live.activeTurns.add(activeTurn);
         const textChunks: string[] = [];
         let finalTextFromCompletion: string | undefined;
         heldSilentBuffer = "";
@@ -6240,7 +6439,7 @@ export class PitchforkRuntime {
               heldSilentBuffer = "";
               emittedVisibleDelta = false;
               break;
-            case "text_delta":
+            case "text_delta": {
               textChunks.push(event.text);
               if (heldSilentBuffer !== null) {
                 heldSilentBuffer += event.text;
@@ -6255,6 +6454,7 @@ export class PitchforkRuntime {
                 this.#emit({ type: "text_delta", ownerId: "main", ...turnMeta, text: safeChunk });
               }
               break;
+            }
             case "thinking_delta":
               this.#recordActiveTurnDelta(activeTurn, "thinkingText", event.text);
               this.#emit({
@@ -6360,8 +6560,8 @@ export class PitchforkRuntime {
         thrownErr = err;
       } finally {
         if (live) {
-          live.activeTurn = undefined;
-          live.inFlight = false;
+          live.activeTurns.delete(activeTurn);
+          live.inFlight = live.activeTurns.size > 0;
         }
         this.#endActiveTurn(activeTurn, terminalStatus, terminalError);
       }
@@ -6539,7 +6739,8 @@ export class PitchforkRuntime {
 
       try {
         live = await this.#ensureLiveSegment(threadId, currentOptions);
-        if (!this.#canStartSegment(threadId, live.record.id)) return;
+        if (!this.#canStartSegment(threadId, live.record.id) || this.#isStreamStale(threadId, live))
+          return;
         const turnOptions = this.isScheduledReflection(refreshed)
           ? {
               permissionMode: "ask" as const,
@@ -6562,8 +6763,7 @@ export class PitchforkRuntime {
         outcome = { status: "failed", error: err instanceof Error ? err.message : String(err) };
         thrownErr = err;
       } finally {
-        if (live) {
-          live.activeTurn = undefined;
+        if (live && (live.activeSteerTurns ?? 0) === 0 && live.activeTurns.size === 0) {
           live.inFlight = false;
         }
       }
@@ -6591,7 +6791,13 @@ export class PitchforkRuntime {
         this.store.ledger.getThread(threadId)?.status === "failed"
       )
         return;
-      if (afterDecision?.action === "retry" && !outcome.watchdogTripped && !this.#shuttingDown) {
+      if (
+        afterDecision?.action === "retry" &&
+        !outcome.watchdogTripped &&
+        !this.#shuttingDown &&
+        !live?.stopped &&
+        (live?.activeSteerTurns ?? 0) === 0
+      ) {
         const stillLive = this.store.ledger.getThread(threadId);
         if (stillLive && stillLive.status !== "landed" && stillLive.status !== "discarded") {
           const delayMs = Math.max(
@@ -6619,6 +6825,10 @@ export class PitchforkRuntime {
             continue;
           }
         }
+      }
+
+      if (live && (live.activeSteerTurns ?? 0) > 0) {
+        return;
       }
 
       if (thrownErr !== undefined) {
@@ -6665,7 +6875,7 @@ export class PitchforkRuntime {
       }
     }
     try {
-      await adapter.stopSegment(live.active, "interrupt");
+      await this.#stopSegmentBounded(live.providerId, live.active, "interrupt");
       if (this.#liveSegments.get(thread.id) === live) {
         this.#liveSegments.delete(thread.id);
       }
@@ -6684,8 +6894,13 @@ export class PitchforkRuntime {
     readonly error?: string;
     readonly watchdogTripped?: boolean;
   }> {
+    if (this.#isStreamStale(thread.id, live)) {
+      return { status: "interrupted" };
+    }
+    const streamTurnGen = live.turnGeneration;
+    const stopPromise = this.#ensureLiveStopPromise(live);
     const activeTurn = this.#beginActiveTurn(thread.id, live.providerId, live.record.model);
-    live.activeTurn = activeTurn;
+    live.activeTurns.add(activeTurn);
     const turnMeta = this.#turnEventMeta(activeTurn);
     const textChunks: string[] = [];
     let finalTextFromCompletion: string | undefined;
@@ -6700,12 +6915,17 @@ export class PitchforkRuntime {
     let watchdogPromise: Promise<string> | undefined;
     let stallTimer: ReturnType<typeof setTimeout> | undefined;
     let streamEnded = false;
+    let stoppedEarly = false;
+    let superseded = false;
     let resolveStallAbort: (() => void) | undefined;
     const stallAbortPromise = watchWorker
       ? new Promise<void>((resolve) => {
           resolveStallAbort = resolve;
         })
       : undefined;
+
+    const isStaleOrSuperseded = (): boolean =>
+      superseded || this.#isStreamStale(thread.id, live) || live.turnGeneration !== streamTurnGen;
 
     const tripWatchdog = (detail: string): Promise<string> => {
       if (!watchdogPromise) {
@@ -6729,9 +6949,9 @@ export class PitchforkRuntime {
       if (stallTimer) clearTimeout(stallTimer);
       const snapshotVersion = progressVersion;
       stallTimer = setTimeout(() => {
-        if (watchdogPromise || streamEnded) return;
+        if (watchdogPromise || streamEnded || isStaleOrSuperseded()) return;
         void this.#hasWorkerFileProgress(thread, sawSuccessfulWriteTool).then((hasProgress) => {
-          if (watchdogPromise || streamEnded) return;
+          if (watchdogPromise || streamEnded || isStaleOrSuperseded()) return;
           if (hasProgress && progressVersion > snapshotVersion) {
             armStallTimer();
             return;
@@ -6750,20 +6970,48 @@ export class PitchforkRuntime {
     let completed = false;
     try {
       while (true) {
+        if (this.#isStreamStale(thread.id, live)) {
+          stoppedEarly = true;
+          terminalStatus = "interrupted";
+          closeIteratorDetached(iterator);
+          break;
+        }
         const nextPromise = iterator.next();
-        const step = stallAbortPromise
-          ? await Promise.race([
-              nextPromise.then((res) => ({ kind: "event" as const, res })),
-              stallAbortPromise.then(() => ({ kind: "watchdog" as const })),
-            ])
-          : { kind: "event" as const, res: await nextPromise };
-        if (step.kind === "watchdog") {
-          void nextPromise.catch(() => {});
-          void iterator.return?.(undefined as never)?.catch(() => {});
+        const racers: Promise<
+          | { kind: "event"; res: IteratorResult<CanonicalEvent> }
+          | { kind: "watchdog" }
+          | { kind: "stopped" }
+        >[] = [
+          nextPromise.then((res) => ({ kind: "event" as const, res })),
+          stopPromise.then(() => ({ kind: "stopped" as const })),
+        ];
+        if (stallAbortPromise) {
+          racers.push(stallAbortPromise.then(() => ({ kind: "watchdog" as const })));
+        }
+        const step = await Promise.race(racers);
+        if (step.kind === "watchdog" || step.kind === "stopped") {
+          closeIteratorDetached(iterator, nextPromise);
+          if (step.kind === "stopped") {
+            stoppedEarly = true;
+            terminalStatus = "interrupted";
+          }
           break;
         }
         if (step.res.done) {
           break;
+        }
+        if (this.#isStreamStale(thread.id, live)) {
+          stoppedEarly = true;
+          terminalStatus = "interrupted";
+          closeIteratorDetached(iterator);
+          break;
+        }
+        if (live.turnGeneration !== streamTurnGen) {
+          // A newer steer/turn superseded this stream on the same live segment:
+          // drop all stale emissions/writes without prematurely releasing #threadTurnChains.
+          superseded = true;
+          terminalStatus = "interrupted";
+          continue;
         }
         const event = step.res.value;
         if (thread.origin === "automation" && event.kind === "recovery_hint") {
@@ -6794,6 +7042,17 @@ export class PitchforkRuntime {
                 : { kind: "user_question", answers: [] },
             );
           throw new Error("Scheduled reflection requested an interaction.");
+        }
+        if (this.#isStreamStale(thread.id, live)) {
+          stoppedEarly = true;
+          terminalStatus = "interrupted";
+          closeIteratorDetached(iterator);
+          break;
+        }
+        if (live.turnGeneration !== streamTurnGen) {
+          superseded = true;
+          terminalStatus = "interrupted";
+          continue;
         }
         this.#handleSharedSegmentEvents(thread.id, live, event);
         switch (event.kind) {
@@ -6903,7 +7162,13 @@ export class PitchforkRuntime {
               ...(event.code !== undefined ? { code: event.code } : {}),
             });
             if (watchWorker && isOutputLimitTruncationError(event.message)) {
-              if (await this.#hasWorkerFileProgress(thread, sawSuccessfulWriteTool)) {
+              const hasProgress = await this.#hasWorkerFileProgress(thread, sawSuccessfulWriteTool);
+              if (isStaleOrSuperseded()) {
+                stoppedEarly = true;
+                terminalStatus = "interrupted";
+                break;
+              }
+              if (hasProgress) {
                 this.#watchdog.clearTruncations(thread.id);
               } else {
                 const count = this.#watchdog.recordTruncation(thread.id);
@@ -6921,12 +7186,22 @@ export class PitchforkRuntime {
               const ctx = this.#ownerContextUsage.get(thread.id);
               if (ctx && ctx.maxTokens && ctx.maxTokens > 0) {
                 const ratio = ctx.contextTokens / ctx.maxTokens;
-                if (
-                  ratio >= this.config.workerContextStallRatio &&
-                  !(await this.#hasWorkerFileProgress(thread, sawSuccessfulWriteTool))
-                ) {
-                  const pct = Math.round(ratio * 100);
-                  await tripWatchdog(`context usage at ${pct}% with zero commits or file changes`);
+                if (ratio >= this.config.workerContextStallRatio) {
+                  const hasProgress = await this.#hasWorkerFileProgress(
+                    thread,
+                    sawSuccessfulWriteTool,
+                  );
+                  if (isStaleOrSuperseded()) {
+                    stoppedEarly = true;
+                    terminalStatus = "interrupted";
+                    break;
+                  }
+                  if (!hasProgress) {
+                    const pct = Math.round(ratio * 100);
+                    await tripWatchdog(
+                      `context usage at ${pct}% with zero commits or file changes`,
+                    );
+                  }
                 }
               }
             }
@@ -6943,42 +7218,50 @@ export class PitchforkRuntime {
         await watchdogPromise;
         terminalStatus = "failed";
         terminalError = watchdogReason;
+      } else if (stoppedEarly || isStaleOrSuperseded()) {
+        terminalStatus = "interrupted";
       } else if (live.interrupted && terminalStatus === "completed") {
         // In-place interrupt: the stream ended without an explicit completion frame.
         terminalStatus = "interrupted";
       }
-      const streamed = textChunks.join("");
-      const finalText = finalTextFromCompletion ?? streamed;
-      if (thread.origin === "automation" && terminalStatus === "completed") {
-        if (terminalError !== undefined) throw new Error(terminalError);
-        if (
-          !completed ||
-          !finalText.trim() ||
-          (finalText.trim() === "[PASS]" && streamed.trim() && streamed.trim() !== finalText.trim())
-        ) {
-          throw new Error("Automation returned incomplete or conflicting output.");
+      if (!(stoppedEarly || isStaleOrSuperseded())) {
+        const streamed = textChunks.join("");
+        const finalText = finalTextFromCompletion ?? streamed;
+        if (thread.origin === "automation" && terminalStatus === "completed") {
+          if (terminalError !== undefined) throw new Error(terminalError);
+          if (
+            !completed ||
+            !finalText.trim() ||
+            (finalText.trim() === "[PASS]" &&
+              streamed.trim() &&
+              streamed.trim() !== finalText.trim())
+          ) {
+            throw new Error("Automation returned incomplete or conflicting output.");
+          }
         }
-      }
-      if (
-        restricted &&
-        terminalStatus === "completed" &&
-        (!completed || (streamed.trim() && streamed.trim() !== finalText.trim()))
-      ) {
-        throw new Error("Scheduled reflection returned incomplete or conflicting output.");
-      }
-      if (finalText.length > 0 && !watchdogReason) {
-        this.#appendThreadEvent(thread, {
-          kind: "message",
-          segmentId: live.record.id,
-          actor: "assistant",
-          text: finalText,
-        });
+        if (
+          restricted &&
+          terminalStatus === "completed" &&
+          (!completed || (streamed.trim() && streamed.trim() !== finalText.trim()))
+        ) {
+          throw new Error("Scheduled reflection returned incomplete or conflicting output.");
+        }
+        if (finalText.length > 0 && !watchdogReason) {
+          this.#appendThreadEvent(thread, {
+            kind: "message",
+            segmentId: live.record.id,
+            actor: "assistant",
+            text: finalText,
+          });
+        }
       }
     } catch (err) {
       if (watchdogPromise) {
         await watchdogPromise;
         terminalStatus = "failed";
         terminalError = watchdogReason;
+      } else if (stoppedEarly || isStaleOrSuperseded()) {
+        terminalStatus = "interrupted";
       } else {
         terminalStatus = "failed";
         terminalError = err instanceof Error ? err.message : String(err);
@@ -6994,10 +7277,10 @@ export class PitchforkRuntime {
       if (stallTimer) {
         clearTimeout(stallTimer);
       }
-      if (live.activeTurn === activeTurn) {
-        live.activeTurn = undefined;
+      live.activeTurns.delete(activeTurn);
+      if (this.#activeTurns.has(activeTurn.turnId)) {
+        this.#endActiveTurn(activeTurn, terminalStatus, terminalError);
       }
-      this.#endActiveTurn(activeTurn, terminalStatus, terminalError);
     }
 
     return {
@@ -7176,7 +7459,7 @@ export class PitchforkRuntime {
         (c) => c.status !== "landed" && c.status !== "discarded",
       );
       if (unsealedChildren.length > 0) {
-        if (current.status === "active") {
+        if (current.status === "active" || current.status === "interrupted") {
           nextStatus = "waiting_children";
         }
       } else if (current.status !== "waiting_human" && current.status !== "waiting_approval") {
@@ -7844,7 +8127,7 @@ export class PitchforkRuntime {
           }
           if (active) {
             if (!this.#canStartSegment(ownerId, persisted.id)) {
-              await adapter.stopSegment(active, "interrupt");
+              await this.#stopSegmentBounded(persisted.provider, active, "interrupt");
               throw new Error("Segment resume cancelled");
             }
             const traceLogPath =
@@ -7858,6 +8141,7 @@ export class PitchforkRuntime {
               ...(traceLogPath !== undefined ? { traceLogPath } : {}),
               inFlight: false,
               turnGeneration: 0,
+              activeTurns: new Set(),
             };
             this.#liveSegments.set(ownerId, live);
             return live;
@@ -7933,7 +8217,7 @@ export class PitchforkRuntime {
     }
 
     if (!this.#canStartSegment(ownerId, segmentId)) {
-      await adapter.stopSegment(active, "interrupt");
+      await this.#stopSegmentBounded(opts.providerId, active, "interrupt");
       throw new Error("Segment startup cancelled");
     }
 
@@ -7952,6 +8236,7 @@ export class PitchforkRuntime {
       ...(traceLogPath !== undefined ? { traceLogPath } : {}),
       inFlight: false,
       turnGeneration: 0,
+      activeTurns: new Set(),
     });
 
     return updatedRecord;
@@ -8365,12 +8650,99 @@ export class PitchforkRuntime {
     this.#sealCurrentSegment(ownerId, reason);
   }
 
+  #ensureLiveStopPromise(live: LiveSegmentState): Promise<void> {
+    if (live.stopped) return Promise.resolve();
+    if (!live.stopNotifier) {
+      live.stopNotifier = Promise.withResolvers<void>();
+      live.stopPromise = live.stopNotifier.promise;
+    }
+    return live.stopPromise!;
+  }
+
+  #isStreamStale(ownerId: OwnerId, live: LiveSegmentState): boolean {
+    if (this.#shuttingDown || live.stopped) return true;
+    if (this.#liveSegments.get(ownerId) !== live) return true;
+    if (ownerId !== "main") {
+      const current = this.store.ledger.getThread(ownerId);
+      if (!current || current.status === "landed" || current.status === "discarded") {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async #stopSegmentBounded(
+    providerId: string,
+    active: ActiveSegment,
+    intent: "interrupt" | "release",
+  ): Promise<void> {
+    const adapter = this.providers.get(providerId);
+    const timeoutMs = this.config.stopSegmentTimeoutMs;
+    if (timeoutMs <= 0) {
+      await adapter.stopSegment(active, intent);
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stopPromise: Promise<void>;
+    try {
+      stopPromise = Promise.resolve(adapter.stopSegment(active, intent));
+    } catch (err) {
+      stopPromise = Promise.reject(err);
+    }
+    // Prevent unhandled rejections if a timed-out stopSegment later rejects.
+    stopPromise.catch(ignoreDetachedStreamError);
+    try {
+      await Promise.race([
+        stopPromise,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, timeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  #abortLiveSegment(live: LiveSegmentState): void {
+    live.stopped = true;
+    live.interrupted = true;
+    if (live.stopNotifier) {
+      const toResolve = live.stopNotifier;
+      live.stopNotifier = undefined;
+      toResolve.resolve();
+    }
+    for (const activeTurn of live.activeTurns) {
+      if (this.#activeTurns.has(activeTurn.turnId)) {
+        this.#endActiveTurn(activeTurn.turnId, "interrupted");
+      }
+    }
+    live.activeTurns.clear();
+    live.inFlight = false;
+  }
+
+  #releaseSteerBarrier(live: LiveSegmentState): void {
+    this.#abortLiveSegment(live);
+    live.activeSteerTurns = 0;
+    const barrier = live.steerBarrier;
+    if (barrier) {
+      live.steerBarrier = undefined;
+      if (barrier.idle) {
+        const toResolve = barrier.idle;
+        barrier.idle = undefined;
+        toResolve.resolve();
+      }
+    }
+  }
+
   // Keep the handle on failure for a retry, and the persisted session until
   // the final review check so a rejected seal can resume on the next turn.
   async #stopLiveSegment(ownerId: OwnerId, intent: "interrupt" | "release"): Promise<void> {
     const live = this.#liveSegments.get(ownerId);
     if (!live) return;
-    await this.providers.get(live.providerId).stopSegment(live.active, intent);
+    this.#abortLiveSegment(live);
+    await this.#stopSegmentBounded(live.providerId, live.active, intent);
+    this.#releaseSteerBarrier(live);
     this.#liveSegments.delete(ownerId);
   }
 
