@@ -5,6 +5,37 @@ import "../styles/orbit.css";
 const INSTALL_CMD =
   "curl -fsSL https://github.com/patleeman/pitchfork/releases/latest/download/install.sh | sh";
 const DEMO_URL = "/demo-app/index.html?embed=1&theme=spruce";
+
+const MOBILE_SCENARIOS = [
+  {
+    id: "main",
+    label: "Main view",
+    src: "/screenshots/spruce-main.png",
+    alt: "Pitchfork Desktop Main view showing queued notices, an urgent approval card in the Attention Dock, and the composer bar",
+    caption: "Main transcript with queued notices, urgent approval dock, and composer.",
+  },
+  {
+    id: "fork-worker",
+    label: "Fork a worker",
+    src: "/screenshots/spruce-fork-worker.png",
+    alt: "Pitchfork Desktop active worker tab named Live worker audit showing status, tool calls, thinking trace, and passing test output",
+    caption: "An active worker tab running tools and tests in a separate thread.",
+  },
+  {
+    id: "wiki",
+    label: "Wiki proposal",
+    src: "/screenshots/spruce-wiki.png",
+    alt: "Pitchfork Desktop Wiki view showing the page tree, weekly cull banner, and a pending proposal diff with Approve and Reject buttons",
+    caption: "A pending wiki edit diff with Approve and Reject controls.",
+  },
+  {
+    id: "attention",
+    label: "Review flow",
+    src: "/screenshots/spruce-attention.png",
+    alt: "Pitchfork Desktop Review flow showing the expanded Attention Dock queue with Approval, Secret, Notice, and Decision items, Drain GPUs decision actions, and a Discussing chip inside the composer",
+    caption: "Expanded Attention Dock queue with Decision actions and a composer Discuss chip.",
+  },
+] as const;
 ---
 
 <html lang="en" data-theme="dark">
@@ -74,7 +105,7 @@ const DEMO_URL = "/demo-app/index.html?embed=1&theme=spruce";
         </div>
       </section>
 
-      <section class="orbit-stage-wrap" aria-label="Interactive Pitchfork demo">
+      <section class="orbit-stage-wrap" aria-label="Pitchfork Desktop preview">
         <div class="orbit-stage-frame">
           <div class="orbit-stage-bar">
             <div class="orbit-scenarios" role="group" aria-label="Demo views">
@@ -108,31 +139,45 @@ const DEMO_URL = "/demo-app/index.html?embed=1&theme=spruce";
           </div>
         </div>
 
-        <div class="orbit-stage-mobile">
-          <a
-            class="orbit-stage-mobile__frame"
-            href={DEMO_URL}
-            aria-label="Open interactive Pitchfork Desktop demo"
-          >
-            <picture>
-              <source
-                media="(max-width: 539px)"
-                srcset="/desktop-spruce-mobile.png"
-                width="780"
-                height="620"
-              />
+        <div class="orbit-stage-mobile" data-mobile-showcase>
+          <div class="orbit-stage-bar">
+            <div class="orbit-scenarios" role="tablist" aria-label="Screenshot views">
+              {MOBILE_SCENARIOS.map((item, idx) => (
+                <button
+                  type="button"
+                  role="tab"
+                  id={`mobile-tab-${item.id}`}
+                  aria-controls={`mobile-panel-${item.id}`}
+                  aria-selected={idx === 0 ? "true" : "false"}
+                  tabindex={idx === 0 ? 0 : -1}
+                  data-mobile-tab={item.id}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {MOBILE_SCENARIOS.map((item, idx) => (
+            <figure
+              class="orbit-stage-mobile__panel"
+              role="tabpanel"
+              id={`mobile-panel-${item.id}`}
+              aria-labelledby={`mobile-tab-${item.id}`}
+              data-mobile-panel={item.id}
+              hidden={idx !== 0}
+            >
               <img
-                src="/desktop-spruce.png"
-                alt="Pitchfork Desktop workbench in Deep Forest Spruce theme showing Main, Projects rail, notices, Attention Dock actions, and composer"
-                width="1440"
-                height="900"
-                loading="eager"
+                src={item.src}
+                alt={item.alt}
+                width="760"
+                height="600"
+                loading={idx === 0 ? "eager" : "lazy"}
+                decoding={idx === 0 ? "sync" : "async"}
               />
-            </picture>
-          </a>
-          <a class="orbit-btn-secondary orbit-stage-mobile__cta" href={DEMO_URL}>
-            Try interactive demo
-          </a>
+              <figcaption class="orbit-stage-mobile__caption">{item.caption}</figcaption>
+            </figure>
+          ))}
         </div>
       </section>
 
@@ -361,28 +406,92 @@ const DEMO_URL = "/demo-app/index.html?embed=1&theme=spruce";
 
     <script>
       const frame = document.querySelector("[data-embed-frame]");
-      const small = window.matchMedia("(max-width: 768px)");
+      const mobileOrTouch = window.matchMedia("(max-width: 1023px), (pointer: coarse)");
 
-      // Assign the iframe src once on desktop viewports, locked to Spruce dark.
+      // Assign the iframe src only on desktop fine-pointer viewports (>= 1024px).
+      // Phones, foldables, tablets, and coarse-pointer devices never load /demo-app/.
       let booted = false;
-      const bootFrame = () => {
-        if (booted || !frame || small.matches) return;
-        booted = true;
-        const base = frame.dataset.embedBase || "/demo-app/index.html";
-        frame.src = `${base}?embed=1&theme=spruce`;
-      };
-      bootFrame();
-      small.addEventListener("change", bootFrame);
-
-      // Scenarios queue until the embedded app signals embed-ready.
       let ready = false;
+      let activeScenario = "main";
       let pendingScenario = null;
+
       const dispatchScenario = (scenario) => {
         frame?.contentWindow?.postMessage(
           { type: "pitchfork:embed-scenario", scenario },
           window.location.origin,
         );
       };
+
+      const unloadFrame = () => {
+        if (!frame) return;
+        const hadSrc = booted || frame.hasAttribute("src");
+        booted = false;
+        ready = false;
+        pendingScenario = null;
+        if (hadSrc) {
+          // Navigate to about:blank before clearing src so the loaded /demo-app/
+          // document and its runtime are released while hidden on mobile/touch.
+          try {
+            frame.contentWindow?.location.replace("about:blank");
+          } catch {
+            frame.setAttribute("src", "about:blank");
+          }
+          frame.setAttribute("src", "about:blank");
+          frame.removeAttribute("src");
+        }
+      };
+
+      const bootFrame = () => {
+        if (booted || !frame || mobileOrTouch.matches) return;
+        booted = true;
+        ready = false;
+        pendingScenario = activeScenario !== "main" ? activeScenario : null;
+        const base = frame.dataset.embedBase || "/demo-app/index.html";
+        frame.src = `${base}?embed=1&theme=spruce`;
+      };
+
+      const syncFrame = () => {
+        if (mobileOrTouch.matches) unloadFrame();
+        else bootFrame();
+      };
+
+      syncFrame();
+      mobileOrTouch.addEventListener("change", syncFrame);
+
+      // Mobile / touch static screenshot tab switcher (instantaneous swap, zero network iframe cost).
+      const mobileTabs = [...document.querySelectorAll("[data-mobile-tab]")];
+      const mobilePanels = [...document.querySelectorAll("[data-mobile-panel]")];
+      const activateMobileTab = (id) => {
+        mobileTabs.forEach((tab) => {
+          const active = tab.dataset.mobileTab === id;
+          tab.setAttribute("aria-selected", String(active));
+          tab.setAttribute("tabindex", active ? "0" : "-1");
+        });
+        mobilePanels.forEach((panel) => {
+          const active = panel.dataset.mobilePanel === id;
+          panel.hidden = !active;
+        });
+      };
+      mobileTabs.forEach((tab, index) => {
+        tab.addEventListener("click", () => {
+          activateMobileTab(tab.dataset.mobileTab);
+        });
+        tab.addEventListener("keydown", (event) => {
+          let nextIndex = -1;
+          if (event.key === "ArrowRight") nextIndex = (index + 1) % mobileTabs.length;
+          else if (event.key === "ArrowLeft")
+            nextIndex = (index - 1 + mobileTabs.length) % mobileTabs.length;
+          else if (event.key === "Home") nextIndex = 0;
+          else if (event.key === "End") nextIndex = mobileTabs.length - 1;
+          if (nextIndex < 0) return;
+          event.preventDefault();
+          const nextTab = mobileTabs[nextIndex];
+          activateMobileTab(nextTab.dataset.mobileTab);
+          nextTab.focus();
+        });
+      });
+
+      // Scenarios queue until the embedded app signals embed-ready.
       const markScenario = (clicked) => {
         document.querySelectorAll("[data-scenario]").forEach((btn) => {
           btn.setAttribute("aria-pressed", String(btn === clicked));
@@ -391,17 +500,19 @@ const DEMO_URL = "/demo-app/index.html?embed=1&theme=spruce";
 
       document.querySelectorAll("[data-scenario]").forEach((btn) => {
         btn.addEventListener("click", () => {
+          activeScenario = btn.dataset.scenario || "main";
           markScenario(btn);
           if (!booted) {
             bootFrame();
             if (!booted) return;
           }
-          if (ready) dispatchScenario(btn.dataset.scenario);
-          else pendingScenario = btn.dataset.scenario;
+          if (ready) dispatchScenario(activeScenario);
+          else pendingScenario = activeScenario;
         });
       });
 
       window.addEventListener("message", (event) => {
+        if (!booted || mobileOrTouch.matches) return;
         if (event.origin !== window.location.origin || event.source !== frame?.contentWindow) return;
         if (event.data?.type !== "pitchfork:embed-ready") return;
         ready = true;

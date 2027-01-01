@@ -678,7 +678,8 @@ starlight-menu-button button:hover {
   background: rgba(143, 227, 189, 0.05);
 }
 
-.orbit-scenarios button[aria-pressed="true"] {
+.orbit-scenarios button[aria-pressed="true"],
+.orbit-scenarios button[aria-selected="true"] {
   border-bottom-color: var(--orbit-accent);
   color: var(--orbit-ink);
   font-weight: 600;
@@ -720,34 +721,40 @@ starlight-menu-button button:hover {
   background: var(--orbit-code-well);
 }
 
-/* Mobile stage preview (shown below 768px) */
+/* Static screenshot showcase (shown on <=1023px or coarse-pointer touch devices) */
 .orbit-stage-mobile {
   display: none;
-}
-
-.orbit-stage-mobile__frame {
-  display: block;
   overflow: hidden;
   border: 1px solid var(--orbit-border-strong);
   border-radius: 6px;
+  background: var(--orbit-surface);
+  box-shadow:
+    0 18px 46px -22px rgba(2, 10, 7, 0.85),
+    0 1px 0 rgba(143, 227, 189, 0.14) inset;
+}
+
+.orbit-stage-mobile .orbit-stage-bar {
+  padding-right: 0.45rem;
+}
+
+.orbit-stage-mobile__panel {
+  margin: 0;
   background: var(--orbit-code-well);
-  box-shadow: 0 14px 36px -18px rgba(2, 10, 7, 0.85);
-  transition: border-color 140ms ease;
 }
 
-.orbit-stage-mobile__frame:hover {
-  border-color: var(--orbit-accent);
-}
-
-.orbit-stage-mobile__frame img {
+.orbit-stage-mobile__panel img {
   display: block;
   width: 100%;
   height: auto;
 }
 
-.orbit-stage-mobile__cta {
-  width: 100%;
-  margin-top: 0.85rem;
+.orbit-stage-mobile__caption {
+  padding: 0.72rem 0.95rem;
+  border-top: 1px solid var(--orbit-border);
+  background: var(--orbit-surface);
+  color: var(--orbit-muted);
+  font-size: 0.84rem;
+  line-height: 1.45;
 }
 
 /* Full-bleed ruled architectural bands (semantic sections directly under main). */
@@ -1040,6 +1047,22 @@ starlight-menu-button button:hover {
   }
 }
 
+/* Swap interactive desktop iframe for crisp static screenshots on phones, foldables, tablets, and touch devices */
+@media (max-width: 1023px), (pointer: coarse) {
+  .orbit-install__copy {
+    min-width: 72px;
+    min-height: 44px;
+  }
+
+  .orbit-stage-frame {
+    display: none;
+  }
+
+  .orbit-stage-mobile {
+    display: block;
+  }
+}
+
 @media (max-width: 900px) {
   .orbit-hero__top {
     flex-direction: column;
@@ -1130,14 +1153,6 @@ starlight-menu-button button:hover {
 
   .orbit-stage-wrap {
     padding: 0 1rem 2.5rem;
-  }
-
-  .orbit-stage-frame {
-    display: none;
-  }
-
-  .orbit-stage-mobile {
-    display: block;
   }
 
   .orbit-inner {
@@ -1239,13 +1254,24 @@ starlight-menu-button button:hover {
     padding: 0 1rem 2rem;
   }
 
-  .orbit-stage-mobile__frame img {
-    max-height: 290px;
-    object-fit: cover;
-    object-position: center bottom;
+  .orbit-stage-mobile .orbit-stage-bar {
+    padding: 0;
   }
 
-  .orbit-stage-mobile__cta {
-    margin-top: 0.65rem;
+  .orbit-stage-mobile .orbit-scenarios {
+    gap: 0;
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .orbit-stage-mobile .orbit-scenarios button {
+    flex: 0 0 auto;
+    padding: 0 0.42rem;
+    font-size: 0.73rem;
+  }
+
+  .orbit-stage-mobile__caption {
+    padding: 0.65rem 0.8rem;
+    font-size: 0.81rem;
   }
 }
