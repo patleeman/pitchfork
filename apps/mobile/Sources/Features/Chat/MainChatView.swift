@@ -18,7 +18,6 @@ public struct MainChatView: View {
     @State private var isAtBottom = true
     @State private var scrollTracker = MainScrollTracker()
     @State private var draftInjection: DraftInjection?
-    @State private var dismissedDecisionIds: Set<String> = []
     @State private var expandedSeamIds: Set<String> = []
     @State private var activityExpandTokens: [String: Int] = [:]
 
@@ -206,6 +205,7 @@ public struct MainChatView: View {
                                                     return later.kind == .user
                                                         || later.kind == .assistant
                                                         || later.kind == .approval
+                                                        || later.kind == .attention
                                                         || later.kind == .quietUpdate
                                                         || later.kind == .activityGroup
                                                 }
@@ -227,8 +227,8 @@ public struct MainChatView: View {
                                     }
                                 }
 
-                                // Always show blocking approvals inline in Main (all postures, including folded Duo).
-                                ForEach(store.pendingApprovals) { approval in
+                                // Show legacy inline approvals only when not already mirrored in the unified Attention Dock.
+                                ForEach(store.unmirroredPendingApprovals) { approval in
                                     InlineApprovalCard(approval: approval)
                                         .padding(.top, 8)
                                 }
@@ -492,29 +492,18 @@ public struct MainChatView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    let pinnedChoices = store.settings.showWhatNextCards
-                        ? PinnedNextChoices.active(in: visibleItems, dismissedEntryIds: dismissedDecisionIds) {
-                            MarkdownRenderCache.shared.parsedNextDocument(for: $0).nextDirective
-                        }
-                        : nil
                     VStack(spacing: 0) {
                         Rectangle()
                             .fill(palette.line.opacity(0.55))
                             .frame(height: 0.75)
-                        if let pinnedChoices {
-                            PinnedNextChoicesBar(
-                                choices: pinnedChoices,
-                                onSelectDraft: { draft in
-                                    draftInjection = DraftInjection(text: draft)
-                                },
-                                onDismiss: {
-                                    withAnimation(.easeOut(duration: 0.16)) {
-                                        _ = dismissedDecisionIds.insert(pinnedChoices.sourceEntryId)
-                                    }
-                                }
-                            )
-                            .padding(.trailing, isFolded ? max(0, trailingPad - 10) : max(0, trailingPad - 8))
-                        }
+                        AttentionDockView(
+                            onDiscuss: { item in
+                                store.startDiscussingAttention(id: item.id)
+                            },
+                            onJumpToSeq: { seq in
+                                jumpToEntry(seq: seq, proxy: proxy)
+                            }
+                        )
                         AboveComposerTray(
                             onOpenWorker: { workerId in
                                 duoNav.pushThread(workerId, on: .main)
@@ -1214,6 +1203,17 @@ struct TimelineRowView: View, Equatable {
                 ActivityGroupRowView(item: item, isTrailingGroup: isTrailingGroup, autoExpandToken: activityExpandToken)
             case .approval:
                 approvalLogRow
+            case .attention:
+                let matchedOpen = item.attentionId.flatMap { aid in
+                    store.attentionItems.first(where: { $0.id == aid })
+                }
+                AttentionAnchorCardView(
+                    item: matchedOpen,
+                    timelineItem: item,
+                    onFocusDock: { aid in
+                        store.activeAttentionId = aid
+                    }
+                )
             case .threadFork, .threadLand, .threadDiscard, .wikiCommit:
                 // `TimelineItem.build` always folds operational rows into `.activityGroup`.
                 EmptyView()

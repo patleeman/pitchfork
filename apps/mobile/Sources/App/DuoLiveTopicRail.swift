@@ -554,81 +554,88 @@ public struct DuoLiveTopicRailView: View {
     }
 
     public var body: some View {
-        // Decouple top action pill from bottom 3-tab pill using ZStack (never a single VStack)
-        // so reduced height or an open keyboard can NEVER shove the top pill into y < 170pt.
-        ZStack(alignment: .topTrailing) {
-            if case .hidden = actionContext {
-                EmptyView()
-            } else {
-                contextualActionPill
-                    .padding(.top, resolvedActionPillTopY)
-                    .padding(.trailing, layout.rightMargin)
-                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
-            }
+        GeometryReader { railGeo in
+            let liveWidth = railGeo.size.width > 0 ? railGeo.size.width : windowSize.width
+            let liveHeight: CGFloat = keyboardInset > 1
+                ? max(railGeo.size.height, windowSize.height)
+                : (railGeo.size.height > 0 ? railGeo.size.height : windowSize.height)
+            let liveSize = CGSize(width: liveWidth, height: liveHeight)
+            // Decouple top action pill from bottom 3-tab pill using ZStack (never a single VStack)
+            // so reduced height or an open keyboard can NEVER shove the top pill into y < 170pt.
+            ZStack(alignment: .topTrailing) {
+                if case .hidden = actionContext {
+                    EmptyView()
+                } else {
+                    contextualActionPill(in: liveSize)
+                        .padding(.top, resolvedActionPillTopY)
+                        .padding(.trailing, layout.rightMargin)
+                        .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
+                }
 
-            VStack(spacing: layout.gapBetweenBackAndPill) {
-                if showBackButton {
-                    Button {
-                        PitchforkHaptics.light()
-                        onBack()
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 19, weight: .semibold))
-                            .foregroundStyle(palette.ink)
-                            .frame(width: layout.backButtonSize, height: layout.backButtonSize)
-                            .railGlassSurface(cornerRadius: PitchforkMetrics.radiusPill, palette: palette)
-                            .contentShape(Circle())
+                VStack(spacing: layout.gapBetweenBackAndPill) {
+                    if showBackButton {
+                        Button {
+                            PitchforkHaptics.light()
+                            onBack()
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 19, weight: .semibold))
+                                .foregroundStyle(palette.ink)
+                                .frame(width: layout.backButtonSize, height: layout.backButtonSize)
+                                .railGlassSurface(cornerRadius: PitchforkMetrics.radiusPill, palette: palette)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("duo-right-rail-back")
+                        .accessibilityLabel(backLabel)
+                        #if DEBUG && canImport(UIKit)
+                        .background(DuoRailDebugMarker(identifier: "duo-right-rail-back"))
+                        #endif
+                        .transition(.scale(scale: 0.85).combined(with: .opacity))
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("duo-right-rail-back")
-                    .accessibilityLabel(backLabel)
-                    #if DEBUG && canImport(UIKit)
-                    .background(DuoRailDebugMarker(identifier: "duo-right-rail-back"))
-                    #endif
-                    .transition(.scale(scale: 0.85).combined(with: .opacity))
-                }
 
-                VStack(spacing: DuoLiveRailLayout.defaultPillSlotSpacing) {
-                    primarySlot(
-                        tab: .main,
-                        title: "Main",
-                        systemImage: "bubble.left",
-                        showAlertDot: hasNeedsReply
-                    )
-                    primarySlot(
-                        tab: .library,
-                        title: "Library",
-                        systemImage: "square.grid.2x2",
-                        showAlertDot: false
-                    )
-                    primarySlot(
-                        tab: .wiki,
-                        title: "Wiki",
-                        systemImage: "books.vertical",
-                        showAlertDot: false
-                    )
+                    VStack(spacing: DuoLiveRailLayout.defaultPillSlotSpacing) {
+                        primarySlot(
+                            tab: .main,
+                            title: "Main",
+                            systemImage: "bubble.left",
+                            showAlertDot: hasNeedsReply
+                        )
+                        primarySlot(
+                            tab: .library,
+                            title: "Library",
+                            systemImage: "square.grid.2x2",
+                            showAlertDot: false
+                        )
+                        primarySlot(
+                            tab: .wiki,
+                            title: "Wiki",
+                            systemImage: "books.vertical",
+                            showAlertDot: false
+                        )
+                    }
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 5)
+                    .frame(width: layout.railWidth)
+                    .railGlassSurface(cornerRadius: 30, palette: palette)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("duo-primary-pill")
+                    #if DEBUG && canImport(UIKit)
+                    .background(DuoRailDebugMarker(identifier: "duo-primary-pill"))
+                    #endif
                 }
-                .padding(.horizontal, 4)
-                .padding(.vertical, 5)
-                .frame(width: layout.railWidth)
-                .railGlassSurface(cornerRadius: 30, palette: palette)
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("duo-primary-pill")
-                #if DEBUG && canImport(UIKit)
-                .background(DuoRailDebugMarker(identifier: "duo-primary-pill"))
-                #endif
+                .padding(.trailing, layout.rightMargin)
+                .padding(.bottom, layout.bottomMargin)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                .opacity(keyboardVisible ? 0 : 1)
+                .allowsHitTesting(!keyboardVisible)
+                .accessibilityHidden(keyboardVisible)
             }
-            .padding(.trailing, layout.rightMargin)
-            .padding(.bottom, layout.bottomMargin)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-            .opacity(keyboardVisible ? 0 : 1)
-            .allowsHitTesting(!keyboardVisible)
-            .accessibilityHidden(keyboardVisible)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+            .animation(.spring(duration: 0.22, bounce: 0.12), value: showBackButton)
+            .animation(.easeOut(duration: 0.16), value: activeTab)
+            .animation(.easeOut(duration: 0.20), value: keyboardInset)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-        .animation(.spring(duration: 0.22, bounce: 0.12), value: showBackButton)
-        .animation(.easeOut(duration: 0.16), value: activeTab)
-        .animation(.easeOut(duration: 0.20), value: keyboardInset)
         .ignoresSafeArea(.all)
     }
 
@@ -642,9 +649,9 @@ public struct DuoLiveTopicRailView: View {
     }
 
     @ViewBuilder
-    private var contextualActionPill: some View {
+    private func contextualActionPill(in containerSize: CGSize) -> some View {
         let outerMaxHeight = layout.maxActionPillHeight(
-            in: windowSize,
+            in: containerSize,
             showBackButton: showBackButton && !keyboardVisible,
             keyboardInset: keyboardInset
         )

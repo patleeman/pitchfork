@@ -9,14 +9,16 @@ public struct RootView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var geometry = ShellGeometry()
     @State private var duoNav: DuoNavigationCoordinator
+    private let forcedPosture: ShellPosture?
 
-    public init(duoNav: DuoNavigationCoordinator = DuoNavigationCoordinator()) {
+    public init(duoNav: DuoNavigationCoordinator = DuoNavigationCoordinator(), forcedPosture: ShellPosture? = nil) {
         _duoNav = State(initialValue: duoNav)
+        self.forcedPosture = forcedPosture
     }
 
     private var posture: ShellPosture {
         let bodySize = ShellPanes.bodyPointSize(dynamicTypeSize)
-        return geometry.posture.laidOut(width: geometry.paneWidth, body: bodySize)
+        return (forcedPosture ?? geometry.posture).laidOut(width: geometry.paneWidth, body: bodySize)
     }
 
     private var innerScreen: Bool {

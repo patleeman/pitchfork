@@ -1406,6 +1406,73 @@ public enum StressFixtures: Sendable {
         ),
     ]
 
+    public static let attentionItems: [AttentionItem] = [
+        AttentionItem(
+            id: "att_stress_decision",
+            kind: .decision,
+            source: "ask_human",
+            threadKey: "main",
+            topicId: "top_stress_design",
+            anchorEntrySeq: 3117,
+            title: "Hide periodic Monologue rows in Chat?",
+            body: "Ledger and Project quiet updates continue preserving every run.",
+            options: [
+                AttentionOption(id: "ledger_only", label: "Ledger only", style: .primary),
+                AttentionOption(id: "keep_in_chat", label: "Keep in Chat"),
+            ],
+            blocking: false,
+            urgent: false,
+            status: .open,
+            legacyRef: "apr_stress_quiet",
+            createdAt: "2026-12-31T14:09:00.000Z",
+            updatedAt: "2026-12-31T14:09:00.000Z"
+        ),
+        AttentionItem(
+            id: "att_stress_approval",
+            kind: .approval,
+            source: "ask_human",
+            threadKey: "main",
+            topicId: "top_stress_mobile",
+            title: "Approve ATS local-networking update?",
+            body: "Replaces blanket NSAllowsArbitraryLoads with local/LAN policy.",
+            blocking: true,
+            urgent: true,
+            status: .open,
+            createdAt: "2026-12-31T14:10:00.000Z",
+            updatedAt: "2026-12-31T14:10:00.000Z"
+        ),
+        AttentionItem(
+            id: "att_stress_secret",
+            kind: .secret,
+            source: "ask_human",
+            threadKey: "main",
+            topicId: "top_stress_mobile",
+            title: "Enter webhook signing secret",
+            body: "Stored directly in vault (0600). Value never enters chat or logs.",
+            secretMeta: AttentionSecretMeta(name: "WEBHOOK_SIGNING_SECRET", envFile: ".env.local", injectThreads: false),
+            blocking: false,
+            urgent: false,
+            status: .open,
+            createdAt: "2026-12-31T14:11:00.000Z",
+            updatedAt: "2026-12-31T14:11:00.000Z"
+        ),
+        AttentionItem(
+            id: "att_stress_notice",
+            kind: .notice,
+            source: "monologue",
+            threadKey: "main",
+            topicId: "top_stress_design",
+            title: "Visual QA sweep paused after 2 retries",
+            body: "Simulator boot timed out during automated pass.",
+            action: AttentionAction(label: "Resume", kind: .resumeMonologue, target: "visual_qa"),
+            blocking: false,
+            urgent: false,
+            status: .open,
+            createdAt: "2026-12-31T14:12:00.000Z",
+            updatedAt: "2026-12-31T14:12:00.000Z"
+        ),
+    ]
+
     public static let canonicalInbox: [CanonicalInboxItem] = [
         CanonicalInboxItem(
             id: "inb_stress_quiet",

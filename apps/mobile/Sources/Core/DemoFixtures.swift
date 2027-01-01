@@ -537,6 +537,79 @@ public enum DemoFixtures: Sendable {
         "109": LedgerTag(ledgerSeq: 109, topicId: "top_mobile", threadId: nil, routing: "stay_main", confidence: 0.97, reason: "Composer fix", source: "decision", undone: false, shadowRouting: nil, shadowForkTitle: nil, updatedAt: "2026-12-27T08:10:05.000Z"),
     ]
 
+    public static let attentionItems: [AttentionItem] = [
+        AttentionItem(
+            id: "att_demo_decision_1",
+            kind: .decision,
+            source: "ask_directive",
+            threadKey: "main",
+            topicId: "top_mobile",
+            anchorEntryId: "e_109",
+            anchorEntrySeq: 109,
+            title: "Ship composer fix to TestFlight now?",
+            body: "Insets hold steady at 0pt across folded and unfolded postures.",
+            options: [
+                AttentionOption(id: "ship_now", label: "Ship now", style: .primary),
+                AttentionOption(id: "hold", label: "Hold for batch"),
+            ],
+            blocking: false,
+            urgent: false,
+            status: .open,
+            createdAt: "2026-12-30T13:52:00.000Z",
+            updatedAt: "2026-12-30T13:52:00.000Z"
+        ),
+        AttentionItem(
+            id: "att_demo_approval_1",
+            kind: .approval,
+            source: "ask_human",
+            threadKey: "thr_demo_apns",
+            threadId: "thr_demo_apns",
+            topicId: "top_mobile",
+            anchorEntryId: "e_103",
+            anchorEntrySeq: 103,
+            title: "Allow push key rotation on daemon?",
+            body: "Updates APNs signing config for mobile alerts only.",
+            blocking: true,
+            urgent: true,
+            status: .open,
+            legacyRef: "apr_demo_1",
+            createdAt: "2026-12-30T13:55:00.000Z",
+            updatedAt: "2026-12-30T13:55:00.000Z"
+        ),
+        AttentionItem(
+            id: "att_demo_secret_1",
+            kind: .secret,
+            source: "ask_human",
+            threadKey: "main",
+            topicId: "top_release",
+            anchorEntryId: "e_107",
+            anchorEntrySeq: 107,
+            title: "Provide API token for release checks",
+            body: "Saved directly to the daemon vault (0600); never enters chat or logs.",
+            secretMeta: AttentionSecretMeta(name: "RELEASE_API_TOKEN", envFile: ".env.local", injectThreads: false),
+            blocking: false,
+            urgent: false,
+            status: .open,
+            createdAt: "2026-12-30T13:58:00.000Z",
+            updatedAt: "2026-12-30T13:58:00.000Z"
+        ),
+        AttentionItem(
+            id: "att_demo_notice_1",
+            kind: .notice,
+            source: "monologue",
+            threadKey: "main",
+            topicId: "top_queue",
+            title: "Nightly benchmark loop paused after 2 retries",
+            body: "GPU memory headroom dropped below threshold on host.",
+            action: AttentionAction(label: "Resume", kind: .resumeMonologue, target: "bench_loop"),
+            blocking: false,
+            urgent: false,
+            status: .open,
+            createdAt: "2026-12-30T13:59:00.000Z",
+            updatedAt: "2026-12-30T13:59:00.000Z"
+        ),
+    ]
+
     public static let canonicalInbox: [CanonicalInboxItem] = [
         CanonicalInboxItem(
             id: "inb_demo_sign",

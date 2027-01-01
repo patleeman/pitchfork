@@ -291,6 +291,11 @@ public struct LedgerView: View {
             return LedgerSummaryHelpers.stripMachineryText(entry.reason ?? "Worker discarded")
         case "approval":
             return LedgerSummaryHelpers.stripMachineryText(entry.summary ?? "Approval needed")
+        case "attention":
+            if let res = entry.resolution, !res.isEmpty {
+                return LedgerSummaryHelpers.stripMachineryText("\(res) · \(entry.summary ?? "Attention")")
+            }
+            return LedgerSummaryHelpers.stripMachineryText(entry.summary ?? "Attention item")
         case "wiki_commit":
             let names = (entry.paths ?? []).map { LedgerSummaryHelpers.humanWikiLabel($0) }.joined(separator: ", ")
             return names.isEmpty ? "Updated wiki page" : "Wiki: \(names)"

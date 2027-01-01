@@ -27,94 +27,29 @@ public struct DraftInjection: Equatable, Sendable {
     }
 }
 
-/// Boxless, floating **What next?** action strip rendered directly on the chat canvas below
-/// assistant messages containing a `::next{...}` directive. Tapping any chip drafts text
-/// into the composer and never auto-sends.
+/// Boxless, floating **What next?** `btw` note strip rendered directly on the chat canvas below
+/// assistant messages containing `::next{btw="..."}` notes. Legacy `reply`/`ask` action chips
+/// are retired in favor of the unified Above-Composer Attention Dock.
 public struct WhatNextCardView: View {
     public let directive: NextDirective
-    public let showActions: Bool
     public let onSelectDraft: (String) -> Void
 
     @Environment(\.palette) private var palette
 
     public init(
         directive: NextDirective,
-        showActions: Bool = true,
+        showActions: Bool = false,
         onSelectDraft: @escaping (String) -> Void
     ) {
         self.directive = directive
-        self.showActions = showActions
         self.onSelectDraft = onSelectDraft
     }
 
-    private var hasBriefing: Bool {
-        showActions && (directive.summary != nil || directive.result != nil)
-    }
-
-    private var hasActions: Bool {
-        showActions && (!directive.reply.isEmpty || !directive.ask.isEmpty)
-    }
-
     public var body: some View {
-        if hasBriefing || hasActions || !directive.notes.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                if hasBriefing || hasActions {
-                    Rectangle()
-                        .fill(palette.line.opacity(0.5))
-                        .frame(height: 0.75)
-                }
-
-                if hasBriefing {
-                    VStack(alignment: .leading, spacing: 3) {
-                        if let summary = directive.summary {
-                            Text(summary)
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(palette.inkMuted)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        if let result = directive.result {
-                            Text(result)
-                                .font(.subheadline)
-                                .foregroundStyle(palette.ink)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
-                if hasActions {
-                    VStack(alignment: .leading, spacing: 10) {
-                        if !directive.reply.isEmpty {
-                            VStack(alignment: .leading, spacing: 6) {
-                                sectionHeader("Reply")
-                                WrappingChipLayout(horizontalSpacing: 8, verticalSpacing: 8) {
-                                    ForEach(directive.reply, id: \.self) { item in
-                                        replyChip(item)
-                                    }
-                                }
-                            }
-                        }
-                        if !directive.ask.isEmpty {
-                            VStack(alignment: .leading, spacing: 6) {
-                                sectionHeader("Ask for")
-                                WrappingChipLayout(horizontalSpacing: 8, verticalSpacing: 8) {
-                                    ForEach(directive.ask, id: \.self) { item in
-                                        askChip(item)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
-                if !directive.notes.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(directive.notes) { note in
-                            btwRow(note)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+        if !directive.notes.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(directive.notes) { note in
+                    btwRow(note)
                 }
             }
             .padding(.top, 2)
@@ -122,63 +57,6 @@ public struct WhatNextCardView: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("what-next-card")
         }
-    }
-
-    private func sectionHeader(_ title: String) -> some View {
-        Text(title)
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(palette.inkMuted)
-            .tracking(0.3)
-    }
-
-    private func replyChip(_ text: String) -> some View {
-        Button {
-            PitchforkHaptics.selection()
-            onSelectDraft(text)
-        } label: {
-            Text(text)
-                .font(.subheadline)
-                .foregroundStyle(palette.ink)
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 13)
-                .padding(.vertical, 7)
-                .frame(minHeight: 36)
-                .background(palette.accent.opacity(0.12), in: Capsule())
-                .overlay(Capsule().strokeBorder(palette.accent.opacity(0.35), lineWidth: 0.75))
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityHint("Drafts this reply")
-        .accessibilityIdentifier("what-next-reply")
-    }
-
-    private func askChip(_ text: String) -> some View {
-        let shape = RoundedRectangle(cornerRadius: PitchforkMetrics.radiusMD, style: .continuous)
-        return Button {
-            PitchforkHaptics.selection()
-            onSelectDraft(text)
-        } label: {
-            Text(text)
-                .font(.subheadline)
-                .foregroundStyle(palette.ink)
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .frame(minHeight: 36)
-                .background(palette.bgElevated.opacity(0.5), in: shape)
-                .overlay(
-                    shape.strokeBorder(
-                        palette.lineStrong,
-                        style: StrokeStyle(lineWidth: 0.9, dash: [4, 3])
-                    )
-                )
-                .contentShape(shape)
-        }
-        .buttonStyle(.plain)
-        .accessibilityHint("Drafts this request")
-        .accessibilityIdentifier("what-next-ask")
     }
 
     @ViewBuilder

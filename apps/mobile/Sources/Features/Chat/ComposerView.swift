@@ -100,6 +100,47 @@ public struct ComposerView: View {
                 SmartQueueTray()
             }
 
+            if let discussing = store.discussingAttentionItem {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.turn.down.right")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(palette.accent)
+                    Text("Discussing: \(discussing.title)")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(palette.ink)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button {
+                        PitchforkHaptics.light()
+                        store.clearDiscussingAttention()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .foregroundStyle(palette.inkSecondary)
+                            .frame(width: 36, height: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear discussing attention item")
+                    .accessibilityIdentifier("composer-discuss-clear")
+                }
+                .padding(.leading, 10)
+                .padding(.trailing, 0)
+                .frame(minHeight: 36)
+                .background(
+                    palette.accent.opacity(palette.isDark ? 0.14 : 0.09),
+                    in: RoundedRectangle(cornerRadius: PitchforkMetrics.radiusXS, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: PitchforkMetrics.radiusXS, style: .continuous)
+                        .strokeBorder(palette.accent.opacity(0.32), lineWidth: 0.75)
+                )
+                .padding(.leading, ComposerLayoutMetrics.horizontalMargins(posture: posture, foldedTrailingInset: foldedTrailingInset).leading)
+                .padding(.trailing, ComposerLayoutMetrics.horizontalMargins(posture: posture, foldedTrailingInset: foldedTrailingInset).trailing)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("composer-discuss-chip")
+            }
+
             if !slashSuggestions.isEmpty {
                 slashAutocompleteBar
             }
@@ -430,6 +471,14 @@ public struct ComposerView: View {
             #endif
             if let pending = store.mainDraftInjection {
                 applyMainDraft(pending)
+            }
+        }
+        .onChange(of: store.discussingAttentionId) { _, nextId in
+            #if DEBUG || targetEnvironment(simulator)
+            if ProcessInfo.processInfo.arguments.contains("-qaAttentionDiscuss") { return }
+            #endif
+            if nextId != nil && !inputFocused {
+                inputFocused = true
             }
         }
         .onChange(of: store.composerPills.count) { oldCount, newCount in

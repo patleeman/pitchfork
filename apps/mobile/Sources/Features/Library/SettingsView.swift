@@ -183,7 +183,7 @@ public struct SettingsView: View {
                 }
             }
 
-            Section("Push Notifications") {
+            Section("Notifications") {
                 LabeledContent("Status") {
                     HStack(spacing: 6) {
                         Circle()

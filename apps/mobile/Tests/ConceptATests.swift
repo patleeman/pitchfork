@@ -587,7 +587,7 @@ final class ConceptATests: XCTestCase {
         let store = PitchforkStore()
         store.activateDemoMode()
         store.selectedTab = .library
-        let root = RootView()
+        let root = RootView(forcedPosture: .folded)
             .environment(store)
             .environment(\.shellPosture, .folded)
             .environment(\.palette, .dark)

@@ -1677,7 +1677,16 @@ final class PitchforkMobileTests: XCTestCase {
         settings.demoMode = true
         let store = PitchforkStore(settings: settings)
         let duoNav = DuoNavigationCoordinator()
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 466, height: 678))
+        let activeScene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first
+        let window: UIWindow
+        if let activeScene {
+            window = UIWindow(windowScene: activeScene)
+            window.frame = CGRect(x: 0, y: 0, width: 466, height: 678)
+        } else {
+            window = UIWindow(frame: CGRect(x: 0, y: 0, width: 466, height: 678))
+        }
         let host = UIHostingController(rootView: MainChatView()
             .environment(store)
             .environment(duoNav)
@@ -1685,7 +1694,10 @@ final class PitchforkMobileTests: XCTestCase {
             .environment(\.shellPosture, .folded))
         window.rootViewController = host
         window.makeKeyAndVisible()
-        defer { window.isHidden = true }
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
 
         func flush() {
             host.view.setNeedsLayout()
@@ -1696,7 +1708,7 @@ final class PitchforkMobileTests: XCTestCase {
         func findMainScrollView(in view: UIView) -> UIScrollView? {
             var best: UIScrollView?
             func walk(_ v: UIView) {
-                if let sv = v as? UIScrollView, sv.bounds.height > 250 {
+                if let sv = v as? UIScrollView, sv.bounds.height > 120, sv.bounds.width > 200 {
                     if best == nil || sv.bounds.height > best!.bounds.height { best = sv }
                 }
                 for sub in v.subviews { walk(sub) }

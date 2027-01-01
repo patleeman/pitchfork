@@ -63,6 +63,9 @@ public enum ServerEvent: Sendable {
     case threadEvent(threadId: String, event: ThreadEvent)
     case approvalCreated(ApprovalItem)
     case approvalResolved(ApprovalItem)
+    case attentionCreated(item: AttentionItem, counts: AttentionCounts?)
+    case attentionUpdated(item: AttentionItem, counts: AttentionCounts?)
+    case attentionResolved(item: AttentionItem, counts: AttentionCounts?)
     case wikiProposalCreated(WikiProposalRecord)
     case wikiProposalResolved(WikiProposalRecord)
     case queueUpdated(ownerId: String, items: [QueuedMessageItem])
@@ -71,7 +74,6 @@ public enum ServerEvent: Sendable {
     case pagesUpdated
     case designsUpdated
     case statusBoardUpdated
-    case inboxUpdated
     case extensionUpdated(extensionId: String)
     /// Unrecognized event type (`reason == nil`) or malformed/schema-drifted frame (`reason != nil`).
     case unknown(eventType: String?, reason: String?, byteCount: Int)
@@ -230,6 +232,21 @@ public enum ServerEvent: Sendable {
             } catch {
                 return decodeFailure(type: type, byteCount: byteCount, error: error)
             }
+        case "attention_created", "attention_updated", "attention_resolved":
+            struct Wrap: Decodable { let item: AttentionItem; let counts: AttentionCounts? }
+            do {
+                let w = try decoder.decode(Wrap.self, from: data)
+                switch type {
+                case "attention_created":
+                    return .attentionCreated(item: w.item, counts: w.counts)
+                case "attention_updated":
+                    return .attentionUpdated(item: w.item, counts: w.counts)
+                default:
+                    return .attentionResolved(item: w.item, counts: w.counts)
+                }
+            } catch {
+                return decodeFailure(type: type, byteCount: byteCount, error: error)
+            }
         case "wiki_proposal_created":
             struct Wrap: Decodable { let proposal: WikiProposalRecord }
             do {
@@ -276,8 +293,6 @@ public enum ServerEvent: Sendable {
             return .designsUpdated
         case "status_board_updated":
             return .statusBoardUpdated
-        case "inbox_updated":
-            return .inboxUpdated
         case "extension_updated":
             let extId = cleanOptional(envelope["extensionId"]?.stringValue) ?? ""
             return .extensionUpdated(extensionId: extId)

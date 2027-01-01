@@ -406,6 +406,12 @@ public struct LedgerEntry: Codable, Sendable, Identifiable, Equatable {
     public let status: String?
     public let decision: String?
 
+    // attention (Slice 1/3 unified queue)
+    public let attentionId: String?
+    public let attentionKind: String?
+    public let urgent: Bool?
+    public let resolution: String?
+
     // wiki_commit
     public let gitCommit: String?
     public let paths: [String]?
@@ -418,6 +424,7 @@ public struct LedgerEntry: Codable, Sendable, Identifiable, Equatable {
         case visibility, quiet, topicId
         case origin, threadId, title, goal, host, cwd, summary, landedBy, reason, discardedBy
         case approvalId, source, status, decision
+        case attentionId, attentionKind, urgent, resolution
         case gitCommit, paths, sourceEntries, proposalId
     }
 
@@ -455,6 +462,10 @@ public struct LedgerEntry: Codable, Sendable, Identifiable, Equatable {
         self.source = try c.decodeIfPresent(String.self, forKey: .source)
         self.status = try c.decodeIfPresent(String.self, forKey: .status)
         self.decision = try c.decodeIfPresent(String.self, forKey: .decision)
+        self.attentionId = try c.decodeIfPresent(String.self, forKey: .attentionId)
+        self.attentionKind = try c.decodeIfPresent(String.self, forKey: .attentionKind)
+        self.urgent = try c.decodeIfPresent(Bool.self, forKey: .urgent)
+        self.resolution = try c.decodeIfPresent(String.self, forKey: .resolution)
         self.gitCommit = try c.decodeIfPresent(String.self, forKey: .gitCommit)
         self.paths = try c.decodeIfPresent([String].self, forKey: .paths)
         self.sourceEntries = try c.decodeIfPresent([String].self, forKey: .sourceEntries)
@@ -494,6 +505,10 @@ public struct LedgerEntry: Codable, Sendable, Identifiable, Equatable {
         source: String? = nil,
         status: String? = nil,
         decision: String? = nil,
+        attentionId: String? = nil,
+        attentionKind: String? = nil,
+        urgent: Bool? = nil,
+        resolution: String? = nil,
         gitCommit: String? = nil,
         paths: [String]? = nil,
         sourceEntries: [String]? = nil,
@@ -531,6 +546,10 @@ public struct LedgerEntry: Codable, Sendable, Identifiable, Equatable {
         self.source = source
         self.status = status
         self.decision = decision
+        self.attentionId = attentionId
+        self.attentionKind = attentionKind
+        self.urgent = urgent
+        self.resolution = resolution
         self.gitCommit = gitCommit
         self.paths = paths
         self.sourceEntries = sourceEntries
@@ -4446,6 +4465,7 @@ public struct TimelineItem: Identifiable, Sendable, Equatable {
         case threadLand
         case threadDiscard
         case approval
+        case attention
         case wikiCommit
     }
 
@@ -4480,6 +4500,12 @@ public struct TimelineItem: Identifiable, Sendable, Equatable {
     public var activityTimeRange: String? = nil
     /// All ledger `seq` values represented by this timeline row (including merged land/discard seqs).
     public var memberSeqs: [Int] = []
+    /// Unified attention anchor metadata when `kind == .attention`.
+    public var attentionId: String? = nil
+    public var attentionKind: String? = nil
+    public var attentionUrgent: Bool = false
+    public var attentionStatus: String? = nil
+    public var attentionResolution: String? = nil
 
     /// Returns `true` when this row represents `targetSeq` directly or as a folded member entry.
     public func containsSeq(_ targetSeq: Int) -> Bool {
@@ -4922,6 +4948,42 @@ public struct TimelineItem: Identifiable, Sendable, Equatable {
                 ))
                 nonMessageSinceLast = true
 
+            case "attention":
+                var row = TimelineItem(
+                    key: "e-\(entry.seq)",
+                    seq: entry.seq,
+                    entryId: entry.id,
+                    kind: .attention,
+                    text: entry.summary ?? "Waiting on you",
+                    at: entry.createdAt,
+                    timeLabel: timeLabel,
+                    provider: nil,
+                    model: nil,
+                    toolCalls: [],
+                    traceRef: nil,
+                    attachmentBlobs: [],
+                    threadId: entry.threadId,
+                    threadTitle: nil,
+                    threadGoal: nil,
+                    approvalId: nil,
+                    approvalStatus: entry.status,
+                    wikiPaths: [],
+                    replyToEntryId: nil,
+                    replyToSeq: nil,
+                    replyPreview: nil,
+                    topicId: topic?.id ?? entry.topicId,
+                    topicTitle: topic?.title,
+                    showTopicPill: false,
+                    tag: tag
+                )
+                row.attentionId = entry.attentionId
+                row.attentionKind = entry.attentionKind
+                row.attentionUrgent = entry.urgent == true
+                row.attentionStatus = entry.status
+                row.attentionResolution = entry.resolution
+                rawItems.append(row)
+                nonMessageSinceLast = true
+
             case "approval":
                 rawItems.append(TimelineItem(
                     key: "e-\(entry.seq)",
@@ -5124,7 +5186,7 @@ public struct TimelineItem: Identifiable, Sendable, Equatable {
                     active: false
                 ))
 
-            case .user, .assistant, .quietUpdate, .approval:
+            case .user, .assistant, .quietUpdate, .approval, .attention:
                 flushActivityBuffer()
                 grouped.append(item)
             }
@@ -5184,7 +5246,7 @@ public struct TimelineItem: Identifiable, Sendable, Equatable {
                 if let itemTopicId = item.topicId, !itemTopicId.isEmpty {
                     return topicIds.contains(itemTopicId)
                 }
-                if item.kind == .quietUpdate || item.kind == .approval || item.kind == .wikiCommit {
+                if item.kind == .quietUpdate || item.kind == .approval || item.kind == .attention || item.kind == .wikiCommit {
                     return false
                 }
                 return item.threadId.map { topicThreadIds.contains($0) } ?? false

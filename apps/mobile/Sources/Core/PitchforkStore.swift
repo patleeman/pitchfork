@@ -140,6 +140,10 @@ public final class PitchforkStore {
         didSet {
             trayStateVersion &+= 1
             timelineVersion &+= 1
+            if oldValue != selectedTopicIds {
+                // Never carry a Discuss tether across project switches.
+                discussingAttentionId = nil
+            }
         }
     }
     /// Single-topic convenience synced to `selectedTopicIds` (`nil` when 0 or 2+ Topics are watched).
@@ -197,6 +201,17 @@ public final class PitchforkStore {
     public var approvals: [ApprovalItem] = [] {
         didSet { trayStateVersion &+= 1 }
     }
+    public var attentionItems: [AttentionItem] = [] {
+        didSet { trayStateVersion &+= 1 }
+    }
+    public var attentionPerTopicCounts: [String: Int] = [:]
+    /// Monotonic epoch bumped on every WS attention event and every local attention mutation
+    /// so an older in-flight `listAttention()` fetch on the same connection can never resurrect
+    /// a resolved item or overwrite newer state.
+    public private(set) var attentionMutationEpoch: UInt64 = 0
+    public var discussingAttentionId: String? = nil
+    public var activeAttentionId: String? = nil
+    public var busyAttentionIds: Set<String> = []
     public var proposals: [WikiProposalRecord] = [] {
         didSet { trayStateVersion &+= 1 }
     }
@@ -496,6 +511,33 @@ public final class PitchforkStore {
         approvals.filter { $0.status == "pending" }
     }
 
+    public var openAttentionItems: [AttentionItem] {
+        AttentionQueueOrdering.orderedOpen(attentionItems)
+    }
+
+    public var scopedAttentionQueue: (visible: [AttentionItem], otherProjectsCount: Int) {
+        AttentionQueueOrdering.scoped(items: attentionItems, selectedTopicIds: selectedTopicIds)
+    }
+
+    public var discussingAttentionItem: AttentionItem? {
+        guard let id = discussingAttentionId else { return nil }
+        return attentionItems.first { $0.id == id && $0.isOpen }
+    }
+
+    public var activeAttentionItem: AttentionItem? {
+        let visible = scopedAttentionQueue.visible
+        guard !visible.isEmpty else { return nil }
+        if let activeId = activeAttentionId, let hit = visible.first(where: { $0.id == activeId }) {
+            return hit
+        }
+        return visible.first
+    }
+
+    public var unmirroredPendingApprovals: [ApprovalItem] {
+        let mirroredRefs = Set(openAttentionItems.compactMap(\.legacyRef))
+        return pendingApprovals.filter { !mirroredRefs.contains($0.id) }
+    }
+
     public var pendingProposals: [WikiProposalRecord] {
         proposals.filter { $0.status == "pending" }
     }
@@ -510,6 +552,9 @@ public final class PitchforkStore {
     }
 
     public var needsYouCount: Int {
+        if !openAttentionItems.isEmpty {
+            return openAttentionItems.count
+        }
         if !statusBoard.needsYou.isEmpty {
             return deduplicatedNeedsYou.count
         }
@@ -517,10 +562,19 @@ public final class PitchforkStore {
     }
 
     public var needsReplyInboxCount: Int {
-        pendingApprovals.count
+        if !openAttentionItems.isEmpty {
+            return openAttentionItems.count
+        }
+        return pendingApprovals.count
     }
 
     public func topicHasNeedsReply(_ topicId: String) -> Bool {
+        if (attentionPerTopicCounts[topicId] ?? 0) > 0 {
+            return true
+        }
+        if openAttentionItems.contains(where: { $0.topicId == topicId }) {
+            return true
+        }
         if let topic = topics.first(where: { $0.id == topicId }),
            topic.effectiveDelegationState == .waitingOnYou {
             return true
@@ -793,7 +847,10 @@ public final class PitchforkStore {
                 #endif
             }
             applySnapshot(StressFixtures.snapshot(), persist: false)
+            attentionItems = StressFixtures.attentionItems
+            attentionPerTopicCounts = AttentionQueueOrdering.countByTopic(attentionItems).perTopic
             canonicalInbox = StressFixtures.canonicalInbox
+            applyQAAttentionLaunchFlags()
             if let qaStreamingTopic = DuoLaunchFlags.qaStreamingTopic,
                !qaStreamingTopic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 let trimmedTopic = qaStreamingTopic.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -840,6 +897,11 @@ public final class PitchforkStore {
                 jumpToLedgerSeq = multiSeq
             }
             canonicalInbox = DemoFixtures.canonicalInbox
+            attentionItems = DemoFixtures.attentionItems
+            attentionPerTopicCounts = AttentionQueueOrdering.countByTopic(attentionItems).perTopic
+            #if DEBUG || targetEnvironment(simulator)
+            applyQAAttentionLaunchFlags()
+            #endif
         }
         providers = DemoFixtures.providers
         pages = DemoFixtures.pages.map { detail in
@@ -1100,6 +1162,12 @@ public final class PitchforkStore {
         entries = []
         threadsById = [:]
         approvals = []
+        attentionItems = []
+        attentionPerTopicCounts = [:]
+        attentionMutationEpoch = 0
+        discussingAttentionId = nil
+        activeAttentionId = nil
+        busyAttentionIds = []
         proposals = []
         canonicalInbox = []
         hiddenStatusItemIds = []
@@ -1945,6 +2013,15 @@ public final class PitchforkStore {
             if let idx = approvals.firstIndex(where: { $0.id == approval.id }) {
                 approvals[idx] = approval
             }
+        case .attentionCreated(let item, let counts):
+            upsertAttentionLocally(item, counts: counts)
+            if item.urgent {
+                PitchforkHaptics.warning()
+            }
+        case .attentionUpdated(let item, let counts):
+            upsertAttentionLocally(item, counts: counts)
+        case .attentionResolved(let item, let counts):
+            removeOrResolveAttentionLocally(item, counts: counts)
         case .wikiProposalCreated(let prop):
             if let idx = proposals.firstIndex(where: { $0.id == prop.id }) {
                 proposals[idx] = prop
@@ -1965,7 +2042,7 @@ public final class PitchforkStore {
             ledgerTags[tag.ledgerSeq] = tag
         case .ledgerSummaryUpdated(let summary):
             applyLedgerSummary(summary, isWebSocket: true)
-        case .statusBoardUpdated, .inboxUpdated:
+        case .statusBoardUpdated:
             scheduleStatusBoardRefresh()
         case .extensionUpdated(let extId):
             if extId == "wiki-cull" {
@@ -2047,6 +2124,9 @@ public final class PitchforkStore {
         }()
         let scopedTopicId = activeTopicId?.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveTopicId = (scopedTopicId?.isEmpty == false) ? scopedTopicId : nil
+        let tetherTopicIds = selectedTopicIds
+        let tetherAttentionId = discussingAttentionId
+        discussingAttentionId = nil
         composerPills.removeAll()
         PitchforkHaptics.medium()
 
@@ -2061,6 +2141,34 @@ public final class PitchforkStore {
                 ))
                 showToast("Queued")
                 return true
+            }
+            if let tetherAttentionId,
+               let idx = attentionItems.firstIndex(where: { $0.id == tetherAttentionId && $0.isOpen }) {
+                let target = attentionItems[idx]
+                if target.discussResolvesItem {
+                    let nextStatus: AttentionStatus = target.kind == .decision ? .answered : .acknowledged
+                    let resolved = target.withResolved(
+                        status: nextStatus,
+                        resolution: AttentionResolution(text: String(trimmed.prefix(100)), actor: "human", method: "discuss")
+                    )
+                    removeOrResolveAttentionLocally(resolved, counts: nil)
+                    let attSeq = (entries.map(\.seq).max() ?? 100) + 1
+                    entries.append(LedgerEntry(
+                        seq: attSeq,
+                        id: "e_att_\(attSeq)",
+                        kind: "attention",
+                        actor: "human",
+                        createdAt: PitchforkTime.isoString(),
+                        topicId: target.topicId,
+                        summary: target.title,
+                        status: "resolved",
+                        attentionId: target.id,
+                        attentionKind: target.kind.rawValue,
+                        urgent: target.urgent,
+                        resolution: resolved.resolutionSummary
+                    ))
+                    latestSeq = attSeq
+                }
             }
             var demoHashes: [String] = []
             for item in attachments {
@@ -2135,6 +2243,7 @@ public final class PitchforkStore {
         }
 
         guard let client else {
+            restoreDiscussingAttentionIfEligible(tetherAttentionId, expectedTopicIds: tetherTopicIds)
             composerPills = Self.mergeRestoredPills(failed: stagedPills, current: composerPills)
             showToast("Connect a daemon in Settings first")
             return false
@@ -2221,6 +2330,7 @@ public final class PitchforkStore {
                 reasoningLevel: settings.selectedReasoning.isEmpty ? nil : settings.selectedReasoning,
                 attachmentBlobs: hashes,
                 replyToEntryId: singleReplyEntryId,
+                replyToAttentionId: tetherAttentionId,
                 quotedText: singleQuotedPreview,
                 topicId: effectiveTopicId,
                 mode: mode.rawValue
@@ -2262,6 +2372,7 @@ public final class PitchforkStore {
             if let optId = optimisticId {
                 removeOptimisticSend(id: optId)
             }
+            restoreDiscussingAttentionIfEligible(tetherAttentionId, expectedTopicIds: tetherTopicIds)
             composerPills = Self.mergeRestoredPills(failed: stagedPills, current: composerPills)
             lastError = error.localizedDescription
             showToast("Send failed: \(error.localizedDescription)")
@@ -2775,183 +2886,354 @@ public final class PitchforkStore {
         await patchProject(topicId: topicId, ownershipMode: mode)
     }
 
-    /// Sends an explicit inline Inbox action (`reply`, `approve`, `deny`, or `done`) via
-    /// `POST /api/v1/inbox/:id/reply`. Plain text replies ALWAYS pass `action: .reply` —
-    /// never implicitly approving an approval item.
+    // MARK: - Unified Attention Queue (Slice 3)
+
+    #if DEBUG || targetEnvironment(simulator)
+    private func applyQAAttentionLaunchFlags() {
+        let args = ProcessInfo.processInfo.arguments
+        if let idx = args.firstIndex(of: "-qaAttentionKind"),
+           args.indices.contains(idx + 1),
+           let kind = AttentionKind(rawValue: args[idx + 1].lowercased()),
+           let match = attentionItems.first(where: { $0.kind == kind && $0.isOpen }) {
+            activeAttentionId = match.id
+        }
+        if args.contains("-qaAttentionDiscuss"), let active = activeAttentionItem {
+            discussingAttentionId = active.id
+        }
+    }
+    #endif
+
+    public func upsertAttentionLocally(_ item: AttentionItem, counts: AttentionCounts?) {
+        attentionMutationEpoch &+= 1
+        if item.isOpen {
+            if let idx = attentionItems.firstIndex(where: { $0.id == item.id }) {
+                attentionItems[idx] = item
+            } else {
+                attentionItems.append(item)
+            }
+        } else {
+            attentionItems.removeAll { $0.id == item.id }
+            if discussingAttentionId == item.id { discussingAttentionId = nil }
+            if activeAttentionId == item.id { activeAttentionId = nil }
+        }
+        if let counts {
+            attentionPerTopicCounts = counts.perTopic
+        } else {
+            attentionPerTopicCounts = AttentionQueueOrdering.countByTopic(attentionItems).perTopic
+        }
+    }
+
+    public func removeOrResolveAttentionLocally(_ item: AttentionItem, counts: AttentionCounts?) {
+        attentionMutationEpoch &+= 1
+        attentionItems.removeAll { $0.id == item.id }
+        if discussingAttentionId == item.id { discussingAttentionId = nil }
+        if activeAttentionId == item.id { activeAttentionId = nil }
+        if let counts {
+            attentionPerTopicCounts = counts.perTopic
+        } else {
+            attentionPerTopicCounts = AttentionQueueOrdering.countByTopic(attentionItems).perTopic
+        }
+    }
+
+    /// Restores a Discuss tether after a failed send ONLY when still in the same project scope,
+    /// no newer tether is active, and the item is still open locally.
+    func restoreDiscussingAttentionIfEligible(_ id: String?, expectedTopicIds: [String]) {
+        guard let id,
+              discussingAttentionId == nil,
+              selectedTopicIds == expectedTopicIds,
+              attentionItems.contains(where: { $0.id == id && $0.isOpen })
+        else { return }
+        discussingAttentionId = id
+    }
+
+    /// Applies an attention snapshot ONLY if both connection identity and mutation epoch match
+    /// what was active when the HTTP request started (preventing stale fetch resurrections).
     @discardableResult
-    public func replyToInboxItem(
-        id: String,
-        text: String? = nil,
-        action: InboxReplyAction = .reply,
-        boardItemId: String? = nil
-    ) async -> Bool {
-        let trimmedText = text?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if action == .reply && (trimmedText?.isEmpty ?? true) {
+    func applyFetchedAttention(
+        _ res: AttentionQueueResponse,
+        startEpoch: UInt64,
+        generation: UInt64,
+        client: FkdClient
+    ) -> Bool {
+        guard isCurrentConnection(generation: generation, client: client) else { return false }
+        guard attentionMutationEpoch == startEpoch else {
+            storeLogger.debug("Dropping stale listAttention response (epoch \(startEpoch) != \(self.attentionMutationEpoch))")
             return false
         }
+        attentionItems = res.items.filter(\.isOpen)
+        attentionPerTopicCounts = res.perTopic
+        if let disc = discussingAttentionId,
+           !attentionItems.contains(where: { $0.id == disc }) {
+            discussingAttentionId = nil
+        }
+        if let active = activeAttentionId,
+           !attentionItems.contains(where: { $0.id == active }) {
+            activeAttentionId = nil
+        }
+        return true
+    }
 
-        let prevCanonical = canonicalInbox
-        let prevNeedsYou = statusBoard.needsYou
-        let prevApprovals = approvals
-        let prevProposals = proposals
+    public func startDiscussingAttention(id: String) {
+        guard attentionItems.contains(where: { $0.id == id && $0.isOpen }) else { return }
+        discussingAttentionId = id
+        PitchforkHaptics.selection()
+    }
 
+    public func clearDiscussingAttention() {
+        discussingAttentionId = nil
+    }
+
+    public func cycleAttention(delta: Int) {
+        let visible = scopedAttentionQueue.visible
+        guard visible.count > 1 else { return }
+        let currentIndex = activeAttentionId.flatMap { id in visible.firstIndex(where: { $0.id == id }) } ?? 0
+        let nextIndex = (currentIndex + delta + visible.count) % visible.count
+        activeAttentionId = visible[nextIndex].id
+        PitchforkHaptics.selection()
+    }
+
+    public func refreshAttention() async {
+        guard !settings.demoMode, let client else { return }
+        let expectedGeneration = connectionGeneration
+        let startEpoch = attentionMutationEpoch
+        do {
+            let res = try await client.listAttention(status: "open")
+            applyFetchedAttention(res, startEpoch: startEpoch, generation: expectedGeneration, client: client)
+        } catch let err as FkdAPIError where err.isMissingRoute {
+            // Older daemon without /api/v1/attention yet.
+        } catch {
+            storeLogger.warning("refreshAttention failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    @discardableResult
+    public func answerAttention(id: String, optionId: String? = nil, text: String? = nil) async -> Bool {
+        guard let item = attentionItems.first(where: { $0.id == id && $0.isOpen }) else { return false }
         let expectedGeneration = connectionGeneration
         let expectedClient = client
-        busyStatusItemIds.insert("inbox:\(id)")
+        busyAttentionIds.insert(id)
         defer {
             if isCurrentConnection(generation: expectedGeneration, client: expectedClient) {
-                busyStatusItemIds.remove("inbox:\(id)")
+                busyAttentionIds.remove(id)
             }
         }
+        PitchforkHaptics.success()
 
-        switch action {
-        case .approve: PitchforkHaptics.success()
-        case .deny: PitchforkHaptics.warning()
-        case .done: PitchforkHaptics.success()
-        case .reply: PitchforkHaptics.medium()
-        }
-
-        if let boardItemId {
-            hiddenStatusItemIds.insert(boardItemId)
-            statusBoard.needsYou.removeAll { $0.id == boardItemId }
-        }
-        canonicalInbox.removeAll { $0.id == id }
-
-        let toastText: String = {
-            switch action {
-            case .reply: return "Reply sent"
-            case .approve: return "Approved"
-            case .deny: return "Denied"
-            case .done: return "Marked done"
-            }
-        }()
-
+        let resolution = AttentionResolution(optionId: optionId, text: text, actor: "human", method: "answer")
         if settings.demoMode {
-            showToast(toastText)
+            let resolved = item.withResolved(status: .answered, resolution: resolution)
+            removeOrResolveAttentionLocally(resolved, counts: nil)
+            showToast(resolved.resolutionSummary ?? "Answered")
             return true
         }
         guard let client else {
-            canonicalInbox = prevCanonical
-            statusBoard.needsYou = prevNeedsYou
-            approvals = prevApprovals
-            proposals = prevProposals
-            if let boardItemId { hiddenStatusItemIds.remove(boardItemId) }
             showToast("Connect a daemon in Settings first")
             return false
         }
         do {
-            try await client.replyToInboxItem(id: id, text: trimmedText, action: action)
+            let res = try await client.answerAttention(id: id, optionId: optionId, text: text)
             guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
-            await refreshStatusBoard()
-            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
-            if let boardItemId { hiddenStatusItemIds.remove(boardItemId) }
-            showToast(toastText)
+            removeOrResolveAttentionLocally(res.item, counts: res.counts)
+            showToast(res.item.resolutionSummary ?? "Answered")
             return true
-        } catch let err as FkdAPIError where err.isMissingRoute {
-            // Older daemons do not mount /api/v1/inbox/:id/reply yet.
-            do {
-                switch action {
-                case .done:
-                    try await client.resolveInboxItem(id: id)
-                case .approve:
-                    if let aid = prevApprovals.first(where: { $0.id == id })?.id {
-                        try await client.decideApproval(id: aid, decision: "allow")
-                    } else {
-                        try await client.resolveInboxItem(id: id)
-                    }
-                case .deny:
-                    if let aid = prevApprovals.first(where: { $0.id == id })?.id {
-                        try await client.decideApproval(id: aid, decision: "deny")
-                    } else {
-                        try await client.dismissInboxItem(id: id)
-                    }
-                case .reply:
-                    if let replyBody = trimmedText, !replyBody.isEmpty {
-                        _ = try await client.sendMainMessage(text: replyBody)
-                    }
-                    try await client.resolveInboxItem(id: id)
-                }
-                guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
-                await refreshStatusBoard()
-                guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
-                if let boardItemId { hiddenStatusItemIds.remove(boardItemId) }
-                showToast(toastText)
-                return true
-            } catch {
-                guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
-                canonicalInbox = prevCanonical
-                statusBoard.needsYou = prevNeedsYou
-                approvals = prevApprovals
-                proposals = prevProposals
-                if let boardItemId { hiddenStatusItemIds.remove(boardItemId) }
-                showToast("Reply failed: \(error.localizedDescription)")
-                return false
+        } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
+            showToast("Answer failed: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    @discardableResult
+    public func approveAttention(id: String, decision: String, reason: String? = nil) async -> Bool {
+        guard let item = attentionItems.first(where: { $0.id == id && $0.isOpen }) else { return false }
+        guard decision == "allow" || decision == "allow_session" || decision == "deny" else { return false }
+        let expectedGeneration = connectionGeneration
+        let expectedClient = client
+        busyAttentionIds.insert(id)
+        defer {
+            if isCurrentConnection(generation: expectedGeneration, client: expectedClient) {
+                busyAttentionIds.remove(id)
             }
-        } catch {
-            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
-            canonicalInbox = prevCanonical
-            statusBoard.needsYou = prevNeedsYou
-            approvals = prevApprovals
-            proposals = prevProposals
-            if let boardItemId { hiddenStatusItemIds.remove(boardItemId) }
-            showToast("Reply failed: \(error.localizedDescription)")
-            return false
         }
-    }
+        if decision == "deny" {
+            PitchforkHaptics.warning()
+        } else {
+            PitchforkHaptics.success()
+        }
 
-    public func resolveInboxItem(id: String, boardItemId: String? = nil) async -> Bool {
-        PitchforkHaptics.success()
-        if let boardItemId { hiddenStatusItemIds.insert(boardItemId) }
+        let toast: String = {
+            switch decision {
+            case "allow_session": return "Allowed for session"
+            case "deny": return "Denied"
+            default: return "Approved"
+            }
+        }()
+
         if settings.demoMode {
-            canonicalInbox.removeAll { $0.id == id }
-            if let boardItemId { statusBoard.needsYou.removeAll { $0.id == boardItemId } }
-            showToast("Marked done")
+            let status: AttentionStatus = decision == "deny" ? .denied : .approved
+            let resolved = item.withResolved(
+                status: status,
+                resolution: AttentionResolution(decision: decision, reason: reason, actor: "human", method: "approve")
+            )
+            removeOrResolveAttentionLocally(resolved, counts: nil)
+            showToast(toast)
             return true
         }
-        guard let client else { return false }
-        let expectedGeneration = connectionGeneration
+        guard let client else {
+            showToast("Connect a daemon in Settings first")
+            return false
+        }
         do {
-            try await client.resolveInboxItem(id: id)
+            let res = try await client.approveAttention(id: id, decision: decision, reason: reason)
             guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
-            await refreshStatusBoard()
-            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
-            if let boardItemId { hiddenStatusItemIds.remove(boardItemId) }
-            showToast("Marked done")
+            removeOrResolveAttentionLocally(res.item, counts: res.counts)
+            showToast(toast)
             return true
         } catch {
             guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
-            if let boardItemId { hiddenStatusItemIds.remove(boardItemId) }
-            showToast("Resolve failed: \(error.localizedDescription)")
+            showToast("Approval failed: \(error.localizedDescription)")
             return false
         }
     }
 
-    public func dismissInboxItem(id: String, boardItemId: String? = nil) async -> Bool {
+    @discardableResult
+    public func ackAttention(id: String) async -> Bool {
+        guard let item = attentionItems.first(where: { $0.id == id && $0.isOpen }) else { return false }
+        guard item.allowsAck else { return false }
+        let expectedGeneration = connectionGeneration
+        let expectedClient = client
+        busyAttentionIds.insert(id)
+        defer {
+            if isCurrentConnection(generation: expectedGeneration, client: expectedClient) {
+                busyAttentionIds.remove(id)
+            }
+        }
         PitchforkHaptics.light()
-        if let boardItemId { hiddenStatusItemIds.insert(boardItemId) }
+
         if settings.demoMode {
-            canonicalInbox.removeAll { $0.id == id }
-            if let boardItemId { statusBoard.needsYou.removeAll { $0.id == boardItemId } }
-            showToast("Dismissed")
+            let resolved = item.withResolved(
+                status: .acknowledged,
+                resolution: AttentionResolution(actor: "human", method: "ack")
+            )
+            removeOrResolveAttentionLocally(resolved, counts: nil)
+            showToast("Acknowledged")
             return true
         }
-        guard let client else { return false }
-        let expectedGeneration = connectionGeneration
+        guard let client else {
+            showToast("Connect a daemon in Settings first")
+            return false
+        }
         do {
-            try await client.dismissInboxItem(id: id)
+            let res = try await client.ackAttention(id: id)
             guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
-            await refreshStatusBoard()
-            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
-            if let boardItemId { hiddenStatusItemIds.remove(boardItemId) }
-            showToast("Dismissed")
+            removeOrResolveAttentionLocally(res.item, counts: res.counts)
+            showToast("Acknowledged")
             return true
         } catch {
             guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
-            if let boardItemId { hiddenStatusItemIds.remove(boardItemId) }
-            showToast("Dismiss failed: \(error.localizedDescription)")
+            showToast("Ack failed: \(error.localizedDescription)")
             return false
         }
     }
+
+    @discardableResult
+    public func triggerAttentionAction(id: String) async -> Bool {
+        await performAttentionAction(id: id).ok
+    }
+
+    /// Executes an attention action and applies any client-side follow-up (`open_url` / `custom_draft`).
+    @discardableResult
+    public func performAttentionAction(id: String) async -> (ok: Bool, effect: AttentionActionEffect) {
+        guard let item = attentionItems.first(where: { $0.id == id && $0.isOpen }),
+              let action = item.action else { return (false, .none) }
+        let expectedGeneration = connectionGeneration
+        let expectedClient = client
+        busyAttentionIds.insert(id)
+        defer {
+            if isCurrentConnection(generation: expectedGeneration, client: expectedClient) {
+                busyAttentionIds.remove(id)
+            }
+        }
+        PitchforkHaptics.medium()
+
+        let effect = action.clientEffect
+        func applyClientEffect() {
+            if case .draftText(let draft) = effect {
+                mainDraftInjection = DraftInjection(text: draft)
+            }
+        }
+
+        if settings.demoMode {
+            let resolved = item.withResolved(
+                status: .acknowledged,
+                resolution: AttentionResolution(text: "\(action.label) done", actor: "human", method: "action:\(action.kind.rawValue)")
+            )
+            removeOrResolveAttentionLocally(resolved, counts: nil)
+            applyClientEffect()
+            showToast("\(action.label) completed")
+            return (true, effect)
+        }
+        guard let client else {
+            showToast("Connect a daemon in Settings first")
+            return (false, .none)
+        }
+        do {
+            let res = try await client.triggerAttentionAction(id: id)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return (false, .none) }
+            removeOrResolveAttentionLocally(res.item, counts: res.counts)
+            applyClientEffect()
+            showToast(res.summary ?? "\(action.label) completed")
+            return (true, effect)
+        } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return (false, .none) }
+            showToast("Action failed: \(error.localizedDescription)")
+            return (false, .none)
+        }
+    }
+
+    /// Submits a masked secret strictly bound to `id`. Never logs, caches, or persists `value`.
+    @discardableResult
+    public func fulfillAttentionSecret(id: String, value: String) async -> Bool {
+        guard let item = attentionItems.first(where: { $0.id == id && $0.isOpen && $0.kind == .secret }),
+              !value.isEmpty else { return false }
+        let expectedGeneration = connectionGeneration
+        let expectedClient = client
+        busyAttentionIds.insert(id)
+        defer {
+            if isCurrentConnection(generation: expectedGeneration, client: expectedClient) {
+                busyAttentionIds.remove(id)
+            }
+        }
+        PitchforkHaptics.success()
+
+        let keyName = item.secretMeta?.name ?? "secret"
+        if settings.demoMode {
+            let resolved = item.withResolved(
+                status: .fulfilled,
+                resolution: AttentionResolution(actor: "human", method: "secret_saved")
+            )
+            removeOrResolveAttentionLocally(resolved, counts: nil)
+            showToast("Saved \(keyName)")
+            return true
+        }
+        guard let client else {
+            showToast("Connect a daemon in Settings first")
+            return false
+        }
+        do {
+            let res = try await client.fulfillAttentionSecret(id: id, value: value)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
+            removeOrResolveAttentionLocally(res.item, counts: res.counts)
+            showToast("Saved \(keyName)")
+            return true
+        } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
+            showToast("Secret save failed: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    // MARK: - Legacy Status Dismiss & Approvals
 
     /// Optimistically dismisses any `Needs you` card (question, approval, proposal, bundle, worker, task, or alert).
     @discardableResult
@@ -3011,33 +3293,6 @@ public final class PitchforkStore {
                 }
             }
             showToast("Dismiss failed: \(error.localizedDescription)")
-            return false
-        }
-    }
-
-    public func snoozeInboxItem(id: String, boardItemId: String? = nil, duration: TimeInterval = 3600) async -> Bool {
-        PitchforkHaptics.light()
-        if let boardItemId { hiddenStatusItemIds.insert(boardItemId) }
-        if settings.demoMode {
-            canonicalInbox.removeAll { $0.id == id }
-            if let boardItemId { statusBoard.needsYou.removeAll { $0.id == boardItemId } }
-            showToast("Snoozed 1h")
-            return true
-        }
-        guard let client else { return false }
-        let expectedGeneration = connectionGeneration
-        do {
-            try await client.snoozeInboxItem(id: id, duration: duration)
-            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
-            await refreshStatusBoard()
-            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
-            if let boardItemId { hiddenStatusItemIds.remove(boardItemId) }
-            showToast("Snoozed 1h")
-            return true
-        } catch {
-            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
-            if let boardItemId { hiddenStatusItemIds.remove(boardItemId) }
-            showToast("Snooze failed: \(error.localizedDescription)")
             return false
         }
     }

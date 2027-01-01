@@ -59,7 +59,11 @@ targets:
             CFBundleURLSchemes:
               - pitchfork
         NSAppTransportSecurity:
-          NSAllowsArbitraryLoads: true
+          NSAllowsLocalNetworking: true
+          NSExceptionDomains:
+            ts.net:
+              NSIncludesSubdomains: true
+              NSExceptionAllowsInsecureHTTPLoads: true
         UIBackgroundModes:
           - remote-notification
     scheme:

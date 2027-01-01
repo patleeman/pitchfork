@@ -511,6 +511,7 @@ public final class FkdClient: Sendable {
         reasoningLevel: String? = nil,
         attachmentBlobs: [String] = [],
         replyToEntryId: String? = nil,
+        replyToAttentionId: String? = nil,
         quotedText: String? = nil,
         topicId: String? = nil,
         mode: String? = nil
@@ -521,6 +522,10 @@ public final class FkdClient: Sendable {
         if let reasoningLevel, !reasoningLevel.isEmpty { body["reasoningLevel"] = reasoningLevel }
         if !attachmentBlobs.isEmpty { body["attachmentBlobs"] = attachmentBlobs }
         if let replyToEntryId, !replyToEntryId.isEmpty { body["replyToEntryId"] = replyToEntryId }
+        if let replyToAttentionId = replyToAttentionId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !replyToAttentionId.isEmpty {
+            body["replyToAttentionId"] = replyToAttentionId
+        }
         if let quotedText, !quotedText.isEmpty { body["quotedText"] = quotedText }
         if let topicId = topicId?.trimmingCharacters(in: .whitespacesAndNewlines), !topicId.isEmpty {
             body["topicId"] = topicId
@@ -552,6 +557,7 @@ public final class FkdClient: Sendable {
         reasoningLevel: String? = nil,
         attachmentBlobs: [String] = [],
         replyToEntryId: String? = nil,
+        replyToAttentionId: String? = nil,
         quotedText: String? = nil,
         topicId: String? = nil,
         mode: String? = nil
@@ -563,6 +569,7 @@ public final class FkdClient: Sendable {
             reasoningLevel: reasoningLevel,
             attachmentBlobs: attachmentBlobs,
             replyToEntryId: replyToEntryId,
+            replyToAttentionId: replyToAttentionId,
             quotedText: quotedText,
             topicId: topicId,
             mode: mode
@@ -651,11 +658,62 @@ public final class FkdClient: Sendable {
         _ = try await postRaw("/api/v1/queue/ungroup", body: body)
     }
 
-    // MARK: - Approvals, Wiki Proposals, Tasks & Inbox
+    // MARK: - Unified Attention Queue (Slice 1/3 Contract)
 
-    public func inbox() async throws -> InboxSnapshot {
-        try await get("/api/v1/inbox")
+    public func listAttention(topicId: String? = nil, status: String = "open") async throws -> AttentionQueueResponse {
+        var comps: [String] = []
+        let encStatus = status.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? status
+        comps.append("status=\(encStatus)")
+        if let topicId = topicId?.trimmingCharacters(in: .whitespacesAndNewlines), !topicId.isEmpty {
+            let encTopic = topicId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? topicId
+            comps.append("topic_id=\(encTopic)")
+        }
+        return try await get("/api/v1/attention?\(comps.joined(separator: "&"))")
     }
+
+    public func answerAttention(id: String, optionId: String? = nil, text: String? = nil) async throws -> AttentionMutationResponse {
+        let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        var body: [String: Any] = [:]
+        if let optionId = optionId?.trimmingCharacters(in: .whitespacesAndNewlines), !optionId.isEmpty {
+            body["optionId"] = optionId
+        }
+        if let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+            body["text"] = text
+        }
+        let data = try await postRaw("/api/v1/attention/\(enc)/answer", body: body)
+        return try decoder.decode(AttentionMutationResponse.self, from: data)
+    }
+
+    public func approveAttention(id: String, decision: String, reason: String? = nil) async throws -> AttentionMutationResponse {
+        let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        var body: [String: Any] = ["decision": decision]
+        if let reason = reason?.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty {
+            body["reason"] = reason
+        }
+        let data = try await postRaw("/api/v1/attention/\(enc)/approve", body: body)
+        return try decoder.decode(AttentionMutationResponse.self, from: data)
+    }
+
+    public func ackAttention(id: String) async throws -> AttentionMutationResponse {
+        let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let data = try await postRaw("/api/v1/attention/\(enc)/ack", body: [:])
+        return try decoder.decode(AttentionMutationResponse.self, from: data)
+    }
+
+    public func triggerAttentionAction(id: String) async throws -> AttentionMutationResponse {
+        let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let data = try await postRaw("/api/v1/attention/\(enc)/action", body: [:])
+        return try decoder.decode(AttentionMutationResponse.self, from: data)
+    }
+
+    /// Sends a secret value straight to `/api/v1/attention/:id/secret`. Never logs or persists the value.
+    public func fulfillAttentionSecret(id: String, value: String) async throws -> AttentionMutationResponse {
+        let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let data = try await postRaw("/api/v1/attention/\(enc)/secret", body: ["value": value])
+        return try decoder.decode(AttentionMutationResponse.self, from: data)
+    }
+
+    // MARK: - Approvals, Wiki Proposals & Status Dismiss
 
     public func resolveApproval(id: String, decision: String, reason: String? = nil) async throws {
         let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
@@ -674,40 +732,6 @@ public final class FkdClient: Sendable {
         var body: [String: Any] = ["kind": "user_question", "answers": answers]
         if let freeText, !freeText.isEmpty { body["freeText"] = freeText }
         _ = try await postRaw("/api/v1/approvals/\(enc)/resolve", body: body)
-    }
-
-    public static func replyToInboxItemBody(text: String?, action: InboxReplyAction = .reply) -> [String: Any] {
-        var body: [String: Any] = ["action": action.rawValue]
-        if let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
-            body["text"] = trimmed
-        }
-        return body
-    }
-
-    public func replyToInboxItem(id: String, text: String? = nil, action: InboxReplyAction = .reply) async throws {
-        let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
-        let body = Self.replyToInboxItemBody(text: text, action: action)
-        _ = try await postRaw("/api/v1/inbox/\(enc)/reply", body: body)
-    }
-
-    public func inboxAction(id: String, action: String, deferredUntil: String? = nil) async throws {
-        let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
-        var body: [String: Any] = [:]
-        if let deferredUntil, !deferredUntil.isEmpty {
-            body["deferredUntil"] = deferredUntil
-        } else if action == "snooze" {
-            let until = ISO8601DateFormatter().string(from: Date().addingTimeInterval(3600))
-            body["deferredUntil"] = until
-        }
-        _ = try await postRaw("/api/v1/inbox/\(enc)/\(action)", body: body)
-    }
-
-    public func resolveInboxItem(id: String) async throws {
-        try await inboxAction(id: id, action: "resolve")
-    }
-
-    public func dismissInboxItem(id: String) async throws {
-        try await inboxAction(id: id, action: "dismiss")
     }
 
     /// Builds the JSON payload for `POST /api/v1/status/dismiss`.
@@ -739,7 +763,7 @@ public final class FkdClient: Sendable {
     }
 
     /// Dismisses any `Needs you` item via `POST /api/v1/status/dismiss`, falling back gracefully on 404
-    /// to existing per-kind routes so older daemons still dismiss seamlessly.
+    /// to per-kind approval/proposal routes so older daemons still dismiss seamlessly.
     public func dismissStatusItem(
         itemId: String,
         inboxId: String? = nil,
@@ -759,21 +783,12 @@ public final class FkdClient: Sendable {
         do {
             _ = try await postRaw("/api/v1/status/dismiss", body: body)
         } catch let err as FkdAPIError where err.isMissingRoute {
-            if let inboxId = inboxId?.trimmingCharacters(in: .whitespacesAndNewlines), !inboxId.isEmpty {
-                try await dismissInboxItem(id: inboxId)
-            } else if let approvalId = approvalId?.trimmingCharacters(in: .whitespacesAndNewlines), !approvalId.isEmpty {
+            if let approvalId = approvalId?.trimmingCharacters(in: .whitespacesAndNewlines), !approvalId.isEmpty {
                 try await decideApproval(id: approvalId, decision: "deny", reason: "Dismissed by user")
             } else if let proposalId = proposalId?.trimmingCharacters(in: .whitespacesAndNewlines), !proposalId.isEmpty {
                 try await rejectWikiProposal(id: proposalId, reason: "Dismissed by user")
             }
         }
-    }
-
-    public func snoozeInboxItem(id: String, duration: TimeInterval = 3600) async throws {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let until = formatter.string(from: Date().addingTimeInterval(duration))
-        try await inboxAction(id: id, action: "snooze", deferredUntil: until)
     }
 
     public func wikiProposals(status: String = "pending") async throws -> [WikiProposalRecord] {

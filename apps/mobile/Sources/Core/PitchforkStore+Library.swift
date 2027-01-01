@@ -48,9 +48,10 @@ extension PitchforkStore {
 
     func refreshSnapshotSidecars(client: FkdClient) async {
         let expectedGeneration = connectionGeneration
+        let startAttentionEpoch = attentionMutationEpoch
         async let provTask = try? client.providers()
         async let extTask = try? client.extensions()
-        async let inboxTask = try? client.inbox()
+        async let attentionTask = try? client.listAttention(status: "open")
         async let topicsTask = try? client.listTopics(includeClosed: true)
         async let skillsTask = try? client.skills()
         async let cullTask = try? client.wikiCullBatches()
@@ -65,12 +66,8 @@ extension PitchforkStore {
             guard self.connectionGeneration == expectedGeneration, self.client === client else { return }
             self.extensionsList = exts
         }
-        if let inboxSnap = await inboxTask {
-            guard self.connectionGeneration == expectedGeneration, self.client === client else { return }
-            self.canonicalInbox = inboxSnap.canonicalItems
-            if !inboxSnap.proposals.isEmpty {
-                self.proposals = inboxSnap.proposals
-            }
+        if let attentionRes = await attentionTask {
+            applyFetchedAttention(attentionRes, startEpoch: startAttentionEpoch, generation: expectedGeneration, client: client)
         }
         if let allTopics = await topicsTask {
             guard self.connectionGeneration == expectedGeneration, self.client === client else { return }
@@ -93,8 +90,9 @@ extension PitchforkStore {
 
     func performStatusBoardRefresh(client: FkdClient) async {
         let expectedGeneration = connectionGeneration
+        let startAttentionEpoch = attentionMutationEpoch
         async let boardTask = try? client.statusBoard()
-        async let inboxTask = try? client.inbox()
+        async let attentionTask = try? client.listAttention(status: "open")
         async let propTask = try? client.wikiProposals(status: "pending")
         async let topicsTask = try? client.listTopics(includeClosed: true)
         let fetchedBoard = await boardTask
@@ -112,12 +110,8 @@ extension PitchforkStore {
         } else if let fetchedAllTopics {
             topics = fetchedAllTopics
         }
-        if let inboxSnap = await inboxTask {
-            guard self.connectionGeneration == expectedGeneration, self.client === client else { return }
-            canonicalInbox = inboxSnap.canonicalItems
-            if !inboxSnap.proposals.isEmpty {
-                proposals = inboxSnap.proposals
-            }
+        if let attentionRes = await attentionTask {
+            applyFetchedAttention(attentionRes, startEpoch: startAttentionEpoch, generation: expectedGeneration, client: client)
         }
         if let pendingProps = await propTask {
             guard self.connectionGeneration == expectedGeneration, self.client === client else { return }
