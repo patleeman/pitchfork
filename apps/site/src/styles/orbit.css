@@ -1,0 +1,337 @@
+/*
+ * Orbit tokens for the Pitchfork public site.
+ * Mirrors apps/desktop/src/styles/theme.css (mineral dark / mist light) and
+ * apps/desktop/src/theme/builtin/classic.ts. Starlight reads its palette from
+ * --sl-color-* variables; the landing page reads the --orbit-* tokens below.
+ * Each token is declared as hex first (universal fallback) then as OKLCH
+ * (matches theme.css), so muted ink stays AA in both themes either way.
+ */
+
+:root {
+  --orbit-canvas: #ffffff;
+  --orbit-canvas: oklch(1 0 0);
+  --orbit-surface: #f3f4f6;
+  --orbit-surface: oklch(0.96 0.002 250);
+  --orbit-raised: #ffffff;
+  --orbit-raised: oklch(1 0 0);
+  --orbit-border: rgba(24, 24, 28, 0.12);
+  --orbit-ink: #17191c;
+  --orbit-ink: oklch(0.32 0 0);
+  --orbit-body: #2e3338;
+  --orbit-body: oklch(0.33 0.01 250);
+  --orbit-muted: #59616b;
+  --orbit-muted: oklch(0.44 0.01 250);
+  --orbit-accent: #9a4e28;
+  --orbit-accent: oklch(0.46 0.11 40);
+  --orbit-accent-strong: #8a4523;
+  --orbit-mark-bg: #22343a;
+  --orbit-mark-bg-end: #121c20;
+  --orbit-mark-start: #e2a27c;
+  --orbit-mark-mid: #c7774f;
+  --orbit-mark-end: #9c5636;
+  --orbit-sem-info: #3a6ea5;
+  --orbit-sem-warning: #9a6212;
+  --orbit-sem-success: #23784a;
+  --orbit-sem-danger: #b53835;
+}
+
+[data-theme="dark"] {
+  --orbit-canvas: #161616;
+  --orbit-canvas: oklch(0.195 0 0);
+  --orbit-surface: #1b1b1b;
+  --orbit-surface: oklch(0.22 0 0);
+  --orbit-raised: #232323;
+  --orbit-raised: oklch(0.27 0 0);
+  --orbit-border: rgba(255, 255, 255, 0.12);
+  --orbit-ink: #f6f8fb;
+  --orbit-ink: oklch(0.97 0.005 250);
+  --orbit-body: #d4d8de;
+  --orbit-body: oklch(0.84 0 0);
+  --orbit-muted: #9ca3af;
+  --orbit-muted: oklch(0.78 0 0);
+  --orbit-accent: #e2a27c;
+  --orbit-accent: oklch(0.76 0.12 55);
+  --orbit-accent-strong: #c7774f;
+  --orbit-sem-info: #7aa2d4;
+  --orbit-sem-warning: #f2b44b;
+  --orbit-sem-success: #4ade80;
+  --orbit-sem-danger: #e06c64;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --sl-color-accent: var(--orbit-accent);
+  --sl-color-accent-high: #f0c9ad;
+  --sl-color-accent-low: #33261d;
+  --sl-color-white: var(--orbit-ink);
+  --sl-color-gray-1: var(--orbit-body);
+  --sl-color-gray-2: var(--orbit-muted);
+  --sl-color-gray-3: #7d8590;
+  --sl-color-gray-4: #4a4f57;
+  --sl-color-gray-5: #2c2f34;
+  --sl-color-gray-6: var(--orbit-surface);
+  --sl-color-black: var(--orbit-canvas);
+  --sl-color-bg: var(--orbit-canvas);
+  --sl-color-bg-nav: #1f1f1f;
+  --sl-color-bg-sidebar: #1b1b1b;
+  --sl-color-bg-inline-code: #232323;
+  --sl-color-border: var(--orbit-border);
+  --sl-color-text: var(--orbit-body);
+  --sl-color-text-accent: var(--orbit-accent);
+  --sl-color-text-inactive: var(--orbit-muted);
+  --sl-color-bg-accent: #33261d;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --sl-color-accent: var(--orbit-accent);
+  --sl-color-accent-high: #7c3c1e;
+  --sl-color-accent-low: #f3e3d8;
+  --sl-color-white: var(--orbit-ink);
+  --sl-color-gray-1: var(--orbit-body);
+  --sl-color-gray-2: var(--orbit-muted);
+  --sl-color-gray-3: #59616b;
+  --sl-color-gray-4: #9aa1ab;
+  --sl-color-gray-5: #d8dce1;
+  --sl-color-gray-6: var(--orbit-surface);
+  --sl-color-black: var(--orbit-canvas);
+  --sl-color-bg: var(--orbit-canvas);
+  --sl-color-bg-nav: #f8f9fa;
+  --sl-color-bg-sidebar: #f3f4f6;
+  --sl-color-bg-inline-code: #f3f4f6;
+  --sl-color-border: var(--orbit-border);
+  --sl-color-text: var(--orbit-body);
+  --sl-color-text-accent: var(--orbit-accent);
+  --sl-color-text-inactive: var(--orbit-muted);
+  --sl-color-bg-accent: #f3e3d8;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+/* Docs measure: 62-72ch of prose, never a wall of text. */
+.sl-markdown-content {
+  max-width: 72ch;
+}
+
+.sl-markdown-content p,
+.sl-markdown-content li {
+  max-width: 72ch;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Landing shell (index.astro). Hairline rules, no accent bars, no pills
+   that wrap, tabular numbers for versions and command output. */
+/* The landing shell has no theme toggle: follow the OS scheme, unless an
+   explicit data-theme was set. Starlight pages use data-theme directly. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    --orbit-canvas: #161616;
+    --orbit-surface: #1b1b1b;
+    --orbit-raised: #232323;
+    --orbit-border: rgba(255, 255, 255, 0.12);
+    --orbit-ink: #f6f8fb;
+    --orbit-body: #d4d8de;
+    --orbit-muted: #9ca3af;
+    --orbit-accent: #e2a27c;
+    --orbit-accent-strong: #c7774f;
+  }
+}
+
+.orbit-shell,
+.orbit-shell *,
+.orbit-shell *::before,
+.orbit-shell *::after {
+  box-sizing: border-box;
+}
+
+/* Docs header brand: same TridentMark + ink wordmark as the landing nav. */
+.site-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  color: var(--orbit-ink);
+  font-weight: 700;
+  font-size: var(--sl-text-h4);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+/* Sidebar: no vertical left-edge rail lines on nested groups. */
+.sidebar nav ul ul li,
+nav[aria-label="Main"] ul ul li {
+  border-inline-start: none;
+}
+
+.orbit-shell {
+  margin: 0;
+  background: var(--orbit-canvas);
+  color: var(--orbit-body);
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  line-height: 1.6;
+}
+
+.orbit-shell h1,
+.orbit-shell h2 {
+  color: var(--orbit-ink);
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+}
+
+.orbit-shell a {
+  color: var(--orbit-accent);
+}
+
+.orbit-nav {
+  display: flex;
+  align-items: center;
+  gap: 1.5rem;
+  max-width: 72rem;
+  margin: 0 auto;
+  padding: 1rem 1.5rem;
+  border-bottom: 1px solid var(--orbit-border);
+}
+
+.orbit-nav__brand {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  color: var(--orbit-ink);
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+/* Outrank `.orbit-shell a` so the wordmark stays ink, not copper. */
+.orbit-shell a.orbit-nav__brand {
+  color: var(--orbit-ink);
+}
+
+.orbit-nav__links {
+  display: flex;
+  gap: 1.25rem;
+  margin-left: auto;
+}
+
+.orbit-nav__links a {
+  color: var(--orbit-body);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.orbit-main {
+  max-width: 48rem;
+  margin: 0 auto;
+  padding: 0 1.5rem;
+}
+
+.orbit-hero {
+  padding: 4rem 0 2.5rem;
+}
+
+.orbit-hero h1 {
+  font-size: clamp(2.25rem, 6vw, 3.75rem);
+  margin: 0 0 1rem;
+}
+
+.orbit-hero__lede {
+  max-width: 62ch;
+  font-size: 1.125rem;
+}
+
+.orbit-install {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  margin: 1.5rem 0;
+  padding: 1rem 1.5rem;
+  border: 1px solid var(--orbit-border);
+  background: var(--orbit-surface);
+}
+
+.orbit-install code {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  color: var(--orbit-ink);
+  overflow-wrap: anywhere;
+}
+
+.orbit-install__copy {
+  margin-left: auto;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0.5rem 1rem;
+  border: 1px solid var(--orbit-border);
+  background: var(--orbit-raised);
+  color: var(--orbit-ink);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.orbit-docs {
+  padding: 0 0 3rem;
+}
+
+.orbit-docs ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.orbit-docs li {
+  border-top: 1px solid var(--orbit-border);
+}
+
+.orbit-docs li:last-child {
+  border-bottom: 1px solid var(--orbit-border);
+}
+
+.orbit-docs a {
+  display: block;
+  padding: 1rem 0.25rem;
+  color: var(--orbit-ink);
+  text-decoration: none;
+}
+
+.orbit-docs a:hover {
+  color: var(--orbit-accent);
+}
+
+.orbit-footer {
+  max-width: 48rem;
+  margin: 0 auto;
+  padding: 1.5rem;
+  border-top: 1px solid var(--orbit-border);
+  color: var(--orbit-muted);
+  font-size: 0.875rem;
+}
+
+@media (max-width: 640px) {
+  .orbit-nav {
+    flex-wrap: wrap;
+  }
+
+  .orbit-nav__links {
+    margin-left: 0;
+  }
+
+  .orbit-install {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .orbit-install__copy {
+    margin-left: 0;
+  }
+}

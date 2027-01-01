@@ -1,0 +1,88 @@
+---
+import TridentMark from "../components/TridentMark.astro";
+import "../styles/orbit.css";
+---
+
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="Pitchfork is a local-first agent workspace with one continuous supervisor trunk, autonomous workers, and a Git-backed wiki."
+    />
+    <title>Pitchfork</title>
+    <link rel="canonical" href="https://pitchfork.work/" />
+  </head>
+  <body class="orbit-shell">
+    <header class="orbit-nav">
+      <a class="orbit-nav__brand" href="/" aria-label="Pitchfork home">
+        <TridentMark size={32} idSuffix="nav" />
+        <span>Pitchfork</span>
+      </a>
+      <nav class="orbit-nav__links" aria-label="Primary">
+        <a href="/docs/">Docs</a>
+        <a href="https://github.com/patleeman/pitchfork">GitHub</a>
+      </nav>
+    </header>
+
+    <main>
+      <div class="orbit-main">
+      <section class="orbit-hero">
+        <h1>One trunk for every agent run</h1>
+        <p class="orbit-hero__lede">
+          Pitchfork keeps one continuous supervisor conversation on a local
+          daemon. Workers run in isolated worktrees, branches stay interactive,
+          and the wiki is tracked in Git. The ledger records every event, and
+          a supervisor verifies work before it lands.
+        </p>
+      </section>
+
+      <div class="orbit-install">
+        <code>pnpm fk --demo</code>
+        <button class="orbit-install__copy" type="button" data-copy="pnpm fk --demo">
+          Copy
+        </button>
+      </div>
+
+      <section class="orbit-docs" aria-labelledby="docs-heading">
+        <h2 id="docs-heading">Documentation</h2>
+        <ul>
+          <li>
+            <a href="/docs/architecture/">Architecture and storage</a>
+          </li>
+          <li>
+            <a href="/docs/cli-and-tui/">CLI and fk-rex terminal client</a>
+          </li>
+          <li>
+            <a href="/docs/extensions/">Extensions</a>
+          </li>
+          <li>
+            <a href="/docs/operations/">Operations and private networks</a>
+          </li>
+        </ul>
+      </section>
+      </div>
+    </main>
+
+    <footer class="orbit-footer">
+      <p>Pitchfork is MIT licensed. Documentation is generated from the
+        repository&rsquo;s <code>docs/</code> folder.</p>
+    </footer>
+
+    <script>
+      document.querySelectorAll("[data-copy]").forEach((button) => {
+        button.addEventListener("click", async () => {
+          const text = button.getAttribute("data-copy");
+          if (!text) return;
+          try {
+            await navigator.clipboard.writeText(text);
+            button.textContent = "Copied";
+          } catch {
+            button.textContent = "Copy failed";
+          }
+        });
+      });
+    </script>
+  </body>
+</html>

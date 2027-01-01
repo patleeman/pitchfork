@@ -1,0 +1,24 @@
+{
+  "name": "@pitchfork/site",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Pitchfork public website and documentation at https://pitchfork.work",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview",
+    "check:links": "node scripts/check-links.mjs",
+    "check": "astro build && node scripts/check-links.mjs"
+  },
+  "dependencies": {
+    "@astrojs/starlight": "^0.38.5",
+    "astro": "^6.0.0",
+    "sharp": "^0.34.0",
+    "wrangler": "^4.40.0",
+    "zod": "^4.6.6"
+  },
+  "devDependencies": {
+    "unist-util-visit": "^5.0.0"
+  }
+}

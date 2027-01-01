@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 1024 1024">
+  <title>Pitchfork</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#22343a"/>
+      <stop offset="1" stop-color="#121c20"/>
+    </linearGradient>
+    <linearGradient id="metal" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#e2a27c"/>
+      <stop offset="0.55" stop-color="#c7774f"/>
+      <stop offset="1" stop-color="#9c5636"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.09"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <!-- macOS squircle tile inset to the 824px safe area -->
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#bg)"/>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#sheen)"/>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="184.5" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="3"/>
+  <!-- Trident: three tines joined by a crossbar, one shaft. Square ends keep it architectural. -->
+  <g fill="url(#metal)">
+    <path d="M512 214 L548 286 L530 286 L530 604 L494 604 L494 286 L476 286 Z"/>
+    <path d="M330 300 L362 352 L348 352 L348 520 Q348 566 394 566 L494 566 L494 604 L382 604 Q310 604 310 532 L310 352 L298 352 Z"/>
+    <path d="M694 300 L726 352 L714 352 L714 532 Q714 604 642 604 L530 604 L530 566 L630 566 Q676 566 676 520 L676 352 L662 352 Z"/>
+    <rect x="494" y="604" width="36" height="206" rx="4"/>
+    <rect x="474" y="782" width="76" height="28" rx="6"/>
+  </g>
+</svg>
