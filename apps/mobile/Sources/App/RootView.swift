@@ -941,9 +941,12 @@ struct HostConnectionSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
 
+    @State private var displayName = ""
     @State private var urlText = ""
     @State private var tokenText = ""
     @State private var connecting = false
+    @State private var showManualForm = false
+    @State private var switchingServerID: String?
     @State private var errorMessage: String?
     @State private var showQRScanner = false
     @State private var clipboardPairing: PairingPayload?
@@ -952,113 +955,71 @@ struct HostConnectionSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
+                    HStack {
+                        Text("Connection")
+                            .font(.headline)
+                            .foregroundStyle(palette.ink)
+                        Spacer()
+                        Button("Done") { dismiss() }
+                            .font(.body.weight(.medium))
+                            .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                            .contentShape(Rectangle())
+                            .foregroundStyle(palette.inkSecondary)
+                            .buttonStyle(.plain)
+                    }
+
                     VStack(spacing: 10) {
-                        Button {
+                        ScanQRCodeButton {
                             PitchforkHaptics.light()
                             showQRScanner = true
-                        } label: {
-                            Label("Scan QR Code", systemImage: "qrcode.viewfinder")
-                                .font(.body.weight(.semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 13)
-                                .background(palette.accent, in: RoundedRectangle(cornerRadius: PitchforkMetrics.radiusMD, style: .continuous))
-                                .foregroundStyle(.white)
                         }
-                        .buttonStyle(.plain)
 
                         if let clipboardPairing {
-                            Button {
+                            PastePairingLinkButton(payload: clipboardPairing) {
                                 PitchforkHaptics.success()
+                                displayName = clipboardPairing.hostName ?? ""
                                 urlText = clipboardPairing.url
                                 tokenText = clipboardPairing.token ?? ""
+                                Task { await store.pair(with: clipboardPairing) }
+                            }
+                        }
+                    }
+
+                    if !store.settings.savedServers.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Saved Servers")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(palette.ink)
+                            SavedServersList(
+                                servers: store.settings.savedServers,
+                                activeServerID: store.settings.activeServerId,
+                                activeConnectionState: store.connectionState,
+                                switchingServerID: switchingServerID
+                            ) { server in
                                 Task {
-                                    await store.pair(with: clipboardPairing)
+                                    switchingServerID = server.id
+                                    await store.switchServer(id: server.id)
+                                    switchingServerID = nil
                                 }
-                            } label: {
-                                Label("Paste Pairing Link", systemImage: "doc.on.clipboard")
-                                    .font(.subheadline.weight(.medium))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 10)
-                                    .background(palette.surface, in: RoundedRectangle(cornerRadius: PitchforkMetrics.radiusMD, style: .continuous))
-                                    .foregroundStyle(palette.ink)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: PitchforkMetrics.radiusMD, style: .continuous)
-                                            .strokeBorder(palette.lineStrong, lineWidth: 0.75)
-                                    )
                             }
-                            .buttonStyle(.plain)
                         }
                     }
 
-                    HStack(spacing: 10) {
-                        Rectangle()
-                            .fill(palette.lineStrong)
-                            .frame(height: 0.75)
-                        Text("or enter manually")
-                            .font(.caption)
-                            .foregroundStyle(palette.inkMuted)
-                            .fixedSize()
-                        Rectangle()
-                            .fill(palette.lineStrong)
-                            .frame(height: 0.75)
-                    }
-
-                    VStack(alignment: .leading, spacing: 10) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Server URL")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(palette.inkSecondary)
-                            TextField("http://your-host.ts.net:4790", text: $urlText)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .keyboardType(.URL)
-                                .padding(11)
-                                .background(palette.surface, in: RoundedRectangle(cornerRadius: PitchforkMetrics.radiusSM, style: .continuous))
-                                .foregroundStyle(palette.ink)
-                            Text("e.g. http://your-host.ts.net:4790")
-                                .font(.caption2)
-                                .foregroundStyle(palette.inkMuted)
-                        }
-
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Bearer Token")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(palette.inkSecondary)
-                            SecureField("Optional, stored in Keychain", text: $tokenText)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .padding(11)
-                                .background(palette.surface, in: RoundedRectangle(cornerRadius: PitchforkMetrics.radiusSM, style: .continuous))
-                                .foregroundStyle(palette.ink)
-                        }
-
-                        if let errorMessage {
-                            Text(errorMessage)
-                                .font(.caption)
-                                .foregroundStyle(palette.danger)
-                        }
-
-                        Button {
-                            Task {
-                                await saveManualConnection()
-                            }
-                        } label: {
-                            HStack {
-                                if connecting { ProgressView().controlSize(.small).tint(palette.ink) }
-                                Text("Save & Connect")
-                                    .fontWeight(.semibold)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 11)
-                            .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: PitchforkMetrics.radiusMD, style: .continuous))
+                    DisclosureGroup(isExpanded: $showManualForm) {
+                        ServerManualForm(
+                            displayName: $displayName,
+                            serverURL: $urlText,
+                            token: $tokenText,
+                            busy: connecting,
+                            testStatus: errorMessage,
+                            onTestAndSave: { Task { await saveManualConnection() } }
+                        )
+                    } label: {
+                        Text("Add Server")
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(palette.ink)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: PitchforkMetrics.radiusMD, style: .continuous)
-                                    .strokeBorder(palette.lineStrong, lineWidth: 0.75)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || connecting)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
 
                     VStack(spacing: 0) {
@@ -1085,8 +1046,8 @@ struct HostConnectionSheet: View {
                                     dismiss()
                                 }
                             }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
+                            .padding(.vertical, 12)
+                            .frame(maxWidth: .infinity, minHeight: 44)
                             .background(palette.surface, in: RoundedRectangle(cornerRadius: PitchforkMetrics.radiusSM, style: .continuous))
                             .foregroundStyle(palette.accent)
                             .buttonStyle(.plain)
@@ -1095,8 +1056,8 @@ struct HostConnectionSheet: View {
                                 store.activateDemoMode()
                                 dismiss()
                             }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
+                            .padding(.vertical, 12)
+                            .frame(maxWidth: .infinity, minHeight: 44)
                             .background(palette.surface, in: RoundedRectangle(cornerRadius: PitchforkMetrics.radiusSM, style: .continuous))
                             .foregroundStyle(palette.inkSecondary)
                             .buttonStyle(.plain)
@@ -1106,16 +1067,10 @@ struct HostConnectionSheet: View {
                 .padding(16)
             }
             .background(palette.bg.ignoresSafeArea())
-            .navigationTitle("Connection")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
-                }
-            }
             .sheet(isPresented: $showQRScanner) {
                 QRScannerSheet { payload in
                     showQRScanner = false
+                    displayName = payload.hostName ?? ""
                     urlText = payload.url
                     tokenText = payload.token ?? ""
                     Task {
@@ -1124,8 +1079,10 @@ struct HostConnectionSheet: View {
                 }
             }
             .task {
-                urlText = store.settings.daemonURL
-                tokenText = store.settings.bearerToken
+                displayName = ""
+                urlText = ""
+                tokenText = ""
+                showManualForm = store.settings.savedServers.isEmpty
                 refreshClipboardPairing()
             }
             .onChange(of: scenePhase) { _, newPhase in
@@ -1152,10 +1109,16 @@ struct HostConnectionSheet: View {
         switch result {
         case .success:
             PitchforkHaptics.success()
-            let resolved = PairingPayload(url: payload.url, token: resolvedToken, hostName: payload.hostName)
+            let resolved = PairingPayload(
+                url: payload.url,
+                token: resolvedToken,
+                hostName: displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? payload.hostName
+                    : displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
             await store.pair(with: resolved)
         case .failure(let err):
-            errorMessage = err.localizedDescription
+            errorMessage = "Failed: \(err.localizedDescription)"
         }
     }
 

@@ -5199,7 +5199,9 @@ final class PitchforkMobileTests: XCTestCase {
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        let store = PitchforkStore(settings: AppSettings(defaults: defaults))
+        let settings = AppSettings(defaults: defaults)
+        settings.addServer(name: "Catchup", url: "https://example.invalid:4790")
+        let store = PitchforkStore(settings: settings)
         let fresh = StatusBoardItem(
             id: "d_fresh",
             section: "done",

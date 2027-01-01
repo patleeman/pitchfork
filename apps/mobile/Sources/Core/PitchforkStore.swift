@@ -88,12 +88,44 @@ public final class PitchforkStore {
     /// stale in-flight library responses never mutate the newly selected host's state.
     public private(set) var connectionGeneration: UInt64 = 0
 
+    func isCurrentConnection(generation: UInt64, client: FkdClient?) -> Bool {
+        connectionGeneration == generation && self.client === client
+    }
+
+    /// Resolves the bearer token to use when testing or saving an edited server profile.
+    /// Never carries the original server's stored token across to a different normalized URL.
+    public static func resolvedEditToken(
+        originalURL: String,
+        candidateURL: String,
+        typedToken: String,
+        storedOriginalToken: String?
+    ) -> String? {
+        let trimmedTyped = typedToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedTyped.isEmpty {
+            return trimmedTyped
+        }
+        let normOriginal = AppSettings.normalizeURL(originalURL)
+        let normCandidate = AppSettings.normalizeURL(candidateURL)
+        guard !normOriginal.isEmpty, normOriginal == normCandidate else {
+            return nil
+        }
+        return storedOriginalToken
+    }
+
     func setClientForTesting(_ client: FkdClient?) {
         cancelInFlightLedgerSummaryTasks()
         self.client = client
         self.connectionGeneration &+= 1
     }
+
+    #if DEBUG
+    @ObservationIgnored var pushAuthorizationStatusProvider: (@MainActor () async -> UNAuthorizationStatus)?
+    @ObservationIgnored var pushPermissionRequester: (@MainActor () async -> Bool)?
+    @ObservationIgnored var remoteNotificationsRegistrar: (@MainActor () -> Void)?
+    #endif
     private let stream = FkdStreamClient()
+    /// Test seam for resolving server configurations without a real daemon.
+    @ObservationIgnored var clientFactory: ((FkdClientConfig) -> FkdClient)?
 
     // Navigation & overlays
     public var selectedTab: RootTab = .main
@@ -740,12 +772,8 @@ public final class PitchforkStore {
     }
 
     public func activateDemoMode(showBanner: Bool = true) {
-        stream.stop()
-        client = nil
-        connectionGeneration &+= 1
-        resetLedgerSummariesState()
-        draftReviewNotes.removeAll()
-        clearAllOptimisticSends()
+        settings.persistActiveServerLastSeenSeq()
+        prepareForServerSwitch()
         settings.demoMode = true
         connectionState = .demo
         lastError = nil
@@ -893,53 +921,272 @@ public final class PitchforkStore {
     }
 
     public func configureServer(url: String, token: String) async {
-        let normalized = AppSettings.normalizeURL(url)
-        let hostChanged = normalized != settings.daemonURL || settings.demoMode
-        if hostChanged {
-            connectionGeneration &+= 1
-            resetLedgerSummariesState()
-            draftReviewNotes.removeAll()
+        guard let server = settings.upsertServer(name: nil, url: url, token: token) else {
+            showToast("Enter a valid http:// or https:// server URL")
+            return
         }
-        settings.daemonURL = normalized
-        settings.bearerToken = token
         settings.demoMode = false
-        syncedAPNsKey = nil
-        pushRouteMissing = false
-        pushAPNsConfigured = nil
-        hasRequestedAPNsThisSession = false
-        connectLive()
-        await refreshSnapshot()
-        if lastError == nil {
-            await syncPushRegistrationIfAuthorized(force: true)
-        }
+        await switchServer(id: server.id, force: true)
     }
 
     public func pair(with payload: PairingPayload) async {
         showHostSheet = false
-        showToast("Paired with \(payload.displayName)")
-        await configureServer(url: payload.url, token: payload.token ?? "")
+        guard let server = settings.upsertServer(name: payload.hostName, url: payload.url, token: payload.token ?? "") else {
+            showToast("Invalid pairing link")
+            return
+        }
+        settings.demoMode = false
+        let switched = await switchServer(id: server.id, force: true)
+        guard switched,
+              settings.activeServerId == server.id,
+              !settings.demoMode
+        else { return }
+        showToast("Connected to \(payload.displayName)")
+    }
+
+    /// Atomically switches the live client, cursor, credentials, and cached server state.
+    @MainActor
+    @discardableResult
+    public func switchServer(id: String, force: Bool = false) async -> Bool {
+        guard let target = settings.server(id: id) else {
+            showToast("Server no longer exists")
+            return false
+        }
+        if !force, target.id == settings.activeServerId, client != nil {
+            settings.touchServer(id: target.id)
+            return true
+        }
+        guard settings.activeServer != nil else {
+            prepareForServerSwitch()
+            settings.activeServerId = target.id
+            return await activateServer(target)
+        }
+
+        settings.persistActiveServerLastSeenSeq()
+        prepareForServerSwitch()
+        settings.selectServer(id: target.id)
+        return await activateServer(target)
+    }
+
+    public func saveServerEdit(
+        id: String,
+        name: String,
+        url: String,
+        token: String?
+    ) async -> SavedServer? {
+        let previous = settings.server(id: id)
+        let wasActive = settings.activeServerId == id
+        let oldToken = wasActive ? settings.token(serverID: id) : nil
+        if wasActive {
+            settings.persistActiveServerLastSeenSeq()
+        }
+        let persistedSeq = settings.server(id: id)?.lastSeenSeq
+        let normalizedTargetURL = AppSettings.normalizeURL(url)
+        let sameDestination = previous?.url == normalizedTargetURL
+        guard let updated = settings.updateServer(
+            id: id,
+            name: name,
+            url: url,
+            token: token,
+            lastSeenSeq: sameDestination ? persistedSeq : 0,
+            lastConnectedAt: previous?.lastConnectedAt
+        ) else {
+            showToast("Enter a valid http:// or https:// server URL")
+            return nil
+        }
+        if wasActive, (updated.id != previous?.id || (token != nil && token != oldToken)) {
+            prepareForServerSwitch()
+            settings.activeServerId = updated.id
+            _ = await activateServer(updated)
+        }
+        return updated
+    }
+
+    public func removeServer(id: String) async {
+        guard let removed = settings.server(id: id) else { return }
+        let wasActive = settings.activeServerId == removed.id
+        let fallback = settings.savedServers.first { $0.id != removed.id }
+        settings.persistActiveServerLastSeenSeq()
+
+        if !wasActive {
+            _ = settings.deleteServer(id: removed.id)
+            showToast("Removed \(removed.name)")
+            return
+        }
+
+        prepareForServerSwitch()
+        _ = settings.deleteServer(id: removed.id)
+        if let fallback {
+            settings.activeServerId = fallback.id
+            _ = await activateServer(fallback)
+        } else {
+            disconnect()
+            showToast("Removed \(removed.name) and disconnected")
+        }
+    }
+
+    @discardableResult
+    private func activateServer(_ server: SavedServer) async -> Bool {
+        latestSeq = server.lastSeenSeq
+        connectionState = .disconnected
+        connectLive()
+        let expectedGeneration = connectionGeneration
+        let expectedClient = client
+        let refreshed = await performSnapshotRefresh()
+        guard isCurrentConnection(generation: expectedGeneration, client: expectedClient) else {
+            return false
+        }
+        if refreshed {
+            settings.touchServer(id: server.id)
+        }
+        if refreshed && lastError == nil {
+            await syncPushRegistrationIfAuthorized(force: true)
+        }
+        return isCurrentConnection(generation: expectedGeneration, client: expectedClient)
+            && settings.activeServerId == server.id
     }
 
     public func connectLive() {
         guard !settings.demoMode, settings.hasConfiguredServer else { return }
         let cfg = FkdClientConfig(baseURL: settings.daemonURL, token: settings.bearerToken)
-        if let existing = client, existing.config.baseURL != cfg.baseURL {
-            connectionGeneration &+= 1
-            resetLedgerSummariesState()
-            draftReviewNotes.removeAll()
-        }
-        let fkd = FkdClient(config: cfg)
+        let fkd = clientFactory?(cfg) ?? FkdClient(config: cfg)
         self.client = fkd
         stream.start(client: fkd)
     }
 
     public func disconnect() {
-        cancelScheduledTasks()
-        clearAllOptimisticSends()
-        connectionGeneration &+= 1
-        resetLedgerSummariesState()
-        stream.stop()
+        settings.persistActiveServerLastSeenSeq()
+        prepareForServerSwitch()
         connectionState = .disconnected
+    }
+
+    /// Clears every server-owned task, stream, cache, cursor, and transient UI state.
+    private func prepareForServerSwitch() {
+        cancelScheduledTasks()
+        cancelInFlightLedgerSummaryTasks()
+        toastTask?.cancel()
+        toastTask = nil
+        stream.stop()
+        client = nil
+        connectionGeneration &+= 1
+
+        selectedTab = .main
+        mainViewMode = .chat
+        workbenchTab = .projects
+        workbenchOpen = true
+        selectedTopicIds = []
+        selectedThreadId = nil
+        jumpToLedgerSeq = nil
+        showHostSheet = false
+        showModelPicker = false
+        toastMessage = nil
+        lastError = nil
+        isLoading = false
+        isRefreshing = false
+        isLoadingOlder = false
+        pushRegistrationNote = nil
+        pushRouteMissing = false
+        pushAPNsConfigured = nil
+        pushAuthorizationStatus = .notDetermined
+        isSendingTestPush = false
+        isRegisteringPush = false
+        isRefreshingStatusBoard = false
+        statusBoardRefreshPending = false
+        connectionState = .disconnected
+        latestSeq = 0
+        wikiCommit = ""
+        defaultProvider = ""
+        activeMainSegment = nil
+        entries = []
+        threadsById = [:]
+        approvals = []
+        proposals = []
+        canonicalInbox = []
+        hiddenStatusItemIds = []
+        busyStatusItemIds = []
+        topics = []
+        ledgerTags = [:]
+        ledgerSummaries = [:]
+        queuedMain = []
+        statusBoard = StatusBoardResponse()
+        activeTurns = [:]
+        usageByOwner = [:]
+        installedSkills = []
+        wikiUsageByPath = [:]
+        wikiCullBatches = []
+        autoExpandWikiCullBatchId = nil
+        draftReviewNotes = []
+        providers = []
+        modelsByProvider = [:]
+        pages = []
+        pageDetails = [:]
+        designs = []
+        designDetails = [:]
+        lastDesignsError = nil
+        wikiEntries = []
+        extensionsList = []
+        settingsRawText = "{}"
+        settingsFilePath = ""
+        traceCache = [:]
+        inFlightBlobFetches.values.forEach { $0.cancel() }
+        inFlightBlobFetches = [:]
+        blobCache.removeAll()
+        blobMimeCache.removeAll()
+        blobCacheGeneration &+= 1
+        threadPeekCache.removeAll()
+        topicHubCache.removeAll()
+        wikiBodies.removeAll()
+        designScreenHTMLCache.removeAll()
+        designScreenHTMLRevisions = [:]
+        designUpdatedAtById = [:]
+        decodeErrorCount = 0
+        consecutiveDecodeErrors = 0
+        lastDecodeError = nil
+
+        pendingTextDeltas = [:]
+        pendingThinkingDeltas = [:]
+        pendingTurnMeta = [:]
+        deltaFlushTask?.cancel()
+        deltaFlushTask = nil
+        statusBoardRefreshTask?.cancel()
+        statusBoardRefreshTask = nil
+        snapshotRefreshTask?.cancel()
+        snapshotRefreshTask = nil
+        pagesRefreshTask?.cancel()
+        pagesRefreshTask = nil
+        designsRefreshTask?.cancel()
+        designsRefreshTask = nil
+        nextOptimisticSeq = -1
+        clearAllOptimisticSends()
+        replyToEntry = nil
+        composerPills = []
+        inspectedVisual = nil
+        mainDraftInjection = nil
+
+        ledgerSummaryReceipts = [:]
+        nextLedgerSummaryReceiptSeq = 0
+        syncedAPNsKey = nil
+        inFlightAPNsKey = nil
+        hasRequestedAPNsThisSession = false
+
+        cachedTraySnapshot = nil
+        cachedTrayVersion = -1
+        cachedTrayReviewerIds = []
+        cachedRunningThreads = []
+        cachedRunningThreadsVersion = -1
+        cachedRunningThreadsReviewerIds = []
+        cachedReviewerThreadIds = []
+        cachedReviewerThreadIdsVersion = -1
+        cachedBaseTimeline = []
+        cachedBaseTimelineVersion = -1
+        cachedFilteredTimeline = []
+        cachedFilteredTopicIds = []
+        cachedFilteredTimelineVersion = -1
+
+        MediaTempFileCache.shared.removeAll()
+        #if canImport(UIKit)
+        AttachmentImageCache.shared.removeAll()
+        #endif
     }
 
     private var currentActivitySurface: String {
@@ -1000,7 +1247,7 @@ public final class PitchforkStore {
 
     public func testConnection(url: String, token: String) async -> Result<HealthResponse, Error> {
         let cfg = FkdClientConfig(baseURL: url, token: token)
-        let tempClient = FkdClient(config: cfg)
+        let tempClient = clientFactory?(cfg) ?? FkdClient(config: cfg)
         do {
             let health = try await tempClient.health()
             return .success(health)
@@ -1018,25 +1265,28 @@ public final class PitchforkStore {
             return true
         }
         guard let client else { return false }
+        let expectedGeneration = connectionGeneration
         if entries.isEmpty { isLoading = true }
         isRefreshing = true
         defer {
-            isLoading = false
-            isRefreshing = false
+            if isCurrentConnection(generation: expectedGeneration, client: client) {
+                isLoading = false
+                isRefreshing = false
+            }
         }
-        let expectedGeneration = connectionGeneration
         do {
             let snapshotBaselineSeq = nextLedgerSummaryReceiptSeq
             let snap = try await client.snapshot()
-            guard connectionGeneration == expectedGeneration, !settings.demoMode else {
+            guard isCurrentConnection(generation: expectedGeneration, client: client), !settings.demoMode else {
                 return false
             }
             applySnapshot(snap, persist: true, snapshotBaselineSeq: snapshotBaselineSeq)
             lastError = nil
             await refreshSnapshotSidecars(client: client)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             return true
         } catch {
-            guard connectionGeneration == expectedGeneration, !settings.demoMode else {
+            guard isCurrentConnection(generation: expectedGeneration, client: client), !settings.demoMode else {
                 return false
             }
             lastError = error.localizedDescription
@@ -1140,7 +1390,7 @@ public final class PitchforkStore {
                 }
                 do {
                     let fetched = try await client.ledgerSummaries()
-                    guard !Task.isCancelled, self.connectionGeneration == gen else { return self.ledgerSummaries }
+                    guard !Task.isCancelled, self.isCurrentConnection(generation: gen, client: client) else { return self.ledgerSummaries }
                     for (_, summary) in fetched {
                         self.applyLedgerSummary(summary, isWebSocket: false, requestBaselineSeq: requestBaselineSeq)
                     }
@@ -1178,7 +1428,7 @@ public final class PitchforkStore {
                 }
                 do {
                     let fetched = try await client.ledgerSummaries(keys: missing)
-                    guard !Task.isCancelled, self.connectionGeneration == gen else { return }
+                    guard !Task.isCancelled, self.isCurrentConnection(generation: gen, client: client) else { return }
                     for (_, summary) in fetched {
                         self.applyLedgerSummary(summary, isWebSocket: false, requestBaselineSeq: requestBaselineSeq)
                     }
@@ -1199,16 +1449,23 @@ public final class PitchforkStore {
     public func loadOlderHistory() async {
         guard !settings.demoMode, let client, !isLoadingOlder else { return }
         guard let minSeq = entries.map(\.seq).min(), minSeq > 1 else { return }
+        let expectedGeneration = connectionGeneration
         isLoadingOlder = true
-        defer { isLoadingOlder = false }
+        defer {
+            if isCurrentConnection(generation: expectedGeneration, client: client) {
+                isLoadingOlder = false
+            }
+        }
         do {
             let page = try await client.ledger(beforeSeq: minSeq, limit: 80)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             let existingIds = Set(entries.map(\.id))
             let added = page.entries.filter { !existingIds.contains($0.id) }
             if !added.isEmpty {
                 entries = (added + entries).sorted { $0.seq < $1.seq }
             }
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             showToast("Couldn't load older messages")
         }
     }
@@ -1292,8 +1549,14 @@ public final class PitchforkStore {
     }
 
     private var cacheURL: URL? {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("pitchfork-snapshot-cache.json")
+        guard let serverURL = settings.activeServer?.url else { return nil }
+        let encoded = Data(serverURL.utf8).base64EncodedString()
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "=", with: "")
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("pitchfork-snapshot-cache", isDirectory: true)
+            .appendingPathComponent("\(encoded).json")
     }
 
     private func persistSnapshotCache(_ snap: SnapshotResponse) {
@@ -1739,14 +2002,17 @@ public final class PitchforkStore {
             statusBoardRefreshPending = true
             return
         }
+        let expectedGeneration = connectionGeneration
         isRefreshingStatusBoard = true
         defer {
-            isRefreshingStatusBoard = false
-            if statusBoardRefreshPending && isSceneActive {
-                statusBoardRefreshPending = false
-                scheduleStatusBoardRefresh()
-            } else {
-                statusBoardRefreshPending = false
+            if isCurrentConnection(generation: expectedGeneration, client: client) {
+                isRefreshingStatusBoard = false
+                if statusBoardRefreshPending && isSceneActive {
+                    statusBoardRefreshPending = false
+                    scheduleStatusBoardRefresh()
+                } else {
+                    statusBoardRefreshPending = false
+                }
             }
         }
         await performStatusBoardRefresh(client: client)
@@ -1932,11 +2198,13 @@ public final class PitchforkStore {
             optimisticId = nil
         }
 
+        let expectedGeneration = connectionGeneration
         do {
             var hashes: [String] = []
             for item in attachments {
                 let startBlobGen = blobCacheGeneration
                 let hash = try await client.uploadBlob(data: item.data, filename: item.filename, mimeType: item.mimeType)
+                guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
                 if !Task.isCancelled && blobCacheGeneration == startBlobGen {
                     blobCache.setValue(item.data, forKey: hash)
                 }
@@ -1957,6 +2225,7 @@ public final class PitchforkStore {
                 topicId: effectiveTopicId,
                 mode: mode.rawValue
             )
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             let decoded = FkdClient.decodeSendMainMessageResponse(from: responseData)
             if mode == .queue || decoded?.isQueued == true {
                 if let optId = optimisticId {
@@ -1978,6 +2247,7 @@ public final class PitchforkStore {
                     return true
                 }
                 let refreshSucceeded = await performSnapshotRefresh()
+                guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
                 if refreshSucceeded, let optId = optimisticId {
                     // This specific snapshot refresh succeeded, so clear this send only
                     // (leaving any other concurrent in-flight optimistic sends intact).
@@ -1988,6 +2258,7 @@ public final class PitchforkStore {
                 return true
             }
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             if let optId = optimisticId {
                 removeOptimisticSend(id: optId)
             }
@@ -2091,9 +2362,11 @@ public final class PitchforkStore {
             showToast("Connect a daemon in Settings first")
             return
         }
+        let expectedGeneration = connectionGeneration
         do {
             try await client.interrupt(ownerId: "main", turnIds: cleanedTurnIds)
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             showToast("Stop failed: \(error.localizedDescription)")
         }
     }
@@ -2105,10 +2378,14 @@ public final class PitchforkStore {
             await sendMessage(text: item.text, attachments: [])
             return
         }
+        guard let client else { return }
+        let expectedGeneration = connectionGeneration
         do {
-            try await client?.sendQueuedNow(id: item.id)
+            try await client.sendQueuedNow(id: item.id)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             await refreshSnapshot()
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             showToast("Failed to send queued item")
         }
     }
@@ -2132,11 +2409,15 @@ public final class PitchforkStore {
             showToast("Forked worker")
             return
         }
+        guard let client else { return }
+        let expectedGeneration = connectionGeneration
         do {
-            try await client?.forkQueuedNow(id: item.id)
+            try await client.forkQueuedNow(id: item.id)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             showToast("Forked worker")
             await refreshSnapshot()
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             showToast("Failed to fork queued item")
         }
     }
@@ -2150,10 +2431,13 @@ public final class PitchforkStore {
             showToast("Connect a daemon in Settings first")
             return
         }
+        let expectedGeneration = connectionGeneration
         do {
             try await client.deleteQueued(id: item.id)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             await refreshSnapshot()
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             showToast("Delete queued failed: \(error.localizedDescription)")
         }
     }
@@ -2175,9 +2459,11 @@ public final class PitchforkStore {
         queuedMain = next
         if !settings.demoMode {
             guard let client else { return }
+            let expectedGeneration = connectionGeneration
             do {
                 try await client.reorderQueue(orderedIds: next.map(\.id))
             } catch {
+                guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
                 queuedMain = previous
                 showToast("Reorder failed: \(error.localizedDescription)")
             }
@@ -2197,10 +2483,13 @@ public final class PitchforkStore {
             showToast("Connect a daemon in Settings first")
             return
         }
+        let expectedGeneration = connectionGeneration
         do {
             try await client.groupQueue(ids: ids)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             await refreshSnapshot()
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             showToast("Group failed: \(error.localizedDescription)")
         }
     }
@@ -2216,10 +2505,13 @@ public final class PitchforkStore {
             showToast("Connect a daemon in Settings first")
             return
         }
+        let expectedGeneration = connectionGeneration
         do {
             try await client.ungroupQueue(groupId: groupId)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             await refreshSnapshot()
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             showToast("Ungroup failed: \(error.localizedDescription)")
         }
     }
@@ -2234,8 +2526,10 @@ public final class PitchforkStore {
             return tools
         }
         guard let client else { return [] }
+        let expectedGeneration = connectionGeneration
         do {
             let resp = try await client.ledgerTrace(seq: seq)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return [] }
             traceCache[seq] = resp.tools
             return resp.tools
         } catch {
@@ -2252,7 +2546,9 @@ public final class PitchforkStore {
             return
         }
         guard let client else { return }
+        let expectedGeneration = connectionGeneration
         if let list = try? await client.models(for: provider) {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             modelsByProvider[provider] = list
         }
     }
@@ -2273,9 +2569,12 @@ public final class PitchforkStore {
                 showToast("Connect a daemon in Settings first")
                 return
             }
+            let expectedGeneration = connectionGeneration
             do {
                 try await client.switchModel(ownerId: "main", provider: provider, model: model.isEmpty ? nil : model)
+                guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             } catch {
+                guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
                 settings.selectedProvider = prevProvider
                 settings.selectedModel = prevModel
                 settings.selectedReasoning = prevReasoning
@@ -2295,10 +2594,13 @@ public final class PitchforkStore {
             showToast("Connect a daemon to transcribe voice")
             return nil
         }
+        let expectedGeneration = connectionGeneration
         do {
             let text = try await client.transcribeAudio(data: audioData, mimeType: "audio/m4a")
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return nil }
             return text
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return nil }
             showToast("Transcription failed: \(error.localizedDescription)")
             return nil
         }
@@ -2322,8 +2624,14 @@ public final class PitchforkStore {
 
     public func approveWikiProposal(id: String) async -> Bool {
         PitchforkHaptics.success()
+        let expectedGeneration = connectionGeneration
+        let expectedClient = client
         busyStatusItemIds.insert("proposal:\(id)")
-        defer { busyStatusItemIds.remove("proposal:\(id)") }
+        defer {
+            if isCurrentConnection(generation: expectedGeneration, client: expectedClient) {
+                busyStatusItemIds.remove("proposal:\(id)")
+            }
+        }
         if settings.demoMode {
             proposals.removeAll { $0.id == id }
             statusBoard.needsYou.removeAll { $0.proposalId == id }
@@ -2335,11 +2643,14 @@ public final class PitchforkStore {
         hiddenStatusItemIds.formUnion(matchedItemIds)
         do {
             try await client.approveWikiProposal(id: id)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             await refreshStatusBoard()
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             hiddenStatusItemIds.subtract(matchedItemIds)
             showToast("Approved wiki change")
             return true
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             hiddenStatusItemIds.subtract(matchedItemIds)
             showToast("Approve failed: \(error.localizedDescription)")
             return false
@@ -2348,8 +2659,14 @@ public final class PitchforkStore {
 
     public func rejectWikiProposal(id: String, reason: String = "Rejected by user") async -> Bool {
         PitchforkHaptics.warning()
+        let expectedGeneration = connectionGeneration
+        let expectedClient = client
         busyStatusItemIds.insert("proposal:\(id)")
-        defer { busyStatusItemIds.remove("proposal:\(id)") }
+        defer {
+            if isCurrentConnection(generation: expectedGeneration, client: expectedClient) {
+                busyStatusItemIds.remove("proposal:\(id)")
+            }
+        }
         if settings.demoMode {
             proposals.removeAll { $0.id == id }
             statusBoard.needsYou.removeAll { $0.proposalId == id }
@@ -2361,11 +2678,14 @@ public final class PitchforkStore {
         hiddenStatusItemIds.formUnion(matchedItemIds)
         do {
             try await client.rejectWikiProposal(id: id, reason: reason)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             await refreshStatusBoard()
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             hiddenStatusItemIds.subtract(matchedItemIds)
             showToast("Rejected wiki change")
             return true
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             hiddenStatusItemIds.subtract(matchedItemIds)
             showToast("Reject failed: \(error.localizedDescription)")
             return false
@@ -2375,9 +2695,12 @@ public final class PitchforkStore {
     public func approveAllWikiProposals(ids: [String]) async {
         guard !ids.isEmpty else { return }
         PitchforkHaptics.success()
+        let expectedGeneration = connectionGeneration
+        let expectedClient = client
         var succeeded = 0
         var lastErr: String?
         for id in ids {
+            guard isCurrentConnection(generation: expectedGeneration, client: expectedClient) else { return }
             busyStatusItemIds.insert("proposal:\(id)")
             if settings.demoMode {
                 proposals.removeAll { $0.id == id }
@@ -2386,15 +2709,19 @@ public final class PitchforkStore {
             } else if let client {
                 do {
                     try await client.approveWikiProposal(id: id)
+                    guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
                     succeeded += 1
                 } catch {
+                    guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
                     lastErr = error.localizedDescription
                 }
             }
             busyStatusItemIds.remove("proposal:\(id)")
         }
+        guard isCurrentConnection(generation: expectedGeneration, client: expectedClient) else { return }
         if !settings.demoMode {
             await refreshStatusBoard()
+            guard isCurrentConnection(generation: expectedGeneration, client: expectedClient) else { return }
         }
         if let lastErr {
             showToast("Approved \(succeeded)/\(ids.count): \(lastErr)")
@@ -2406,9 +2733,12 @@ public final class PitchforkStore {
     public func rejectAllWikiProposals(ids: [String], reason: String = "Rejected by user") async {
         guard !ids.isEmpty else { return }
         PitchforkHaptics.warning()
+        let expectedGeneration = connectionGeneration
+        let expectedClient = client
         var succeeded = 0
         var lastErr: String?
         for id in ids {
+            guard isCurrentConnection(generation: expectedGeneration, client: expectedClient) else { return }
             busyStatusItemIds.insert("proposal:\(id)")
             if settings.demoMode {
                 proposals.removeAll { $0.id == id }
@@ -2417,15 +2747,19 @@ public final class PitchforkStore {
             } else if let client {
                 do {
                     try await client.rejectWikiProposal(id: id, reason: reason)
+                    guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
                     succeeded += 1
                 } catch {
+                    guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
                     lastErr = error.localizedDescription
                 }
             }
             busyStatusItemIds.remove("proposal:\(id)")
         }
+        guard isCurrentConnection(generation: expectedGeneration, client: expectedClient) else { return }
         if !settings.demoMode {
             await refreshStatusBoard()
+            guard isCurrentConnection(generation: expectedGeneration, client: expectedClient) else { return }
         }
         if let lastErr {
             showToast("Rejected \(succeeded)/\(ids.count): \(lastErr)")
@@ -2461,8 +2795,14 @@ public final class PitchforkStore {
         let prevApprovals = approvals
         let prevProposals = proposals
 
+        let expectedGeneration = connectionGeneration
+        let expectedClient = client
         busyStatusItemIds.insert("inbox:\(id)")
-        defer { busyStatusItemIds.remove("inbox:\(id)") }
+        defer {
+            if isCurrentConnection(generation: expectedGeneration, client: expectedClient) {
+                busyStatusItemIds.remove("inbox:\(id)")
+            }
+        }
 
         switch action {
         case .approve: PitchforkHaptics.success()
@@ -2501,7 +2841,9 @@ public final class PitchforkStore {
         }
         do {
             try await client.replyToInboxItem(id: id, text: trimmedText, action: action)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             await refreshStatusBoard()
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             if let boardItemId { hiddenStatusItemIds.remove(boardItemId) }
             showToast(toastText)
             return true
@@ -2529,11 +2871,14 @@ public final class PitchforkStore {
                     }
                     try await client.resolveInboxItem(id: id)
                 }
+                guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
                 await refreshStatusBoard()
+                guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
                 if let boardItemId { hiddenStatusItemIds.remove(boardItemId) }
                 showToast(toastText)
                 return true
             } catch {
+                guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
                 canonicalInbox = prevCanonical
                 statusBoard.needsYou = prevNeedsYou
                 approvals = prevApprovals
@@ -2543,6 +2888,7 @@ public final class PitchforkStore {
                 return false
             }
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             canonicalInbox = prevCanonical
             statusBoard.needsYou = prevNeedsYou
             approvals = prevApprovals
@@ -2563,13 +2909,17 @@ public final class PitchforkStore {
             return true
         }
         guard let client else { return false }
+        let expectedGeneration = connectionGeneration
         do {
             try await client.resolveInboxItem(id: id)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             await refreshStatusBoard()
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             if let boardItemId { hiddenStatusItemIds.remove(boardItemId) }
             showToast("Marked done")
             return true
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             if let boardItemId { hiddenStatusItemIds.remove(boardItemId) }
             showToast("Resolve failed: \(error.localizedDescription)")
             return false
@@ -2586,13 +2936,17 @@ public final class PitchforkStore {
             return true
         }
         guard let client else { return false }
+        let expectedGeneration = connectionGeneration
         do {
             try await client.dismissInboxItem(id: id)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             await refreshStatusBoard()
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             if let boardItemId { hiddenStatusItemIds.remove(boardItemId) }
             showToast("Dismissed")
             return true
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             if let boardItemId { hiddenStatusItemIds.remove(boardItemId) }
             showToast("Dismiss failed: \(error.localizedDescription)")
             return false
@@ -2631,6 +2985,7 @@ public final class PitchforkStore {
             showToast("Dismissed")
             return true
         }
+        let expectedGeneration = connectionGeneration
         do {
             try await client.dismissStatusItem(
                 itemId: item.id,
@@ -2640,10 +2995,13 @@ public final class PitchforkStore {
                 threadId: item.threadId,
                 taskId: item.taskId
             )
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             await refreshStatusBoard()
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             showToast("Dismissed")
             return true
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             hiddenStatusItemIds.remove(item.id)
             if !statusBoard.needsYou.contains(where: { $0.id == item.id }) {
                 if let idx = originalIndex, idx <= statusBoard.needsYou.count {
@@ -2667,13 +3025,17 @@ public final class PitchforkStore {
             return true
         }
         guard let client else { return false }
+        let expectedGeneration = connectionGeneration
         do {
             try await client.snoozeInboxItem(id: id, duration: duration)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             await refreshStatusBoard()
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             if let boardItemId { hiddenStatusItemIds.remove(boardItemId) }
             showToast("Snoozed 1h")
             return true
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             if let boardItemId { hiddenStatusItemIds.remove(boardItemId) }
             showToast("Snooze failed: \(error.localizedDescription)")
             return false
@@ -2682,59 +3044,89 @@ public final class PitchforkStore {
 
     public func resolveApproval(_ approval: ApprovalItem, decision: String) async {
         PitchforkHaptics.success()
+        let expectedGeneration = connectionGeneration
+        let expectedClient = client
         busyStatusItemIds.insert("approval:\(approval.id)")
-        defer { busyStatusItemIds.remove("approval:\(approval.id)") }
+        defer {
+            if isCurrentConnection(generation: expectedGeneration, client: expectedClient) {
+                busyStatusItemIds.remove("approval:\(approval.id)")
+            }
+        }
         if settings.demoMode {
             approvals.removeAll { $0.id == approval.id }
             statusBoard.needsYou.removeAll { $0.approvalId == approval.id }
             showToast("Resolved: \(decision)")
             return
         }
+        guard let client else { return }
         do {
-            try await client?.resolveApproval(id: approval.id, decision: decision)
+            try await client.resolveApproval(id: approval.id, decision: decision)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             await refreshSnapshot()
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             showToast("Resolved")
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             showToast("Approval failed: \(error.localizedDescription)")
         }
     }
 
     public func answerApproval(_ approval: ApprovalItem, answer: String) async {
         PitchforkHaptics.success()
+        let expectedGeneration = connectionGeneration
+        let expectedClient = client
         busyStatusItemIds.insert("approval:\(approval.id)")
-        defer { busyStatusItemIds.remove("approval:\(approval.id)") }
+        defer {
+            if isCurrentConnection(generation: expectedGeneration, client: expectedClient) {
+                busyStatusItemIds.remove("approval:\(approval.id)")
+            }
+        }
         if settings.demoMode {
             approvals.removeAll { $0.id == approval.id }
             statusBoard.needsYou.removeAll { $0.approvalId == approval.id }
             showToast("Answered")
             return
         }
+        guard let client else { return }
         do {
-            try await client?.answerQuestion(id: approval.id, answers: [answer])
+            try await client.answerQuestion(id: approval.id, answers: [answer])
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             await refreshSnapshot()
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             showToast("Sent reply")
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             showToast("Reply failed: \(error.localizedDescription)")
         }
     }
 
     public func dismissApproval(_ approval: ApprovalItem) async {
         PitchforkHaptics.light()
+        let expectedGeneration = connectionGeneration
+        let expectedClient = client
         busyStatusItemIds.insert("approval:\(approval.id)")
-        defer { busyStatusItemIds.remove("approval:\(approval.id)") }
+        defer {
+            if isCurrentConnection(generation: expectedGeneration, client: expectedClient) {
+                busyStatusItemIds.remove("approval:\(approval.id)")
+            }
+        }
         if settings.demoMode {
             approvals.removeAll { $0.id == approval.id }
             statusBoard.needsYou.removeAll { $0.approvalId == approval.id }
             showToast("Dismissed")
             return
         }
+        guard let client else { return }
         do {
-            try await client?.answerQuestion(id: approval.id, answers: ["Dismissed"], freeText: "Dismissed")
+            try await client.answerQuestion(id: approval.id, answers: ["Dismissed"], freeText: "Dismissed")
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             approvals.removeAll { $0.id == approval.id }
             statusBoard.needsYou.removeAll { $0.approvalId == approval.id }
             await refreshSnapshot()
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             showToast("Dismissed")
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             showToast("Dismiss failed: \(error.localizedDescription)")
         }
     }
@@ -2767,11 +3159,14 @@ public final class PitchforkStore {
             return detail
         }
         guard let client else { return threadPeekCache.value(forKey: id) }
+        let expectedGeneration = connectionGeneration
         do {
             let detail = try await client.threadDetail(id: id)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return nil }
             threadPeekCache.setValue(detail, forKey: id)
             return detail
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return nil }
             storeLogger.warning("loadThreadDetail(\(id, privacy: .public)) failed: \(error.localizedDescription, privacy: .public)")
             return threadPeekCache.value(forKey: id)
         }
@@ -2793,11 +3188,14 @@ public final class PitchforkStore {
             return detail
         }
         guard let client else { return threadPeekCache.value(forKey: threadId) }
+        let expectedGeneration = connectionGeneration
         do {
             let detail = try await client.threadPeek(id: threadId)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return nil }
             threadPeekCache.setValue(detail, forKey: threadId)
             return detail
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return nil }
             storeLogger.warning("loadThreadEvents(\(threadId, privacy: .public)) failed: \(error.localizedDescription, privacy: .public)")
             return threadPeekCache.value(forKey: threadId)
         }
@@ -2827,10 +3225,14 @@ public final class PitchforkStore {
             showToast("Steered worker (Demo)")
             return
         }
+        guard let client else { return }
+        let expectedGeneration = connectionGeneration
         do {
-            try await client?.steerThread(id: id, message: message)
+            try await client.steerThread(id: id, message: message)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             showToast("Sent to thread")
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             showToast("Steer failed: \(error.localizedDescription)")
         }
     }
@@ -2864,11 +3266,15 @@ public final class PitchforkStore {
             showToast("Stopped worker (Demo)")
             return
         }
+        guard let client else { return }
+        let expectedGeneration = connectionGeneration
         do {
-            try await client?.interrupt(ownerId: id)
+            try await client.interrupt(ownerId: id)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             showToast("Stopped worker")
             await refreshSnapshot()
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             showToast("Stop failed: \(error.localizedDescription)")
         }
     }
@@ -2903,11 +3309,15 @@ public final class PitchforkStore {
             showToast("Landed (\(merge.label))")
             return
         }
+        guard let client else { return }
+        let expectedGeneration = connectionGeneration
         do {
-            try await client?.landThread(id: id, summary: summary, merge: merge)
+            try await client.landThread(id: id, summary: summary, merge: merge)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             showToast("Landed (\(merge.label))")
             await refreshSnapshot()
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             showToast("Land failed: \(error.localizedDescription)")
         }
     }
@@ -2924,8 +3334,11 @@ public final class PitchforkStore {
             showToast("Discarded")
             return
         }
+        guard let client else { return }
+        let expectedGeneration = connectionGeneration
         do {
-            try await client?.discardThread(id: id, reason: reason)
+            try await client.discardThread(id: id, reason: reason)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             if selectedThreadId == id {
                 selectedThreadId = nil
                 if workbenchTab == .thread { workbenchTab = .projects }
@@ -2933,6 +3346,7 @@ public final class PitchforkStore {
             showToast("Discarded")
             await refreshSnapshot()
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             showToast("Discard failed: \(error.localizedDescription)")
         }
     }
@@ -2957,32 +3371,98 @@ public final class PitchforkStore {
         }
     }
 
+    private func isCurrentPushContext(
+        generation: UInt64,
+        client: FkdClient?,
+        serverId: String?,
+        demoMode: Bool
+    ) -> Bool {
+        isCurrentConnection(generation: generation, client: client)
+            && settings.activeServerId == serverId
+            && settings.demoMode == demoMode
+    }
+
+    private func fetchPushAuthorizationStatus() async -> UNAuthorizationStatus {
+        #if DEBUG
+        if let pushAuthorizationStatusProvider {
+            return await pushAuthorizationStatusProvider()
+        }
+        #endif
+        return await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+    }
+
+    private func requestSystemPushPermission() async -> Bool {
+        #if DEBUG
+        if let pushPermissionRequester {
+            return await pushPermissionRequester()
+        }
+        #endif
+        return (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound])) ?? false
+    }
+
+    private func triggerRemoteNotificationRegistration() {
+        #if DEBUG
+        if let remoteNotificationsRegistrar {
+            remoteNotificationsRegistrar()
+            return
+        }
+        #endif
+        #if canImport(UIKit)
+        UIApplication.shared.registerForRemoteNotifications()
+        #endif
+    }
+
     public func refreshPushAuthorizationStatus() async {
-        let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        let expectedGeneration = connectionGeneration
+        let expectedClient = client
+        let expectedServerId = settings.activeServerId
+        let expectedDemoMode = settings.demoMode
+        let status = await fetchPushAuthorizationStatus()
+        guard isCurrentPushContext(
+            generation: expectedGeneration,
+            client: expectedClient,
+            serverId: expectedServerId,
+            demoMode: expectedDemoMode
+        ) else { return }
         pushAuthorizationStatus = status
     }
 
     /// Checks notification authorization without prompting and registers/re-syncs the APNs token when authorized.
     public func syncPushRegistrationIfAuthorized(force: Bool = false) async {
-        guard !settings.demoMode, client != nil else { return }
-        let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        guard !settings.demoMode, let expectedClient = client else { return }
+        let expectedGeneration = connectionGeneration
+        let expectedServerId = settings.activeServerId
+        let status = await fetchPushAuthorizationStatus()
+        guard isCurrentPushContext(
+            generation: expectedGeneration,
+            client: expectedClient,
+            serverId: expectedServerId,
+            demoMode: false
+        ) else { return }
         pushAuthorizationStatus = status
         guard Self.isAuthorizedPushStatus(status) else { return }
         settings.pushEnabled = true
-        #if canImport(UIKit)
         if force || !hasRequestedAPNsThisSession {
             hasRequestedAPNsThisSession = true
-            UIApplication.shared.registerForRemoteNotifications()
+            triggerRemoteNotificationRegistration()
         }
-        #endif
         if !settings.apnsDeviceToken.isEmpty {
             await registerAPNsToken(settings.apnsDeviceToken, force: force)
         }
     }
 
     public func requestPushPermissionAndRegister() async {
-        let center = UNUserNotificationCenter.current()
-        let current = await center.notificationSettings().authorizationStatus
+        let expectedGeneration = connectionGeneration
+        let expectedClient = client
+        let expectedServerId = settings.activeServerId
+        let expectedDemoMode = settings.demoMode
+        let current = await fetchPushAuthorizationStatus()
+        guard isCurrentPushContext(
+            generation: expectedGeneration,
+            client: expectedClient,
+            serverId: expectedServerId,
+            demoMode: expectedDemoMode
+        ) else { return }
         pushAuthorizationStatus = current
         if current == .denied {
             showToast("Enable notifications in iOS Settings")
@@ -2992,18 +3472,34 @@ public final class PitchforkStore {
         if Self.isAuthorizedPushStatus(current) {
             granted = true
         } else {
-            granted = (try? await center.requestAuthorization(options: [.alert, .badge, .sound])) ?? false
+            granted = await requestSystemPushPermission()
+            guard isCurrentPushContext(
+                generation: expectedGeneration,
+                client: expectedClient,
+                serverId: expectedServerId,
+                demoMode: expectedDemoMode
+            ) else { return }
         }
-        let updated = await center.notificationSettings().authorizationStatus
+        let updated = await fetchPushAuthorizationStatus()
+        guard isCurrentPushContext(
+            generation: expectedGeneration,
+            client: expectedClient,
+            serverId: expectedServerId,
+            demoMode: expectedDemoMode
+        ) else { return }
         pushAuthorizationStatus = updated
         if granted || Self.isAuthorizedPushStatus(updated) {
             settings.pushEnabled = true
             hasRequestedAPNsThisSession = true
-            #if canImport(UIKit)
-            UIApplication.shared.registerForRemoteNotifications()
-            #endif
+            triggerRemoteNotificationRegistration()
             if !settings.apnsDeviceToken.isEmpty {
                 await registerAPNsToken(settings.apnsDeviceToken, force: true)
+                guard isCurrentPushContext(
+                    generation: expectedGeneration,
+                    client: expectedClient,
+                    serverId: expectedServerId,
+                    demoMode: expectedDemoMode
+                ) else { return }
             }
             showToast("APNs registration requested")
         } else {
@@ -3013,18 +3509,32 @@ public final class PitchforkStore {
     }
 
     public func reregisterPushDevice() async {
+        let expectedGeneration = connectionGeneration
+        let expectedClient = client
+        let expectedServerId = settings.activeServerId
+        let expectedDemoMode = settings.demoMode
         await refreshPushAuthorizationStatus()
+        guard isCurrentPushContext(
+            generation: expectedGeneration,
+            client: expectedClient,
+            serverId: expectedServerId,
+            demoMode: expectedDemoMode
+        ) else { return }
         guard isPushAuthorized else {
             await requestPushPermissionAndRegister()
             return
         }
         settings.pushEnabled = true
         hasRequestedAPNsThisSession = true
-        #if canImport(UIKit)
-        UIApplication.shared.registerForRemoteNotifications()
-        #endif
+        triggerRemoteNotificationRegistration()
         if !settings.apnsDeviceToken.isEmpty {
             await registerAPNsToken(settings.apnsDeviceToken, force: true)
+            guard isCurrentPushContext(
+                generation: expectedGeneration,
+                client: expectedClient,
+                serverId: expectedServerId,
+                demoMode: expectedDemoMode
+            ) else { return }
             if pushRouteMissing {
                 showToast("Daemon needs push route update")
             } else if let note = pushRegistrationNote {
@@ -3044,13 +3554,20 @@ public final class PitchforkStore {
             showToast("Connect a daemon in Settings first")
             return
         }
+        let expectedGeneration = connectionGeneration
         let token = settings.apnsDeviceToken.isEmpty ? nil : settings.apnsDeviceToken
         isSendingTestPush = true
-        defer { isSendingTestPush = false }
+        defer {
+            if isCurrentConnection(generation: expectedGeneration, client: client) {
+                isSendingTestPush = false
+            }
+        }
         do {
             let result = try await client.sendTestPush(deviceToken: token)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             showToast(result.message)
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             showToast("Test push failed: \(error.localizedDescription)")
         }
     }
@@ -3065,13 +3582,16 @@ public final class PitchforkStore {
             return
         }
         let syncKey = "\(client.config.baseURL)|\(token)"
+        let expectedGeneration = connectionGeneration
         if inFlightAPNsKey == syncKey { return }
         if !force && syncedAPNsKey == syncKey { return }
         isRegisteringPush = true
         inFlightAPNsKey = syncKey
         defer {
-            isRegisteringPush = false
-            if inFlightAPNsKey == syncKey { inFlightAPNsKey = nil }
+            if isCurrentConnection(generation: expectedGeneration, client: client) {
+                isRegisteringPush = false
+                if inFlightAPNsKey == syncKey { inFlightAPNsKey = nil }
+            }
         }
         let bundleId = Bundle.main.bundleIdentifier ?? "com.example.pitchfork"
         #if canImport(UIKit)
@@ -3086,6 +3606,7 @@ public final class PitchforkStore {
                 sandbox: PushDeviceRegistrationPayload.defaultIsSandbox,
                 name: deviceName
             )
+            guard self.connectionGeneration == expectedGeneration, self.client === client else { return }
             switch result {
             case .registered(let apnsConfigured, _):
                 pushRouteMissing = false
@@ -3100,6 +3621,7 @@ public final class PitchforkStore {
             }
             pushRegistrationNote = result.statusMessage(hostLabel: client.hostLabel)
         } catch {
+            guard self.connectionGeneration == expectedGeneration, self.client === client else { return }
             pushRouteMissing = false
             pushRegistrationNote = "APNs enrollment note: \(error.localizedDescription)"
         }

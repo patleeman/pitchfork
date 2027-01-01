@@ -34,8 +34,10 @@ extension PitchforkStore {
 
     public func loadAllTopics() async {
         guard !settings.demoMode, let client else { return }
+        let expectedGeneration = connectionGeneration
         do {
             let fetched = try await client.listTopics(includeClosed: true)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             topics = fetched
         } catch let err as FkdAPIError where err.isMissingRoute {
             // Older daemons may not expose /api/v1/topics yet.
@@ -45,6 +47,7 @@ extension PitchforkStore {
     }
 
     func refreshSnapshotSidecars(client: FkdClient) async {
+        let expectedGeneration = connectionGeneration
         async let provTask = try? client.providers()
         async let extTask = try? client.extensions()
         async let inboxTask = try? client.inbox()
@@ -53,36 +56,50 @@ extension PitchforkStore {
         async let cullTask = try? client.wikiCullBatches()
         let needLibrarySeed = pages.isEmpty && designs.isEmpty
         async let librarySeedTask: (pages: [PageSummary], designs: [DesignSummary])? = needLibrarySeed ? (try? client.library()) : nil
-        if let provs = await provTask { self.providers = provs }
-        if let exts = await extTask { self.extensionsList = exts }
+        guard self.connectionGeneration == expectedGeneration, self.client === client else { return }
+        if let provs = await provTask {
+            guard self.connectionGeneration == expectedGeneration, self.client === client else { return }
+            self.providers = provs
+        }
+        if let exts = await extTask {
+            guard self.connectionGeneration == expectedGeneration, self.client === client else { return }
+            self.extensionsList = exts
+        }
         if let inboxSnap = await inboxTask {
+            guard self.connectionGeneration == expectedGeneration, self.client === client else { return }
             self.canonicalInbox = inboxSnap.canonicalItems
             if !inboxSnap.proposals.isEmpty {
                 self.proposals = inboxSnap.proposals
             }
         }
         if let allTopics = await topicsTask {
+            guard self.connectionGeneration == expectedGeneration, self.client === client else { return }
             self.topics = allTopics
         }
         if let skills = await skillsTask {
+            guard self.connectionGeneration == expectedGeneration, self.client === client else { return }
             self.installedSkills = skills
         }
         if let batches = await cullTask {
+            guard self.connectionGeneration == expectedGeneration, self.client === client else { return }
             self.wikiCullBatches = batches
         }
         if let seeded = await librarySeedTask {
+            guard self.connectionGeneration == expectedGeneration, self.client === client else { return }
             if self.pages.isEmpty { self.pages = seeded.pages }
             if self.designs.isEmpty { self.designs = seeded.designs }
         }
     }
 
     func performStatusBoardRefresh(client: FkdClient) async {
+        let expectedGeneration = connectionGeneration
         async let boardTask = try? client.statusBoard()
         async let inboxTask = try? client.inbox()
         async let propTask = try? client.wikiProposals(status: "pending")
         async let topicsTask = try? client.listTopics(includeClosed: true)
         let fetchedBoard = await boardTask
         let fetchedAllTopics = await topicsTask
+        guard self.connectionGeneration == expectedGeneration, self.client === client else { return }
         if let board = fetchedBoard {
             statusBoard = board
             if let fetchedAllTopics {
@@ -96,12 +113,14 @@ extension PitchforkStore {
             topics = fetchedAllTopics
         }
         if let inboxSnap = await inboxTask {
+            guard self.connectionGeneration == expectedGeneration, self.client === client else { return }
             canonicalInbox = inboxSnap.canonicalItems
             if !inboxSnap.proposals.isEmpty {
                 proposals = inboxSnap.proposals
             }
         }
         if let pendingProps = await propTask {
+            guard self.connectionGeneration == expectedGeneration, self.client === client else { return }
             proposals = pendingProps
         }
     }
@@ -167,18 +186,22 @@ extension PitchforkStore {
             return topicHubCache.value(forKey: id)
         }
         guard let client else { return topicHubCache.value(forKey: id) }
+        let expectedGeneration = connectionGeneration
         do {
             let hub = try await client.topicHub(id: id)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return nil }
             topicHubCache.setValue(hub, forKey: id)
             replaceTopicLocally(hub.topic)
             return hub
         } catch let err as FkdAPIError where err.isMissingRoute {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return nil }
             if let local = synthesizeTopicHub(id: id) {
                 topicHubCache.setValue(local, forKey: id)
                 return local
             }
             return topicHubCache.value(forKey: id)
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return nil }
             libraryLogger.warning("loadTopicHub(\(id, privacy: .public)) failed: \(error.localizedDescription, privacy: .public)")
             if let cached = topicHubCache.value(forKey: id) {
                 return cached
@@ -213,6 +236,7 @@ extension PitchforkStore {
             return applyLocalFallback()
         }
         guard let client else { return nil }
+        let expectedGeneration = connectionGeneration
         do {
             let updated = try await client.updateTopicAsset(
                 topicId: topicId,
@@ -220,13 +244,16 @@ extension PitchforkStore {
                 assetId: assetId,
                 action: action
             )
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return nil }
             replaceTopicLocally(updated)
             topicHubCache.removeValue(forKey: topicId)
             showToast(action == .attach ? "Linked to #\(updated.title)" : "Removed from #\(updated.title)")
             return updated
         } catch let err as FkdAPIError where err.isMissingRoute {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return nil }
             return applyLocalFallback()
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return nil }
             showToast("Couldn't update topic: \(error.localizedDescription)")
             return nil
         }
@@ -274,6 +301,7 @@ extension PitchforkStore {
             return true
         }
         guard let client else { return false }
+        let expectedGeneration = connectionGeneration
         do {
             let created = try await client.createTopic(
                 title: clean,
@@ -284,10 +312,12 @@ extension PitchforkStore {
                 checkIntervalMinutes: checkIntervalMinutes,
                 ownershipMode: ownershipMode
             )
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             replaceTopicLocally(created)
             showToast("Created project \(clean)")
             return true
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             showToast("Couldn't create project: \(error.localizedDescription)")
             return false
         }
@@ -321,8 +351,9 @@ extension PitchforkStore {
             return true
         }
         guard let client else { return false }
+        let expectedGeneration = connectionGeneration
         do {
-            if let confirmed = try await client.patchTopic(
+            let confirmed = try await client.patchTopic(
                 id: topicId,
                 title: title,
                 status: status,
@@ -331,14 +362,17 @@ extension PitchforkStore {
                 standingBar: standingBar,
                 checkIntervalMinutes: checkIntervalMinutes,
                 summary: summary
-            ) {
+            )
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
+            if let confirmed {
                 replaceTopicLocally(confirmed)
             }
             if let ownershipMode { showToast("Mode: \(ownershipMode.label)") }
             return true
         } catch let err as FkdAPIError where err.isMissingRoute {
-            return true
+            return isCurrentConnection(generation: expectedGeneration, client: client)
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             replaceTopicLocally(previous)
             showToast("Project update failed: \(error.localizedDescription)")
             return false
@@ -357,12 +391,16 @@ extension PitchforkStore {
             return true
         }
         guard let client else { return false }
+        let expectedGeneration = connectionGeneration
         do {
-            if let confirmed = try await client.markTopicQuietRead(topicId: topicId) {
+            let confirmed = try await client.markTopicQuietRead(topicId: topicId)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
+            if let confirmed {
                 replaceTopicLocally(confirmed.withUnreadQuietCount(0))
             }
             return true
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             replaceTopicLocally(existing.withUnreadQuietCount(prevCount))
             showToast("Could not mark quiet updates read: \(error.localizedDescription)")
             return false
@@ -381,13 +419,17 @@ extension PitchforkStore {
             return true
         }
         guard let client else { return false }
+        let expectedGeneration = connectionGeneration
         do {
             try await client.mergeTopics(sourceId: sourceId, targetId: targetId)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             await loadAllTopics()
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             if activeTopicId == sourceId { activeTopicId = targetId }
             showToast("Merged project")
             return true
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             showToast("Merge failed: \(error.localizedDescription)")
             return false
         }
@@ -399,8 +441,11 @@ extension PitchforkStore {
             return
         }
         guard let client else { return }
+        let expectedGeneration = connectionGeneration
         do {
-            installedSkills = try await client.skills()
+            let fetched = try await client.skills()
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
+            installedSkills = fetched
         } catch {
             libraryLogger.warning("loadSkills failed: \(error.localizedDescription, privacy: .public)")
         }
@@ -409,8 +454,10 @@ extension PitchforkStore {
     public func loadLibrary() async {
         if settings.demoMode { return }
         guard let client else { return }
+        let expectedGeneration = connectionGeneration
         do {
             let result = try await client.library()
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             pages = result.pages
             designs = result.designs
         } catch {
@@ -452,12 +499,15 @@ extension PitchforkStore {
             showToast("Connect a daemon in Settings first")
             return nil
         }
+        let expectedGeneration = connectionGeneration
         do {
             let detail = try await client.createDesign(title: title)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return nil }
             designDetails[detail.id] = detail
             await loadDesigns()
             return detail
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return nil }
             showToast("Create design failed: \(error.localizedDescription)")
             return nil
         }
@@ -469,8 +519,10 @@ extension PitchforkStore {
             return
         }
         guard let client else { return }
+        let expectedGeneration = connectionGeneration
         do {
             let rows = try await client.wikiUsage()
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             var next = wikiUsageByPath
             for row in rows { next[row.path] = row }
             wikiUsageByPath = next
@@ -493,7 +545,9 @@ extension PitchforkStore {
             return
         }
         guard let client else { return }
+        let expectedGeneration = connectionGeneration
         if let updated = try? await client.recordWikiUsage(path: path, kind: kind) {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             wikiUsageByPath[path] = updated
         }
     }
@@ -501,8 +555,11 @@ extension PitchforkStore {
     public func loadWikiCullBatches() async {
         if settings.demoMode { return }
         guard let client else { return }
+        let expectedGeneration = connectionGeneration
         do {
-            wikiCullBatches = try await client.wikiCullBatches()
+            let batches = try await client.wikiCullBatches()
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
+            wikiCullBatches = batches
         } catch {
             libraryLogger.warning("loadWikiCullBatches failed: \(error.localizedDescription, privacy: .public)")
         }
@@ -524,8 +581,10 @@ extension PitchforkStore {
             return true
         }
         guard let client else { return false }
+        let expectedGeneration = connectionGeneration
         do {
             let res = try await client.triggerWikiCull(reason: reason)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             wikiCullBatches.insert(
                 WikiCullBatch(
                     id: res.batchId,
@@ -539,6 +598,7 @@ extension PitchforkStore {
             showToast("Wiki cull audit started")
             return true
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             showToast("Cull audit failed: \(error.localizedDescription)")
             return false
         }
@@ -555,15 +615,19 @@ extension PitchforkStore {
             return true
         }
         guard let client else { return false }
+        let expectedGeneration = connectionGeneration
         do {
             let res = try await client.applyWikiCullBatch(id: id)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             wikiCullBatches = wikiCullBatches.map { $0.id == id ? res.batch : $0 }
             removeLinkedCullApprovals(batchId: id)
             await loadWikiTree(forceRefresh: true)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             let count = res.deletedPaths.count
             showToast(count > 0 ? "Deleted \(count) \(count == 1 ? "page" : "pages")" : "Marked cull batch reviewed")
             return true
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             showToast("Apply failed: \(error.localizedDescription)")
             return false
         }
@@ -580,13 +644,16 @@ extension PitchforkStore {
             return true
         }
         guard let client else { return false }
+        let expectedGeneration = connectionGeneration
         do {
             let updated = try await client.dismissWikiCullBatch(id: id)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             wikiCullBatches = wikiCullBatches.map { $0.id == id ? updated : $0 }
             removeLinkedCullApprovals(batchId: id)
             showToast("Dismissed cull batch")
             return true
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             showToast("Dismiss failed: \(error.localizedDescription)")
             return false
         }
@@ -660,8 +727,11 @@ extension PitchforkStore {
     public func loadPages(query: String? = nil) async {
         if settings.demoMode { return }
         guard let client else { return }
+        let expectedGeneration = connectionGeneration
         do {
-            pages = try await client.listPages(query: query)
+            let fetched = try await client.listPages(query: query)
+            guard self.connectionGeneration == expectedGeneration, self.client === client else { return }
+            pages = fetched
         } catch {
             libraryLogger.warning("loadPages failed: \(error.localizedDescription, privacy: .public)")
         }
@@ -670,11 +740,14 @@ extension PitchforkStore {
     public func loadPageDetail(id: String) async -> PageDetail? {
         if let cached = pageDetails[id], settings.demoMode { return cached }
         guard let client else { return pageDetails[id] }
+        let expectedGeneration = connectionGeneration
         do {
             let detail = try await client.readPage(id: id)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return nil }
             pageDetails[id] = detail
             return detail
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return nil }
             libraryLogger.warning("loadPageDetail(\(id, privacy: .public)) failed: \(error.localizedDescription, privacy: .public)")
             return pageDetails[id]
         }
@@ -693,12 +766,15 @@ extension PitchforkStore {
             showToast("Connect a daemon in Settings first")
             return nil
         }
+        let expectedGeneration = connectionGeneration
         do {
             let detail = try await client.createPage(title: title, body: body)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return nil }
             pageDetails[detail.id] = detail
             await loadPages()
             return detail
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return nil }
             showToast("Create page failed: \(error.localizedDescription)")
             return nil
         }
@@ -714,11 +790,14 @@ extension PitchforkStore {
             showToast("Connect a daemon in Settings first")
             return nil
         }
+        let expectedGeneration = connectionGeneration
         do {
             let updated = try await client.editPage(id: detail.id, expectedRev: detail.rev, title: title, body: body)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return nil }
             pageDetails[updated.id] = updated
             return updated
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return nil }
             showToast("Save page failed: \(error.localizedDescription)")
             return nil
         }
@@ -809,11 +888,14 @@ extension PitchforkStore {
             return
         }
         guard let client else { return }
+        let expectedGeneration = connectionGeneration
         do {
             let list = try await client.listDesigns()
+            guard self.connectionGeneration == expectedGeneration, self.client === client else { return }
             applyDesignsList(list)
             lastDesignsError = nil
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             lastDesignsError = error.localizedDescription
         }
     }
@@ -821,8 +903,10 @@ extension PitchforkStore {
     public func loadDesignDetail(id: String) async -> DesignDetail? {
         if settings.demoMode { return designDetails[id] }
         guard let client else { return designDetails[id] }
+        let expectedGeneration = connectionGeneration
         do {
             let detail = try await client.readDesign(id: id)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return nil }
             invalidateStaleDesignScreenHTML(
                 designId: detail.id,
                 updatedAt: detail.updatedAt,
@@ -831,6 +915,7 @@ extension PitchforkStore {
             designDetails[id] = detail
             return detail
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return nil }
             lastDesignsError = error.localizedDescription
             showToast("Couldn't load design: \(error.localizedDescription)")
             return designDetails[id]
@@ -851,9 +936,11 @@ extension PitchforkStore {
             showToast("Connect a daemon in Settings first")
             return
         }
+        let expectedGeneration = connectionGeneration
         do {
             try await client.saveDesignBoard(designId: designId, elements: elements)
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             if var detail = designDetails[designId] {
                 detail.board = previous
                 designDetails[designId] = detail
@@ -913,8 +1000,12 @@ extension PitchforkStore {
             }
             return .failure(FkdAPIError(status: 0, message: "Not connected to daemon.", route: "POST /api/v1/designs/screenHtml"))
         }
+        let expectedGeneration = connectionGeneration
         do {
             let html = try await client.designScreenHTML(designId: designId, screenId: screenId)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else {
+                return .failure(CancellationError())
+            }
             let trimmed = html.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else {
                 return .failure(FkdAPIError(status: 500, message: "Screen returned empty HTML.", route: "POST /api/v1/designs/screenHtml"))
@@ -1001,10 +1092,13 @@ extension PitchforkStore {
     public func loadWikiTree(forceRefresh: Bool = false) async {
         if settings.demoMode { return }
         guard let client else { return }
+        let expectedGeneration = connectionGeneration
         do {
             let entries = try await client.wikiTree()
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             applyWikiTree(entries, forceRefresh: forceRefresh)
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
             showToast("Couldn't refresh wiki: \(error.localizedDescription)")
         }
     }
@@ -1012,12 +1106,15 @@ extension PitchforkStore {
     public func loadWikiBody(path: String, forceRefresh: Bool = false) async -> String {
         if !forceRefresh, let cached = wikiBodies.value(forKey: path) { return cached }
         guard !settings.demoMode, let client else { return wikiBodies[path] ?? "" }
+        let expectedGeneration = connectionGeneration
         do {
             let node = try await client.wikiNode(path: path)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return "" }
             let text = node.body ?? node.raw
             wikiBodies.setValue(text, forKey: path)
             return text
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return "" }
             showToast("Couldn't load wiki node: \(error.localizedDescription)")
             return wikiBodies[path] ?? ""
         }
@@ -1026,8 +1123,10 @@ extension PitchforkStore {
     public func loadSettingsRaw() async {
         if settings.demoMode { return }
         guard let client else { return }
+        let expectedGeneration = connectionGeneration
         do {
             let payload = try await client.settingsRaw()
+            guard self.connectionGeneration == expectedGeneration, self.client === client else { return }
             settingsRawText = payload.raw ?? (payload.settings.map { JSONValue.object($0).prettyString } ?? "{}")
             settingsFilePath = payload.filePath ?? ""
             if let agentReplies = payload.settings?["agentReplies"]?.objectValue,
@@ -1046,9 +1145,11 @@ extension PitchforkStore {
         if let data = settingsRawText.data(using: .utf8),
            let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
            obj["agentReplies"] != nil {
+            let expectedGeneration = connectionGeneration
             do {
                 try await client.patchSettings(["agentReplies": ["nextRow": enabled]])
             } catch {
+                guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
                 settings.showWhatNextCards = previous
                 showToast("Couldn't update setting: \(error.localizedDescription)")
             }
@@ -1062,12 +1163,15 @@ extension PitchforkStore {
             return true
         }
         guard let client else { return false }
+        let expectedGeneration = connectionGeneration
         do {
             try await client.saveSettingsRaw(raw)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             settingsRawText = raw
             showToast("Saved settings.json")
             return true
         } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
             showToast("Invalid settings: \(error.localizedDescription)")
             return false
         }

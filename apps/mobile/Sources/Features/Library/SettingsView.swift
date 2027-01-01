@@ -9,13 +9,20 @@ public struct SettingsView: View {
     @Environment(\.palette) private var palette
     @Environment(\.shellPosture) private var posture
 
-    @State private var daemonURL = ""
-    @State private var token = ""
-    @State private var testing = false
-    @State private var testStatus: String?
     @State private var triageMode = "tag_only"
     @State private var showRawEditor = false
     @State private var rawDraft = ""
+    @State private var showServerEditor = false
+    @State private var editingServerID: String?
+    @State private var editingOriginalURL = ""
+    @State private var editingHasStoredToken = false
+    @State private var editingName = ""
+    @State private var editingURL = ""
+    @State private var editingToken = ""
+    @State private var editingBusy = false
+    @State private var editingStatus: String?
+    @State private var switchingServerID: String?
+    @State private var serverToDelete: SavedServer?
 
     public init() {}
 
@@ -23,7 +30,7 @@ public struct SettingsView: View {
         @Bindable var settings = store.settings
 
         Form {
-            Section("Daemon Connection") {
+            Section("Servers") {
                 Toggle("Demo preview mode", isOn: Binding(
                     get: { store.settings.demoMode },
                     set: { enabled in
@@ -32,51 +39,52 @@ public struct SettingsView: View {
                     }
                 ))
 
-                TextField("https://your-fkd-host:4110", text: $daemonURL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.URL)
-
-                SecureField("Bearer token (Keychain)", text: $token)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-
-                HStack {
-                    Button {
-                        Task {
-                            testing = true
-                            testStatus = nil
-                            let result = await store.testConnection(url: daemonURL, token: token)
-                            testing = false
-                            switch result {
-                            case .success(let health):
-                                testStatus = "Connected · seq #\(health.latestSeq)"
-                            case .failure(let err):
-                                testStatus = "Failed: \(err.localizedDescription)"
+                if !store.settings.savedServers.isEmpty {
+                    SavedServersList(
+                        servers: store.settings.savedServers,
+                        activeServerID: store.settings.activeServerId,
+                        activeConnectionState: store.connectionState,
+                        switchingServerID: switchingServerID,
+                        embeddedInForm: true,
+                        onSelect: { server in
+                            switchingServerID = server.id
+                            Task {
+                                await store.switchServer(id: server.id)
+                                switchingServerID = nil
                             }
-                        }
-                    } label: {
-                        if testing { ProgressView().controlSize(.small) }
-                        else { Text("Test Connection") }
-                    }
-                    .disabled(daemonURL.trimmingCharacters(in: .whitespaces).isEmpty || testing)
-
-                    Spacer()
-
-                    Button("Save & Connect") {
-                        Task {
-                            await store.configureServer(url: daemonURL, token: token)
-                            store.showToast("Connected to daemon")
-                        }
-                    }
-                    .fontWeight(.semibold)
-                    .disabled(daemonURL.trimmingCharacters(in: .whitespaces).isEmpty)
+                        },
+                        onEdit: beginServerEdit,
+                        onDelete: { server in serverToDelete = server }
+                    )
+                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 4))
                 }
 
-                if let testStatus {
-                    Text(testStatus)
-                        .font(.caption)
-                        .foregroundStyle(testStatus.hasPrefix("Connected") ? palette.positive : palette.danger)
+                ForEach(store.settings.savedServers) { server in
+                    if editingServerID == server.id {
+                        let sameURL = AppSettings.normalizeURL(editingURL) == AppSettings.normalizeURL(editingOriginalURL)
+                        ServerManualForm(
+                            displayName: $editingName,
+                            serverURL: $editingURL,
+                            token: $editingToken,
+                            tokenPlaceholder: (sameURL && editingHasStoredToken) ? "Unchanged (stored in Keychain)" : "Optional, stored in Keychain",
+                            busy: editingBusy,
+                            testStatus: editingStatus
+                        ) {
+                            Task { await saveServerEdit() }
+                        }
+                        Button("Cancel Edit") { cancelServerEdit() }
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .foregroundStyle(palette.inkSecondary)
+                            .buttonStyle(.plain)
+                    }
+                }
+
+                Button {
+                    showServerEditor = true
+                } label: {
+                    Label("Add Server", systemImage: "plus.circle")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .foregroundStyle(palette.accent)
                 }
             }
 
@@ -326,13 +334,91 @@ public struct SettingsView: View {
                     }
             }
         }
+        .sheet(isPresented: $showServerEditor) {
+            ServerEditorSheet()
+        }
+        .confirmationDialog("Remove this server and its Keychain token?", isPresented: Binding(
+            get: { serverToDelete != nil },
+            set: { if !$0 { serverToDelete = nil } }
+        ), titleVisibility: .visible) {
+            if let serverToDelete {
+                Button("Remove Server", role: .destructive) {
+                    Task {
+                        switchingServerID = serverToDelete.id
+                        await store.removeServer(id: serverToDelete.id)
+                        switchingServerID = nil
+                        cancelServerEdit()
+                    }
+                }
+            }
+        }
         .task {
-            daemonURL = store.settings.daemonURL
-            token = store.settings.bearerToken
             triageMode = store.statusBoard.triageMode
             await store.refreshPushAuthorizationStatus()
             await store.loadSettingsRaw()
             rawDraft = store.settingsRawText
+        }
+    }
+
+    private func beginServerEdit(_ server: SavedServer) {
+        editingServerID = server.id
+        editingOriginalURL = server.url
+        editingHasStoredToken = !(store.settings.token(serverID: server.id) ?? "").isEmpty
+        editingName = server.name
+        editingURL = server.url
+        // Never pre-populate the previous server's secret into the editable field so
+        // changing the URL can never forward Server A's bearer token to Server B.
+        editingToken = ""
+        editingStatus = nil
+    }
+
+    private func cancelServerEdit() {
+        editingServerID = nil
+        editingOriginalURL = ""
+        editingHasStoredToken = false
+        editingName = ""
+        editingURL = ""
+        editingToken = ""
+        editingBusy = false
+        editingStatus = nil
+    }
+
+    private func saveServerEdit() async {
+        guard let serverID = editingServerID else { return }
+        let trimmedURL = editingURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let parsed = PairingURI.parse(trimmedURL) else {
+            editingStatus = "Failed: Enter a valid http:// or https:// server URL"
+            return
+        }
+        editingBusy = true
+        editingStatus = nil
+        let storedOriginalToken = store.settings.token(serverID: serverID)
+        let resolvedTestToken = PitchforkStore.resolvedEditToken(
+            originalURL: editingOriginalURL,
+            candidateURL: parsed.url,
+            typedToken: editingToken,
+            storedOriginalToken: storedOriginalToken
+        ) ?? ""
+        let result = await store.testConnection(url: parsed.url, token: resolvedTestToken)
+        switch result {
+        case .success(let health):
+            let typedToken = editingToken.trimmingCharacters(in: .whitespacesAndNewlines)
+            let tokenToPersist: String? = typedToken.isEmpty ? nil : typedToken
+            let updated = await store.saveServerEdit(
+                id: serverID,
+                name: editingName,
+                url: parsed.url,
+                token: tokenToPersist
+            )
+            editingBusy = false
+            if updated != nil {
+                cancelServerEdit()
+            } else {
+                editingStatus = "Connected · seq #\(health.latestSeq)"
+            }
+        case .failure(let error):
+            editingBusy = false
+            editingStatus = "Failed: \(error.localizedDescription)"
         }
     }
 
