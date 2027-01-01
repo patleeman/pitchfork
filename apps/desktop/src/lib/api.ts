@@ -1167,10 +1167,15 @@ export class FkdClient {
     );
   }
 
-  async forkBranch(input: { title?: string; prompt?: string; goal?: string }) {
+  async forkBranch(input: {
+    title?: string;
+    prompt?: string;
+    goal?: string;
+    role?: "supervisor" | "worker";
+  }) {
     return (
       await this.post<{ thread: ThreadRecord }>("/api/v1/threads/fork", {
-        interactive: true,
+        interactive: input.role !== "worker",
         ...input,
       })
     ).thread;

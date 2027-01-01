@@ -264,7 +264,11 @@ export function draftMainComposer(text: string, opts?: { preserveTrailingSpace?:
 /** Opens (or focuses) a Branch or Worker as a Workbench `ThreadTab`, keeping Main
  * permanently anchored in the primary chat pane and scrolling Main to its fork point.
  */
-export function openThreadTab(threadId: string, title?: string): void {
+export function openThreadTab(
+  threadId: string,
+  title?: string,
+  options?: { syncFork?: boolean },
+): void {
   const thread = data.get().threads[threadId];
   const tabTitle = thread?.title ?? title ?? threadId;
   const state = ui.get();
@@ -282,7 +286,9 @@ export function openThreadTab(threadId: string, title?: string): void {
   }
   const nextBench = state.bench === "closed" ? ("docked" as const) : state.bench;
   ui.set({ tabs, activeTab: id, bench: nextBench });
-  jumpToThreadFork(threadId);
+  if (options?.syncFork !== false) {
+    jumpToThreadFork(threadId);
+  }
 }
 
 /** Switches the active Workbench tab and syncs Main to the fork point for `thread` tabs. */

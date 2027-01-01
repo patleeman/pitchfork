@@ -7,6 +7,7 @@ import {
   hasComposerPills,
   normalizeComposerSegments,
 } from "./composer-pills";
+import { isEmbedRequest } from "./embed";
 
 export const DRAFT_STORAGE_PREFIX = "pitchfork:draft";
 
@@ -29,6 +30,7 @@ export function threadDraftKey(threadId: string): string {
 export const replyTargetDraftKey = `${DRAFT_STORAGE_PREFIX}:reply-target`;
 
 function safeStorage(): Storage | null {
+  if (isEmbedRequest()) return null;
   try {
     return typeof localStorage === "undefined" ? null : localStorage;
   } catch {

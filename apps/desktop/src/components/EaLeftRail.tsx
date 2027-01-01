@@ -20,6 +20,7 @@ import {
   setMainSurface,
   ui,
 } from "../lib/app";
+import { isEmbedRequest } from "../lib/embed";
 import { relativeTime } from "../lib/format";
 import { useStore } from "../lib/store";
 import { ACTIVE_STATUSES, type ThreadRecord, type Topic } from "../lib/types";
@@ -394,8 +395,12 @@ export function EaLeftRail() {
       aria-label="Primary navigation"
       className="flex h-full w-[224px] shrink-0 flex-col border-r border-border-seam bg-sidebar select-none"
     >
-      {/* Top traffic-light spacer on macOS Tauri */}
-      <div className="h-[38px] shrink-0" data-tauri-drag-region />
+      {/* Top traffic-light spacer on macOS Tauri; compact inset in ?embed=1 */}
+      {isEmbedRequest() ? (
+        <div className="h-2 shrink-0" />
+      ) : (
+        <div className="h-[38px] shrink-0" data-tauri-drag-region />
+      )}
 
       {/* Top 3 calm nav links */}
       <nav aria-label="Workspace sections" className="flex flex-col gap-0.5 px-2 pb-2">

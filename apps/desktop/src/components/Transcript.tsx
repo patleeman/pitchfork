@@ -2938,12 +2938,19 @@ export function Transcript() {
           const h = rowEl.getBoundingClientRect().height;
           if (h > 0 && recordHeight(cw, key, h)) dirty = true;
         }
+        if (wasAtBottom && !userScrolledUpRef.current) {
+          setScrollTopProgrammatic(el, el.scrollHeight);
+          atBottomRef.current = true;
+          setIsAtBottom(true);
+        }
         if (dirty) setMeasureVer((v) => v + 1);
         widthAnchorRafRef.current = requestAnimationFrame(() => {
           widthAnchorRafRef.current = null;
           const current = scrollRef.current;
           if (!current || current.clientWidth <= 0 || current.clientHeight <= 0) return;
-          if (wasAtBottom && atBottomRef.current) {
+          if (wasAtBottom && !userScrolledUpRef.current) {
+            atBottomRef.current = true;
+            setIsAtBottom(true);
             const actualTop = setScrollTopProgrammatic(current, current.scrollHeight);
             setViewport((prev) =>
               Math.abs(prev.scrollTop - actualTop) < 2 && prev.width === cw
@@ -3087,6 +3094,10 @@ export function Transcript() {
         measureRafRef.current = requestAnimationFrame(() => {
           measureRafRef.current = null;
           setMeasureVer((v) => v + 1);
+          const cur = scrollRef.current;
+          if (cur && atBottomRef.current && !userScrolledUpRef.current && !pendingJumpRef.current) {
+            setScrollTopProgrammatic(cur, cur.scrollHeight);
+          }
         });
       }
     });
@@ -3099,7 +3110,7 @@ export function Transcript() {
       rowObserverRef.current = null;
       if (measureRafRef.current !== null) cancelAnimationFrame(measureRafRef.current);
     };
-  }, []);
+  }, [setScrollTopProgrammatic]);
 
   const attachRowRef = useCallback((el: HTMLDivElement | null) => {
     if (!el) return;

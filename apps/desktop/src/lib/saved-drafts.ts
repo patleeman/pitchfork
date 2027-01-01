@@ -8,6 +8,7 @@ import {
   normalizeComposerSegments,
   serializeComposerSegments,
 } from "./composer-pills";
+import { isEmbedRequest } from "./embed";
 import type { StagedAttachment } from "./types";
 
 export const SAVED_DRAFTS_STORAGE_PREFIX = "pitchfork:saved-drafts";
@@ -28,6 +29,7 @@ export function savedDraftsKeyForOwner(owner: string): string {
 }
 
 function safeStorage(): Storage | null {
+  if (isEmbedRequest()) return null;
   try {
     return typeof localStorage === "undefined" ? null : localStorage;
   } catch {
@@ -111,6 +113,7 @@ export function writeSavedDrafts(
   storage: Storage | null = safeStorage(),
 ): WriteSavedDraftsResult {
   if (!storage) {
+    if (isEmbedRequest()) return { ok: true };
     return { ok: false, error: "Local storage is unavailable in this environment." };
   }
   try {

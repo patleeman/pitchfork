@@ -1,6 +1,7 @@
 // Dictation recording device selection, fallback stream acquisition, and
 // 16 kHz mono PCM WAV encoding for progressive/streaming dictation snapshots.
 
+import { isEmbedRequest } from "./embed";
 import { createStore } from "./store";
 
 export const DICTATION_DEVICE_STORAGE_KEY = "pitchfork.desktop.dictationDeviceId";
@@ -25,6 +26,7 @@ export interface DictationDeviceState {
 }
 
 function safeStorage(): Storage | null {
+  if (isEmbedRequest()) return null;
   try {
     return typeof localStorage === "undefined" ? null : localStorage;
   } catch {

@@ -1,4 +1,5 @@
 import { FkdClient, FkdError, isMissingRoute } from "../api";
+import { isEmbedRequest, wantsDemoMode } from "../embed";
 import { addRecentHost, hydratePrefsToken, type Prefs, saveConnectionSecrets } from "../prefs";
 import { resetAttentionState } from "../presence";
 import { deriveStatusBoard } from "../status-board";
@@ -32,7 +33,7 @@ const prefs = getPrefsRef();
 
 function wantsDemo(): boolean {
   try {
-    return new URLSearchParams(window.location.search).get("demo") === "1";
+    return wantsDemoMode(window.location.search);
   } catch {
     return false;
   }
@@ -59,7 +60,8 @@ function notifyBundleSyncError(message: string) {
 export async function connect(url?: string, token?: string): Promise<void> {
   const generation = ++connRef.connectGeneration;
   stopConnection();
-  if (!secretsHydrated && url === undefined && token === undefined) {
+  const forceDemo = wantsDemo();
+  if (!forceDemo && !secretsHydrated && url === undefined && token === undefined) {
     secretsHydrated = true;
     const loadedToken = await hydratePrefsToken(prefs);
     if (generation !== connRef.connectGeneration) return;
@@ -70,7 +72,7 @@ export async function connect(url?: string, token?: string): Promise<void> {
   }
   const targetUrl = url ?? prefs.serverUrl;
   const targetToken = token ?? prefs.token;
-  if (wantsDemo()) return startDemo(false, "");
+  if (forceDemo) return startDemo(false, "");
   data.set({ mode: "connecting", baseUrl: targetUrl, host: "", connError: "" });
   const candidate = new FkdClient({
     baseUrl: targetUrl,
@@ -544,11 +546,15 @@ export async function loadOlderHistory() {
 // ----- events -----------------------------------------------------------------------
 
 export async function testConnection(url: string, token: string) {
+  if (isEmbedRequest()) {
+    return { ok: true, latencyMs: 0, latestSeq: data.get().ledger.at(-1)?.seq ?? 0 };
+  }
   const candidate = new FkdClient({ baseUrl: url, token, transport: createAutoTransport() });
   return candidate.health(5000);
 }
 
 export async function saveConnection(url: string, token: string) {
+  if (isEmbedRequest()) return;
   const withRecent: Prefs = {
     ...prefs,
     recentHosts: addRecentHost(prefs.recentHosts, url),

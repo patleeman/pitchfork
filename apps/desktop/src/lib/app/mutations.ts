@@ -301,11 +301,16 @@ export function stepOut(): void {
   data.set({ branchId: null, branchEvents: [], branchTotalEvents: 0, branchLoading: false });
 }
 
-export async function forkBranch(prompt?: string, title?: string): Promise<void> {
+export async function forkBranch(
+  prompt?: string,
+  title?: string,
+  role: "supervisor" | "worker" = "supervisor",
+): Promise<void> {
   const thread = await attempt("Fork failed", () =>
     api().forkBranch({
       ...(title ? { title } : {}),
       ...(prompt ? { prompt } : {}),
+      role,
     }),
   );
   if (!thread) return;
@@ -313,7 +318,9 @@ export async function forkBranch(prompt?: string, title?: string): Promise<void>
     threads: { ...s.threads, [thread.id]: thread },
     threadMeta: mergeThreadMeta(s.threadMeta, [thread]),
   }));
-  stepIntoBranch(thread.id);
+  // Keep Main pinned to the latest entry for a newly forked thread instead of
+  // jumping upward to the historical fork point.
+  openThreadTab(thread.id, undefined, { syncFork: false });
 }
 
 export async function closeBranch(id: string): Promise<void> {

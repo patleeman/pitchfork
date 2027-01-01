@@ -139,6 +139,10 @@ export function decideStickyBottom(params: {
 
   const distFromBottom = next.scrollHeight - (next.scrollTop + next.clientHeight);
   const movedUp = Boolean(prev && next.scrollTop < prev.scrollTop - 2);
+  const hasPrev = Boolean(prev && prev.clientWidth > 0 && prev.clientHeight > 0);
+  const shrunkViewport = Boolean(hasPrev && prev && next.clientHeight < prev.clientHeight - 1);
+  const resizedWidth = Boolean(hasPrev && prev && next.clientWidth !== prev.clientWidth);
+  const grewContent = Boolean(hasPrev && prev && next.scrollHeight > prev.scrollHeight + 1);
   const movedPastProgrammaticTarget =
     programmatic &&
     programmaticTargetTop !== null &&
@@ -150,7 +154,7 @@ export function decideStickyBottom(params: {
   if (userScrolledUp && (movedUp || movedPastProgrammaticTarget || distFromBottom >= 4)) {
     return { atBottom: false, shouldSnapBottom: false, cancelProgrammatic: true };
   }
-  if (movedPastProgrammaticTarget) {
+  if (movedPastProgrammaticTarget && !shrunkViewport && !resizedWidth) {
     return { atBottom: false, shouldSnapBottom: false, cancelProgrammatic: true };
   }
 
@@ -163,7 +167,7 @@ export function decideStickyBottom(params: {
   }
 
   if (programmatic) {
-    if (movedUp) {
+    if (movedUp && !shrunkViewport && !resizedWidth) {
       return { atBottom: false, shouldSnapBottom: false, cancelProgrammatic: true };
     }
     return { atBottom: wasAtBottom, shouldSnapBottom: wasAtBottom, cancelProgrammatic: false };
@@ -173,20 +177,17 @@ export function decideStickyBottom(params: {
     return { atBottom: false, shouldSnapBottom: false, cancelProgrammatic: false };
   }
 
-  if (!prev || prev.clientWidth <= 0 || prev.clientHeight <= 0) {
+  if (!hasPrev) {
     return { atBottom: false, shouldSnapBottom: false, cancelProgrammatic: false };
   }
 
-  const shrunkViewport = next.clientHeight < prev.clientHeight - 1;
-  const grewContent = next.scrollHeight > prev.scrollHeight + 1;
-
-  if (movedUp && !shrunkViewport) {
+  if (movedUp && !shrunkViewport && !resizedWidth) {
     return { atBottom: false, shouldSnapBottom: false, cancelProgrammatic: true };
   }
 
-  // Composer growth, reply-chip trays, or >72px live appends shrink the viewport
-  // or grow scrollHeight without the user scrolling up — stay pinned at bottom.
-  if (shrunkViewport || grewContent) {
+  // Composer growth, reply-chip trays, split-pane width reflows, or >72px live
+  // appends change dimensions without the user scrolling up — stay pinned at bottom.
+  if (shrunkViewport || resizedWidth || grewContent) {
     return { atBottom: true, shouldSnapBottom: true, cancelProgrammatic: false };
   }
 

@@ -35,6 +35,7 @@ import {
   goBack,
   goForward,
   interruptTurn,
+  jumpToSeq,
   navStore,
   notify,
   openArtifact,
@@ -42,6 +43,7 @@ import {
   openSettings,
   openTab,
   openThreadTab,
+  openWiki,
   pagesCacheStore,
   setFindOpen,
   setMainSurface,
@@ -64,6 +66,7 @@ import {
   resolveFindTarget,
   setActiveFindPane,
 } from "./lib/document-find";
+import { type EmbedScenario, isEmbedRequest, mountEmbedBridge } from "./lib/embed";
 import {
   type EntityPillKind,
   hydrateEntityPillsInElement,
@@ -78,7 +81,7 @@ import {
   startPresenceTracker,
 } from "./lib/presence";
 import { useStore } from "./lib/store";
-import { applyTheme } from "./lib/themes";
+import { applyTheme, themeInfo } from "./lib/themes";
 import { isTauri } from "./lib/transport";
 import {
   canAutoReloadBundle,
@@ -290,6 +293,82 @@ export function App() {
     const activeMode = themePreview?.appearance?.mode ?? appearanceMode;
     applyTheme(activeId, activeMode);
   }, [theme, themePreview, appearanceMode]);
+
+  useEffect(() => {
+    if (!isEmbedRequest()) return;
+
+    const runScenario = async (scenario: EmbedScenario) => {
+      switch (scenario) {
+        case "main":
+          setMainSurface("main");
+          setMainViewMode("chat");
+          break;
+        case "fork-worker":
+          setMainSurface("main");
+          setMainViewMode("chat");
+          await forkBranch(
+            "Audit the live workspace and report a concise integration summary.",
+            "Live worker audit",
+            "worker",
+          );
+          break;
+        case "page":
+          setMainSurface("main");
+          setMainViewMode("chat");
+          openArtifact("page", "pg_desktop_spec", "Desktop Workbench Spec");
+          break;
+        case "design":
+          setMainSurface("main");
+          setMainViewMode("chat");
+          openArtifact("design", "dsn_workbench_v2", "Desktop Shell Studies");
+          break;
+        case "wiki":
+          setMainSurface("wiki");
+          break;
+        case "attention":
+          setMainSurface("main");
+          setMainViewMode("chat");
+          {
+            const state = data.get();
+            const approval = state.approvals.find((item) => item.status === "pending");
+            const approvalEntry = approval
+              ? state.ledger.find(
+                  (entry) => entry.kind === "approval" && entry.approvalId === approval.id,
+                )
+              : undefined;
+            if (approval && approvalEntry) jumpToSeq(approvalEntry.seq, "Needs your review");
+            else if (state.proposals[0]) openWiki(state.proposals[0].path);
+          }
+          break;
+      }
+    };
+
+    const bridge = mountEmbedBridge({
+      getTheme: () => ui.get().theme,
+      onTheme: (theme) => {
+        const mode = themeInfo(theme).mode;
+        applyTheme(theme, mode);
+        ui.set((s) => ({
+          theme,
+          appearance: s.appearance ? { ...s.appearance, mode } : null,
+          themePreview: null,
+        }));
+      },
+      onScenario: runScenario,
+    });
+    let unsubData = () => {};
+    const onData = () => {
+      if (!data.get().status) return;
+      unsubData();
+      bridge.notifyReady();
+    };
+    unsubData = data.subscribe(onData);
+    onData();
+    return () => {
+      unsubData();
+      bridge.destroy();
+    };
+  }, []);
 
   useEffect(() => {
     setThemeDataBridge({
@@ -708,6 +787,7 @@ export function App() {
       <div
         className="flex h-full w-full flex-col overflow-hidden bg-background text-foreground"
         data-pf-shell=""
+        data-embed={isEmbedRequest() ? "1" : undefined}
         data-conn-mode={connMode}
         data-bench={bench}
         data-side={side}

@@ -2,6 +2,7 @@
 // Inside Tauri (Pitchfork.app), bearer tokens are stored in macOS Keychain and
 // NEVER persisted to localStorage.
 
+import { isEmbedRequest } from "./embed";
 import { secretDeleteToken, secretGetToken, secretSetToken } from "./native";
 import { DEFAULT_REACTIONS_PREFS, normalizeReactionsPrefs, type ReactionsPrefs } from "./reactions";
 import { isTauri } from "./transport";
@@ -104,6 +105,7 @@ const defaultSecretBridge: SecretBridge = {
 };
 
 function readRawPrefs(): Partial<Prefs> {
+  if (isEmbedRequest()) return {};
   try {
     return JSON.parse(localStorage.getItem(PREFS_STORAGE_KEY) ?? "{}") as Partial<Prefs>;
   } catch {
@@ -112,6 +114,9 @@ function readRawPrefs(): Partial<Prefs> {
 }
 
 export function loadPrefs(tauriRuntime = isTauri()): Prefs {
+  if (isEmbedRequest()) {
+    return { ...DEFAULT_PREFS, reactions: { ...DEFAULT_REACTIONS_PREFS } };
+  }
   const raw = readRawPrefs();
   const recentHosts = Array.isArray(raw.recentHosts)
     ? raw.recentHosts.filter((u): u is string => typeof u === "string" && u.trim().length > 0)
@@ -140,6 +145,7 @@ export function addRecentHost(recentHosts: readonly string[], rawUrl: string): s
 }
 
 export function savePrefs(prefs: Prefs, tauriRuntime = isTauri()): void {
+  if (isEmbedRequest()) return;
   try {
     const toStore: Prefs = tauriRuntime ? { ...prefs, token: "" } : prefs;
     localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(toStore));
@@ -157,6 +163,7 @@ export async function hydratePrefsToken(
   options: { tauriRuntime?: boolean; bridge?: SecretBridge } = {},
 ): Promise<string> {
   const tauriRuntime = options.tauriRuntime ?? isTauri();
+  if (isEmbedRequest()) return prefs.token;
   if (!tauriRuntime) return prefs.token;
 
   const bridge = options.bridge ?? defaultSecretBridge;

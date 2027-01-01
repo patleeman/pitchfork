@@ -3,6 +3,7 @@
 
 import type { ReviewNote } from "./api";
 import { draftDocKeyForOwner, draftKeyForOwner, readDraft, threadDraftKey } from "./composer-draft";
+import { isEmbedRequest } from "./embed";
 import {
   applyDesktopBundle,
   cancelDesktopBundleApply,
@@ -88,7 +89,7 @@ export function hasUnsentComposerDraft(options: {
   const storage =
     options.storage !== undefined
       ? options.storage
-      : typeof localStorage === "undefined"
+      : isEmbedRequest() || typeof localStorage === "undefined"
         ? null
         : localStorage;
   if (!storage) return false;
@@ -101,6 +102,7 @@ export function hasUnsentComposerDraft(options: {
 }
 
 function safeSessionStorage(): Storage | null {
+  if (isEmbedRequest()) return null;
   try {
     return typeof sessionStorage === "undefined" ? null : sessionStorage;
   } catch {

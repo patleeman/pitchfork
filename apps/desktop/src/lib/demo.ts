@@ -58,6 +58,63 @@ export function createDemoBackend(options?: DemoBackendOptions): DemoBackend {
     for (const listener of listeners) listener(event);
   };
 
+  // Every simulated step belongs to this subscription. Closing the socket or
+  // discarding a worker cancels its pending timers so no late demo events leak.
+  let simulationDisposed = false;
+  const simulationTimers = new Set<ReturnType<typeof setTimeout>>();
+  const threadTimers = new Map<string, Set<ReturnType<typeof setTimeout>>>();
+  const activeTurnIds = new Map<string, number>();
+  let nextTurnId = 1;
+  const activeWorkerOwners = new Map<string, { ownerId: string; turnId: number }>();
+  function scheduleSimulation(
+    callback: () => void,
+    delay: number,
+    threadIds: readonly string[] = [],
+  ) {
+    const timer = setTimeout(() => {
+      simulationTimers.delete(timer);
+      for (const tid of threadIds) {
+        const set = threadTimers.get(tid);
+        set?.delete(timer);
+        if (set && set.size === 0) threadTimers.delete(tid);
+      }
+      if (simulationDisposed || listeners.size === 0) return;
+      callback();
+    }, delay);
+    simulationTimers.add(timer);
+    for (const tid of threadIds) {
+      let set = threadTimers.get(tid);
+      if (!set) {
+        set = new Set();
+        threadTimers.set(tid, set);
+      }
+      set.add(timer);
+    }
+  }
+  function clearWorkerOwnershipForTurn(ownerId: string, turnId: number) {
+    for (const [workerId, owned] of activeWorkerOwners) {
+      if (owned.ownerId === ownerId && owned.turnId === turnId) {
+        activeWorkerOwners.delete(workerId);
+      }
+    }
+  }
+  function cancelThreadTimers(threadId: string) {
+    const set = threadTimers.get(threadId);
+    if (set) {
+      for (const timer of set) {
+        clearTimeout(timer);
+        simulationTimers.delete(timer);
+      }
+      threadTimers.delete(threadId);
+    }
+    demoActiveTurns.delete(threadId);
+    const activeTurnId = activeTurnIds.get(threadId);
+    if (activeTurnId !== undefined) {
+      activeTurnIds.delete(threadId);
+      clearWorkerOwnershipForTurn(threadId, activeTurnId);
+    }
+  }
+
   let latestSeq = 19079;
   const wikiCommit = "a4f82c19d3e0";
 
@@ -493,17 +550,17 @@ export function createDemoBackend(options?: DemoBackendOptions): DemoBackend {
       role: "assistant",
       visibility: "normal",
       topicId: "top_atlas",
-      text: "**Deadline · Episode 6 cutoff tomorrow**\n\nZero of two invites filled ahead of tomorrow's 8:00 PM cutoff.",
+      text: "**Release cutoff tomorrow**\n\nZero of two release notes filled ahead of tomorrow's 8:00 PM cutoff.",
       monologueNotice: {
         noticeId: "mnt_demo_deadline_t2",
         tier: 2,
         kind: "deadline",
         severity: "warn",
-        title: "Episode 6 cutoff tomorrow",
-        body: "Zero of two invites filled ahead of tomorrow's 8:00 PM cutoff.",
+        title: "Release cutoff tomorrow",
+        body: "Zero of two release notes filled ahead of tomorrow's 8:00 PM cutoff.",
         topicId: "top_atlas",
-        dedupeKey: "ep6-cutoff-demo",
-        nextAction: "Draft an Episode 6 invite nudge",
+        dedupeKey: "release-cutoff-demo",
+        nextAction: "Draft the release-note nudge",
       },
     },
     {
@@ -530,6 +587,7 @@ export function createDemoBackend(options?: DemoBackendOptions): DemoBackend {
       },
     },
   ];
+  latestSeq = ledger.reduce((max, entry) => Math.max(max, entry.seq), 0);
 
   const ledgerTags: Record<number, LedgerTag> = {
     19056: {
@@ -1757,85 +1815,361 @@ Select any sentence in this document to trigger the **floating selection bubble 
     simulateReply(ownerId, text);
   }
 
-  function simulateReply(ownerId: string, promptText: string) {
+  type DemoReplyKind = "worker" | "wiki" | "page" | "design" | "review" | "general";
+
+  function classifyDemoPrompt(prompt: string): DemoReplyKind {
+    const text = prompt.toLowerCase();
+    if (/\b(fork|worker|delegate|audit|benchmark|build)\b/.test(text)) return "worker";
+    if (/\b(wiki|rule|remember|preference)\b/.test(text)) return "wiki";
+    if (/\b(page|doc|spec)\b/.test(text)) return "page";
+    if (/\b(design|prototype)\b/.test(text)) return "design";
+    if (text.includes("review notes")) return "review";
+    return "general";
+  }
+
+  function demoReply(kind: DemoReplyKind, workerTitle: string): string {
+    switch (kind) {
+      case "worker":
+        return `Worker **${workerTitle}** finished the live checks and is ready to land. Open its tab to inspect the tool steps and ledger history.`;
+      case "wiki":
+        return "Created a live Tree Wiki proposal for **Desktop interface rules**. Open **Wiki** to inspect the diff, then approve or reject it in the review surface.";
+      case "page":
+        return 'Open the live Desktop Workbench Spec below. You can edit it, add review notes, and send them back to Main.\n::page{id="pg_desktop_spec" title="Desktop Workbench Spec"}';
+      case "design":
+        return 'Open the live Desktop Shell Studies board below. Select a screen to inspect comments and review pins.\n::design{id="dsn_workbench_v2" screen="scr-main" title="Desktop Shell Studies"}';
+      case "review":
+        return "Received your unified review batch. I queued the edits across Desktop Workbench Spec and Desktop Shell Studies and will update the screen revisions next.";
+      case "general":
+        return 'This is a live Pitchfork workspace. Open a Page or Design below, choose **Wiki** in the left rail for the proposal diff, or use **Cmd+K** for commands and **Cmd+F** to search. You can also ask me to fork a worker, remember a rule, or open a spec or prototype.\n::page{id="pg_desktop_spec" title="Desktop Workbench Spec"}\n::design{id="dsn_workbench_v2" screen="scr-main" title="Desktop Shell Studies"}';
+    }
+  }
+
+  function appendThreadEvent(threadId: string, event: ThreadEvent) {
+    const list = threadEvents[threadId] ?? [];
+    threadEvents[threadId] = [...list, event];
+    emit({ type: "thread_event", threadId, event });
+  }
+
+  function appendMainSummary(text: string) {
+    latestSeq += 1;
+    const entry: LedgerEntry = {
+      seq: latestSeq,
+      id: `ent_${latestSeq}`,
+      actor: "main",
+      createdAt: nowIso(0),
+      refs: [],
+      kind: "message",
+      role: "assistant",
+      text,
+      provider: activeProvider,
+      model: activeModel,
+    };
+    ledger = [...ledger, entry];
+    emit({ type: "ledger_entry", entry });
+  }
+
+  function createSimulatedWorker(promptText: string) {
+    const id = `thr_live_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+    const title = "Live worker audit";
+    const goal = promptText.slice(0, 180);
+    latestSeq += 1;
+    const forkEntry: LedgerEntry = {
+      seq: latestSeq,
+      id: `ent_${latestSeq}`,
+      actor: "main",
+      createdAt: nowIso(0),
+      refs: [],
+      kind: "thread_fork",
+      threadId: id,
+      title,
+      goal,
+      role: "worker",
+      provider: activeProvider,
+      model: activeModel,
+      host: "atlas",
+      cwd: "/workspace/pitchfork",
+    };
+    const record: ThreadRecord = {
+      id,
+      parentId: "main",
+      rootAncestorId: "main",
+      depth: 1,
+      forkRef: `seq:${latestSeq}`,
+      title,
+      goal,
+      role: "worker",
+      status: "active",
+      interactive: false,
+      cwd: "/workspace/pitchfork",
+      host: "atlas",
+      wikiCommit,
+      wikiPaths: ["/projects/pitchfork/index.md"],
+      createdAt: nowIso(0),
+      updatedAt: nowIso(0),
+    };
+    threads[id] = record;
+    threadEvents[id] = [
+      {
+        seq: 1,
+        ts: nowIso(0),
+        kind: "message",
+        actor: "human",
+        text: promptText,
+      },
+      {
+        seq: 2,
+        ts: nowIso(0),
+        kind: "thread_fork",
+        childId: id,
+        role: "worker",
+        title,
+        goal,
+      },
+    ];
+    ledger = [...ledger, forkEntry];
+    emit({ type: "thread_updated", thread: record });
+    emit({ type: "ledger_entry", entry: forkEntry });
+    return record.id;
+  }
+
+  function simulateReply(
+    ownerId: string,
+    promptText: string,
+    options: { forceWorker?: boolean; summarizeMain?: boolean } = {},
+  ) {
+    const kind = options.forceWorker ? "worker" : classifyDemoPrompt(promptText);
+    const workerTitle = threads[ownerId]?.title || "Live worker audit";
+    const summaryReply = demoReply(kind, workerTitle);
+    const selfReply =
+      options.forceWorker && ownerId !== "main"
+        ? "Finished the live checks (read workspace guide, 12 related tests passed). Ready to land."
+        : summaryReply;
+    let createdWorkerId: string | null = null;
+    if (ownerId === "main" && !options.forceWorker && kind === "worker") {
+      createdWorkerId = createSimulatedWorker(promptText);
+    }
+    const targetWorkerId = options.forceWorker && ownerId !== "main" ? ownerId : createdWorkerId;
+    const trackedIds = targetWorkerId ? [ownerId, targetWorkerId] : [ownerId];
+    const isWorkerActive = () => !targetWorkerId || threads[targetWorkerId]?.status === "active";
+    const turnId = nextTurnId++;
+    activeTurnIds.set(ownerId, turnId);
+    if (targetWorkerId) activeWorkerOwners.set(targetWorkerId, { ownerId, turnId });
+
+    const step = (callback: () => void, delay: number) => {
+      scheduleSimulation(
+        () => {
+          if (
+            !demoActiveTurns.has(ownerId) ||
+            activeTurnIds.get(ownerId) !== turnId ||
+            !isWorkerActive()
+          ) {
+            return;
+          }
+          callback();
+        },
+        delay,
+        trackedIds,
+      );
+    };
+
     demoActiveTurns.add(ownerId);
-    const startedAt = nowIso(0);
     emit({
       type: "turn_started",
       ownerId,
       provider: activeProvider,
       model: activeModel,
-      startedAt,
+      startedAt: nowIso(0),
     });
-    const reply = promptText.toLowerCase().includes("review notes")
-      ? "Received your unified review batch. I queued the edits across Desktop Workbench Spec and Desktop Shell Studies and will update the screen revisions next."
-      : `Acknowledged on \`${ownerId}\`: "${promptText.slice(0, 88)}". Everything is synced in the ledger and ready for the next step.`;
-
-    setTimeout(() => {
-      if (!demoActiveTurns.has(ownerId)) return;
+    step(() => {
       emit({
         type: "thinking_delta",
         ownerId,
-        text: "Checking active threads, ledger state, and mounted workbench artifacts...",
+        text:
+          kind === "worker"
+            ? "Reading the workspace, then running focused checks..."
+            : "Checking active threads, ledger state, and mounted workbench artifacts...",
       });
     }, 120);
 
-    setTimeout(() => {
-      if (!demoActiveTurns.has(ownerId)) return;
-      emit({ type: "text_delta", ownerId, text: reply.slice(0, Math.ceil(reply.length / 2)) });
-    }, 320);
-
-    setTimeout(() => {
-      if (!demoActiveTurns.has(ownerId)) return;
-      emit({ type: "text_delta", ownerId, text: reply.slice(Math.ceil(reply.length / 2)) });
-    }, 520);
-
-    setTimeout(() => {
-      if (!demoActiveTurns.has(ownerId)) return;
-      demoActiveTurns.delete(ownerId);
-      if (ownerId === "main") {
-        latestSeq += 1;
-        const entry: LedgerEntry = {
-          seq: latestSeq,
-          id: `ent_${latestSeq}`,
-          actor: "main",
-          createdAt: nowIso(0),
-          refs: [],
-          kind: "message",
-          role: "assistant",
-          text: reply,
-          provider: activeProvider,
-          model: activeModel,
+    if (kind === "worker") {
+      step(() => {
+        const event: ServerEvent = {
+          type: "tool_call",
+          ownerId,
+          callId: "live_read_file",
+          tool: "read_file",
+          input: { path: "/workspace/pitchfork/README.md" },
         };
-        ledger = [...ledger, entry];
-        emit({ type: "ledger_entry", entry });
-      } else {
-        const list = threadEvents[ownerId] ?? [];
-        const nextSeq = (list[list.length - 1]?.seq ?? 0) + 1;
-        const ev: ThreadEvent = {
-          seq: nextSeq,
+        emit(event);
+        if (targetWorkerId) {
+          appendThreadEvent(targetWorkerId, {
+            seq: (threadEvents[targetWorkerId]?.length ?? 0) + 1,
+            ts: nowIso(0),
+            kind: "tool_call",
+            callId: "live_read_file",
+            tool: "read_file",
+            input: { path: "/workspace/pitchfork/README.md" },
+          });
+        }
+      }, 240);
+      step(() => {
+        const event: ServerEvent = {
+          type: "tool_result",
+          ownerId,
+          callId: "live_read_file",
+          tool: "read_file",
+          ok: true,
+          summary: "Read workspace guide",
+          output: "Workspace guide loaded.",
+        };
+        emit(event);
+        if (targetWorkerId) {
+          appendThreadEvent(targetWorkerId, {
+            seq: (threadEvents[targetWorkerId]?.length ?? 0) + 1,
+            ts: nowIso(0),
+            kind: "tool_result",
+            callId: "live_read_file",
+            tool: "read_file",
+            ok: true,
+            summary: "Read workspace guide",
+            output: "Workspace guide loaded.",
+          });
+        }
+      }, 420);
+      step(() => {
+        const event: ServerEvent = {
+          type: "tool_call",
+          ownerId,
+          callId: "live_run_tests",
+          tool: "run_tests",
+          input: { command: "pnpm test --related" },
+        };
+        emit(event);
+        if (targetWorkerId) {
+          appendThreadEvent(targetWorkerId, {
+            seq: (threadEvents[targetWorkerId]?.length ?? 0) + 1,
+            ts: nowIso(0),
+            kind: "tool_call",
+            callId: "live_run_tests",
+            tool: "run_tests",
+            input: { command: "pnpm test --related" },
+          });
+        }
+      }, 660);
+      step(() => {
+        const event: ServerEvent = {
+          type: "tool_result",
+          ownerId,
+          callId: "live_run_tests",
+          tool: "run_tests",
+          ok: true,
+          summary: "12 related tests passed",
+          output: "12 tests passed; no failures.",
+        };
+        emit(event);
+        if (targetWorkerId) {
+          appendThreadEvent(targetWorkerId, {
+            seq: (threadEvents[targetWorkerId]?.length ?? 0) + 1,
+            ts: nowIso(0),
+            kind: "tool_result",
+            callId: "live_run_tests",
+            tool: "run_tests",
+            ok: true,
+            summary: "12 related tests passed",
+            output: "12 tests passed; no failures.",
+          });
+        }
+      }, 920);
+    } else if (kind === "wiki") {
+      step(() => {
+        const proposal: WikiProposalRecord = {
+          id: `prop_live_${Date.now().toString(36)}`,
+          threadId: ownerId,
+          path: "/projects/pitchfork/desktop.md",
+          action: "upsert",
+          reason: "Remember the live interface review preference.",
+          diffText:
+            "@@ -8,3 +8,4 @@\n ## Rules\n+## Live interface reviews\n+- Keep interactive demos backed by real application state.\n",
+          status: "pending",
+          createdAt: nowIso(0),
+        };
+        proposals = [proposal, ...proposals];
+        emit({ type: "wiki_proposal_created", proposal });
+        emit({ type: "inbox_updated" });
+        emit({ type: "status_board_updated" });
+      }, 280);
+    }
+
+    const streamAt = kind === "worker" ? 1120 : 320;
+    step(() => {
+      emit({
+        type: "text_delta",
+        ownerId,
+        text: selfReply.slice(0, Math.ceil(selfReply.length / 2)),
+      });
+    }, streamAt);
+    step(() => {
+      emit({ type: "text_delta", ownerId, text: selfReply.slice(Math.ceil(selfReply.length / 2)) });
+    }, streamAt + 180);
+
+    const finishAt = kind === "worker" ? 1500 : 820;
+    step(() => {
+      demoActiveTurns.delete(ownerId);
+      if (activeTurnIds.get(ownerId) === turnId) {
+        activeTurnIds.delete(ownerId);
+        clearWorkerOwnershipForTurn(ownerId, turnId);
+      }
+      if (targetWorkerId) {
+        const owned = activeWorkerOwners.get(targetWorkerId);
+        if (owned?.turnId === turnId) activeWorkerOwners.delete(targetWorkerId);
+      }
+      if (ownerId !== "main") {
+        appendThreadEvent(ownerId, {
+          seq: (threadEvents[ownerId]?.length ?? 0) + 1,
           ts: nowIso(0),
           kind: "message",
           actor: "assistant",
-          text: reply,
-        };
-        threadEvents[ownerId] = [...list, ev];
-        emit({ type: "thread_event", threadId: ownerId, event: ev });
+          text: selfReply,
+        });
+      }
+      if (
+        ownerId === "main" ||
+        (options.summarizeMain === true && threads[ownerId]?.parentId === "main")
+      ) {
+        appendMainSummary(summaryReply);
+      }
+      if (targetWorkerId) {
+        const current = threads[targetWorkerId];
+        if (current && current.status === "active") {
+          const ready: ThreadRecord = {
+            ...current,
+            status: "ready_to_land",
+            landSummary: "Workspace audit passed; 12 related tests passed.",
+            updatedAt: nowIso(0),
+          };
+          threads[targetWorkerId] = ready;
+          emit({ type: "thread_updated", thread: ready });
+          emit({ type: "status_board_updated" });
+        }
       }
       emit({ type: "turn_finished", ownerId, status: "completed" });
       if (autoAdvance && (demoQueues[ownerId]?.length ?? 0) > 0) {
         const next = demoQueues[ownerId]?.shift();
         if (!next) return;
         emitDemoQueue(ownerId);
-        setTimeout(() => {
-          dispatchDemoMessage(ownerId, next.text, {
-            ...(next.replyToEntryId ? { replyToEntryId: next.replyToEntryId } : {}),
-            ...(next.quotedText ? { quotedText: next.quotedText } : {}),
-            ...(next.topicId ? { topicId: next.topicId } : {}),
-          });
-        }, 25);
+        scheduleSimulation(
+          () => {
+            dispatchDemoMessage(ownerId, next.text, {
+              ...(next.replyToEntryId ? { replyToEntryId: next.replyToEntryId } : {}),
+              ...(next.quotedText ? { quotedText: next.quotedText } : {}),
+              ...(next.topicId ? { topicId: next.topicId } : {}),
+            });
+          },
+          25,
+          [ownerId],
+        );
       }
-    }, 760);
+    }, finishAt);
   }
 
   const transport: Transport = {
@@ -2491,6 +2825,11 @@ Select any sentence in this document to trigger the **floating selection bubble 
           ? decodeURIComponent(p.split("/")[4] ?? "main")
           : "main";
         demoActiveTurns.delete(owner);
+        const interruptedTurnId = activeTurnIds.get(owner);
+        if (interruptedTurnId !== undefined) {
+          activeTurnIds.delete(owner);
+          clearWorkerOwnershipForTurn(owner, interruptedTurnId);
+        }
         emit({ type: "turn_finished", ownerId: owner, status: "interrupted" });
         return json({ ok: true });
       }
@@ -2520,6 +2859,7 @@ Select any sentence in this document to trigger the **floating selection bubble 
         const id = `thr_br_${Date.now().toString(36)}`;
         const title = String(body.title || body.prompt || "New branch").slice(0, 44);
         const goal = String(body.goal || body.prompt || "Explore from Main");
+        const role = body.role === "worker" ? "worker" : "supervisor";
         const rec: ThreadRecord = {
           id,
           parentId: "main",
@@ -2528,9 +2868,9 @@ Select any sentence in this document to trigger the **floating selection bubble 
           forkRef: `seq:${latestSeq}`,
           title,
           goal,
-          role: "supervisor",
+          role,
           status: "active",
-          interactive: true,
+          interactive: role === "supervisor",
           cwd: "/workspace/pitchfork",
           host: "atlas",
           wikiCommit,
@@ -2553,7 +2893,7 @@ Select any sentence in this document to trigger the **floating selection bubble 
           threadId: id,
           title,
           goal,
-          role: "supervisor",
+          role,
           provider: activeProvider,
           model: activeModel,
           host: "atlas",
@@ -2561,7 +2901,12 @@ Select any sentence in this document to trigger the **floating selection bubble 
         ledger = [...ledger, entry];
         emit({ type: "thread_updated", thread: rec });
         emit({ type: "ledger_entry", entry });
-        if (body.prompt) simulateReply(id, String(body.prompt));
+        if (body.prompt) {
+          simulateReply(id, String(body.prompt), {
+            forceWorker: role === "worker",
+            summarizeMain: role === "worker",
+          });
+        }
         return json({ thread: rec });
       }
 
@@ -2619,6 +2964,19 @@ Select any sentence in this document to trigger the **floating selection bubble 
             sealedAt: nowIso(0),
           };
           threads[id] = updated;
+          cancelThreadTimers(id);
+          const owned = activeWorkerOwners.get(id);
+          activeWorkerOwners.delete(id);
+          if (
+            owned &&
+            demoActiveTurns.has(owned.ownerId) &&
+            activeTurnIds.get(owned.ownerId) === owned.turnId
+          ) {
+            demoActiveTurns.delete(owned.ownerId);
+            activeTurnIds.delete(owned.ownerId);
+            clearWorkerOwnershipForTurn(owned.ownerId, owned.turnId);
+            emit({ type: "turn_finished", ownerId: owned.ownerId, status: "interrupted" });
+          }
           emit({ type: "thread_updated", thread: updated });
           return json({ thread: updated });
         }
@@ -3330,10 +3688,19 @@ Select any sentence in this document to trigger the **floating selection bubble 
   return {
     transport,
     subscribe(listener) {
+      simulationDisposed = false;
       listeners.add(listener);
       return {
         close() {
           listeners.delete(listener);
+          if (listeners.size > 0) return;
+          simulationDisposed = true;
+          demoActiveTurns.clear();
+          activeTurnIds.clear();
+          threadTimers.clear();
+          activeWorkerOwners.clear();
+          for (const timer of simulationTimers) clearTimeout(timer);
+          simulationTimers.clear();
         },
       };
     },

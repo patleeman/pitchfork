@@ -1,6 +1,7 @@
 import type { ReviewNote } from "../api";
 import { FkdClient } from "../api";
 import { isMonologueThread } from "../core";
+import { embedThemeFromSearch } from "../embed";
 import type { AppearancePrefs, BenchSide, ReactionsPrefs, ThemeId } from "../prefs";
 import { loadPrefs, type Prefs, savePrefs } from "../prefs";
 import { createStore } from "../store";
@@ -187,6 +188,8 @@ export function effectiveTopicFilters(
 }
 
 const prefs: Prefs = loadPrefs();
+const initialEmbedTheme =
+  typeof window !== "undefined" ? embedThemeFromSearch(window.location.search) : null;
 
 export const turnsStore = createStore<TurnsState>({
   turns: {},
@@ -256,7 +259,7 @@ export const ui = createStore<UiState>({
   jump: null,
   drafts: [],
   settingsSection: null,
-  theme: prefs.theme,
+  theme: initialEmbedTheme ?? prefs.theme,
   appearance: prefs.appearance ?? null,
   themePreview: null,
   reactions: prefs.reactions,

@@ -49,6 +49,7 @@ import {
   refreshAudioInputDevices,
   setSelectedDictationDevice,
 } from "../lib/dictation";
+import { isEmbedRequest } from "../lib/embed";
 import { LOOPBACK_URL } from "../lib/prefs";
 import { DEFAULT_EMOJI_ITEMS, MAX_EMOJI_REACTIONS, parseEmojiReactions } from "../lib/reactions";
 import { useStore } from "../lib/store";
@@ -904,7 +905,13 @@ export function SettingsTab(_props: TabProps) {
 
   const rawValidationError = useMemo(() => (rawJson ? validateJsonc(rawJson) : null), [rawJson]);
 
+  const embedMode = isEmbedRequest();
+
   const runTest = async () => {
+    if (embedMode) {
+      setTestResult("Disabled in interactive demo preview");
+      return;
+    }
     setTesting(true);
     setTestResult("");
     try {
@@ -918,6 +925,7 @@ export function SettingsTab(_props: TabProps) {
   };
 
   const applyConnection = async () => {
+    if (embedMode) return;
     const ok = await attempt("Save connection failed", () => saveConnection(serverUrl, token));
     if (ok !== undefined) {
       setRecentHosts(getPrefs().recentHosts);
@@ -2351,17 +2359,31 @@ export function SettingsTab(_props: TabProps) {
                 <Button
                   variant="outline"
                   size="sm"
-                  disabled={testing}
+                  disabled={testing || embedMode}
                   onClick={() => void runTest()}
                 >
                   <RefreshCw className={cn("size-3", testing && "animate-spin")} />
-                  <span>{testing ? "Testing…" : "Test Connection"}</span>
+                  <span>
+                    {embedMode ? "Demo preview" : testing ? "Testing…" : "Test Connection"}
+                  </span>
                 </Button>
-                <Button variant="default" size="sm" onClick={() => void applyConnection()}>
+                <Button
+                  variant="default"
+                  size="sm"
+                  disabled={embedMode}
+                  onClick={() => void applyConnection()}
+                >
                   <Plug className="size-3" />
                   <span>Save &amp; Connect</span>
                 </Button>
-                {testResult && <span className="text-xs text-muted-foreground">{testResult}</span>}
+                {embedMode && (
+                  <span className="text-xs text-muted-foreground">
+                    Live host connections are disabled in embedded demo mode.
+                  </span>
+                )}
+                {!embedMode && testResult && (
+                  <span className="text-xs text-muted-foreground">{testResult}</span>
+                )}
               </div>
 
               {/* Inline expandable Pair mobile QR flow */}

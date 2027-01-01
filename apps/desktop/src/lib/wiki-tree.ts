@@ -11,6 +11,7 @@
 // - A bare subfolder renders as a collapsible row with a humanized title.
 // - Nesting works at arbitrary depth.
 
+import { isEmbedRequest } from "./embed";
 import type { WikiTreeEntry } from "./types";
 
 export interface WikiTreeNode {
@@ -318,14 +319,19 @@ export function applyWikiFolderRowActivate(
 export const WIKI_COLLAPSED_SECTIONS_STORAGE_KEY = "pitchfork.desktop.wiki.collapsedSections";
 
 /** Reads persisted collapsed top-level Wiki section keys from storage. */
-export function readCollapsedWikiSections(
-  storage: Pick<Storage, "getItem"> | undefined = typeof localStorage !== "undefined"
-    ? localStorage
-    : undefined,
-): ReadonlySet<string> {
-  if (!storage) return new Set();
+export function readCollapsedWikiSections(storage?: Pick<Storage, "getItem">): ReadonlySet<string> {
+  if (storage === undefined && isEmbedRequest()) return new Set();
+  let target = storage;
+  if (target === undefined) {
+    try {
+      target = typeof localStorage !== "undefined" ? localStorage : undefined;
+    } catch {
+      return new Set();
+    }
+  }
+  if (!target) return new Set();
   try {
-    const raw = storage.getItem(WIKI_COLLAPSED_SECTIONS_STORAGE_KEY);
+    const raw = target.getItem(WIKI_COLLAPSED_SECTIONS_STORAGE_KEY);
     if (!raw) return new Set();
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return new Set();
@@ -339,13 +345,20 @@ export function readCollapsedWikiSections(
 /** Persists collapsed top-level Wiki section keys to storage. */
 export function writeCollapsedWikiSections(
   sections: ReadonlySet<string>,
-  storage: Pick<Storage, "setItem"> | undefined = typeof localStorage !== "undefined"
-    ? localStorage
-    : undefined,
+  storage?: Pick<Storage, "setItem">,
 ): void {
-  if (!storage) return;
+  if (storage === undefined && isEmbedRequest()) return;
+  let target = storage;
+  if (target === undefined) {
+    try {
+      target = typeof localStorage !== "undefined" ? localStorage : undefined;
+    } catch {
+      return;
+    }
+  }
+  if (!target) return;
   try {
-    storage.setItem(WIKI_COLLAPSED_SECTIONS_STORAGE_KEY, JSON.stringify([...sections].sort()));
+    target.setItem(WIKI_COLLAPSED_SECTIONS_STORAGE_KEY, JSON.stringify([...sections].sort()));
   } catch (err) {
     console.debug("writeCollapsedWikiSections failed:", err);
   }

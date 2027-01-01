@@ -18,6 +18,7 @@ import {
   type UiState,
   ui,
 } from "./app";
+import { isEmbedRequest, wantsDemoMode } from "./embed";
 import { browserEvalJs, browserScreenshot, parseFileTabRef, validateBrowserUrl } from "./native";
 
 export const MAX_SELECTION_TEXT_CHARS = 2_000;
@@ -832,7 +833,7 @@ export async function handleClientRpcRequest(
 
 function isDemoQuery(): boolean {
   try {
-    return new URLSearchParams(window.location.search).get("demo") === "1";
+    return wantsDemoMode(window.location.search);
   } catch {
     return false;
   }
@@ -840,6 +841,9 @@ function isDemoQuery(): boolean {
 
 function getOrCreateClientId(): string {
   const key = "pitchfork.desktop.workbenchClientId";
+  if (isEmbedRequest()) {
+    return `embed_${Math.random().toString(36).slice(2, 8)}`;
+  }
   try {
     const existing = localStorage.getItem(key);
     if (existing?.trim()) return existing.trim();
