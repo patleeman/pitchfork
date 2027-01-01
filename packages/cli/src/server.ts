@@ -70,6 +70,7 @@ import type { WebSocket } from "ws";
 import { WebSocketServer } from "ws";
 import { parseActivity, readInboxCompat } from "./attention-compat.js";
 import type { PitchforkDaemonConfig } from "./config.js";
+import { isLoopbackHost } from "./config.js";
 import {
   daemonSocketPath,
   discoverRunningDaemon,
@@ -614,6 +615,20 @@ export function createDefaultProviderRegistry(config: PitchforkDaemonConfig): Pr
 }
 
 /**
+ * Fail-closed bind guard: a non-loopback host (0.0.0.0, ::, LAN/tailnet IPs) may only
+ * bind when an API token is configured, or when the explicit unsafe escape hatch is on.
+ * Loopback binds stay zero-friction without a token.
+ */
+export function assertDaemonBindAllowed(config: PitchforkDaemonConfig): void {
+  if (isLoopbackHost(config.host)) return;
+  if (config.apiToken?.trim()) return;
+  if (config.allowUnauthenticatedNetwork === true) return;
+  throw new Error(
+    `Refusing to bind fkd on non-loopback host '${config.host}' without an API token. Set PITCHFORK_API_TOKEN or PITCHFORK_API_TOKEN_FILE (a non-empty token file), bind 127.0.0.1/::1/localhost, or pass --unsafe-allow-unauthenticated-network (PITCHFORK_UNSAFE_ALLOW_UNAUTHENTICATED_NETWORK=1) only for local testing.`,
+  );
+}
+
+/**
  * Boots `fkd`: headless HTTP REST API, `/mcp` JSON-RPC server, `/api/ws` live stream,
  * and `/hosts/ws` outbound remote provider bridge.
  */
@@ -621,6 +636,7 @@ export async function startPitchforkDaemon(
   options: StartPitchforkDaemonOptions,
 ): Promise<PitchforkDaemon> {
   const { config } = options;
+  assertDaemonBindAllowed(config);
   const startedAt = new Date().toISOString();
 
   if (options.registerDiscovery) {
@@ -1296,7 +1312,9 @@ export async function startPitchforkDaemon(
 
   const isAuthorized = (req: IncomingMessage, url: URL, allowQueryToken = false): boolean => {
     if (!config.apiToken) {
-      return true;
+      // Defense in depth: a non-loopback bind without a token must never silently
+      // permit unauthenticated requests, even if the bind guard was bypassed.
+      return isLoopbackHost(config.host) || config.allowUnauthenticatedNetwork === true;
     }
     const token = extractBearer(req, url, allowQueryToken);
     return token !== null && constantTimeTokenMatch(config.apiToken, token);

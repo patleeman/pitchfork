@@ -21,6 +21,7 @@ async function main(): Promise<void> {
   let port: number | undefined;
   let defaultProvider: string | undefined;
   let defaultModel: string | undefined;
+  let unsafeAllowUnauthenticatedNetwork = false;
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
@@ -29,6 +30,8 @@ async function main(): Promise<void> {
     else if (arg === "--port" && args[i + 1]) port = Number(args[++i]!);
     else if (arg === "--provider" && args[i + 1]) defaultProvider = args[++i]!;
     else if (arg === "--model" && args[i + 1]) defaultModel = args[++i]!;
+    else if (arg === "--unsafe-allow-unauthenticated-network")
+      unsafeAllowUnauthenticatedNetwork = true;
   }
 
   const config = loadDaemonConfig({
@@ -37,6 +40,7 @@ async function main(): Promise<void> {
     ...(port !== undefined ? { port } : {}),
     ...(defaultProvider !== undefined ? { defaultProvider } : {}),
     ...(defaultModel !== undefined ? { defaultModel } : {}),
+    ...(unsafeAllowUnauthenticatedNetwork ? { allowUnauthenticatedNetwork: true } : {}),
   });
 
   let closing = false;

@@ -7,7 +7,6 @@ import { isProposalId, type PitchforkClient } from "@pitchfork/core";
 import { openDataStore } from "@pitchfork/store";
 import { GitWikiStore } from "@pitchfork/wiki";
 import { createHttpPitchforkClient, startEmbeddedPitchforkClient } from "./client.js";
-import { launchRexClient } from "./rex.js";
 import { loadDaemonConfig } from "./config.js";
 import {
   daemonHttpPost,
@@ -28,6 +27,7 @@ import {
   type PairingTransport,
   renderTerminalQr,
 } from "./pair.js";
+import { launchRexClient } from "./rex.js";
 import { runStdioRpcServer } from "./rpc.js";
 import { startPitchforkDaemon } from "./server.js";
 import { parseSettingsJsonc, SettingsStore } from "./settings.js";
@@ -43,6 +43,7 @@ interface CommonFlags {
   readonly token?: string;
   readonly host?: string;
   readonly port?: number;
+  readonly unsafeAllowUnauthenticatedNetwork: boolean;
   readonly embedded: boolean;
   readonly demo: boolean;
   readonly theme?: string;
@@ -74,6 +75,7 @@ function parseFlags(argv: readonly string[]): CommonFlags {
   let json = false;
   let follow = false;
   let whenIdle = false;
+  let unsafeAllowUnauthenticatedNetwork = false;
   let now = false;
   let waitForWorkers = true;
   let delayMs: number | undefined;
@@ -106,6 +108,8 @@ function parseFlags(argv: readonly string[]): CommonFlags {
     else if (arg === "--theme" && argv[i + 1]) theme = argv[++i]!;
     else if (arg === "--json") json = true;
     else if (arg === "-f" || arg === "--follow") follow = true;
+    else if (arg === "--unsafe-allow-unauthenticated-network")
+      unsafeAllowUnauthenticatedNetwork = true;
     else if (arg === "--when-idle") whenIdle = true;
     else if (arg === "--now") now = true;
     else if (arg === "--no-wait-workers") waitForWorkers = false;
@@ -140,6 +144,7 @@ function parseFlags(argv: readonly string[]): CommonFlags {
     ...(host !== undefined ? { host } : {}),
     ...(port !== undefined ? { port } : {}),
     ...(lines !== undefined ? { lines } : {}),
+    unsafeAllowUnauthenticatedNetwork,
   };
 }
 
@@ -431,6 +436,7 @@ async function handleHostOrTerminalCommand(
     whenIdle: false,
     now: false,
     waitForWorkers: true,
+    unsafeAllowUnauthenticatedNetwork: false,
     positional,
     passthroughArgs: [],
     ...(dataDir !== undefined ? { dataDir } : {}),
@@ -1120,6 +1126,7 @@ async function runCli(argv: readonly string[]): Promise<void> {
       ...(flags.port !== undefined ? { port: flags.port } : {}),
       ...(flags.provider !== undefined ? { defaultProvider: flags.provider } : {}),
       ...(flags.model !== undefined ? { defaultModel: flags.model } : {}),
+      ...(flags.unsafeAllowUnauthenticatedNetwork ? { allowUnauthenticatedNetwork: true } : {}),
     });
     const daemon = await startPitchforkDaemon({ config, registerDiscovery: true });
     process.stdout.write(

@@ -14,6 +14,8 @@ export interface PitchforkDaemonConfig {
   readonly host: string;
   readonly port: number;
   readonly apiToken?: string;
+  /** Explicit escape hatch: allow a non-loopback bind without an API token. Default false (fail closed). */
+  readonly allowUnauthenticatedNetwork?: boolean;
   readonly allowedOrigins?: readonly string[];
   readonly desktopDistDir?: string;
   readonly mcpPublicUrl?: string;
@@ -34,17 +36,62 @@ export function defaultDataDir(): string {
 
 export const DEFAULT_DAEMON_PORT = 0;
 
+const CANONICAL_DECIMAL_OCTET = /^(0|[1-9]\d{0,2})$/;
+
+function isLoopbackIPv4(address: string): boolean {
+  const parts = address.split(".");
+  if (parts.length !== 4) return false;
+  const octets: number[] = [];
+  for (const part of parts) {
+    if (!CANONICAL_DECIMAL_OCTET.test(part)) return false;
+    const value = Number(part);
+    if (!Number.isInteger(value) || value < 0 || value > 255) return false;
+    octets.push(value);
+  }
+  return octets[0] === 127;
+}
+
+export function isLoopbackHost(host: string): boolean {
+  const clean = host
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "");
+  if (clean === "::1" || clean === "localhost") return true;
+  if (isLoopbackIPv4(clean)) return true;
+  // IPv4-mapped IPv6 form: only the dotted 127.0.0.0/8 form counts.
+  if (clean.startsWith("::ffff:")) return isLoopbackIPv4(clean.slice("::ffff:".length));
+  return false;
+}
+
+export function parseUnauthenticatedNetworkEnv(value: string | undefined): boolean {
+  const clean = value?.trim().toLowerCase();
+  return clean === "1" || clean === "true" || clean === "yes";
+}
+
 function readTokenSecret(): string | undefined {
   const inline = process.env["PITCHFORK_API_TOKEN"]?.trim();
-  if (inline) {
-    return inline;
-  }
   const tokenFile = process.env["PITCHFORK_API_TOKEN_FILE"]?.trim();
-  if (tokenFile && fs.existsSync(tokenFile)) {
-    const content = fs.readFileSync(tokenFile, "utf8").trim();
-    if (content.length > 0) return content;
+  let fileContent: string | undefined;
+  if (tokenFile) {
+    // Fail closed: an explicitly configured token file must be readable and non-empty.
+    // Never silently fall back to unauthenticated mode when the operator set it.
+    let content: string;
+    try {
+      content = fs.readFileSync(tokenFile, "utf8").trim();
+    } catch (err) {
+      throw new Error(
+        `PITCHFORK_API_TOKEN_FILE is set to '${tokenFile}' but the file could not be read (${err instanceof Error ? err.message : String(err)}). Fix the file or unset PITCHFORK_API_TOKEN_FILE; refusing to start without an API token.`,
+      );
+    }
+    if (content.length === 0) {
+      throw new Error(
+        `PITCHFORK_API_TOKEN_FILE is set to '${tokenFile}' but the file is empty. Write a non-empty token into the file or unset PITCHFORK_API_TOKEN_FILE; refusing to start without an API token.`,
+      );
+    }
+    fileContent = content;
   }
-  return undefined;
+  if (inline) return inline;
+  return fileContent;
 }
 
 /**
@@ -69,6 +116,9 @@ export function loadDaemonConfig(
         ? Number(envPort)
         : (disk.daemon?.port ?? DEFAULT_DAEMON_PORT);
   const apiToken = overrides.apiToken ?? readTokenSecret();
+  const allowUnauthenticatedNetwork =
+    overrides.allowUnauthenticatedNetwork ??
+    parseUnauthenticatedNetworkEnv(process.env["PITCHFORK_UNSAFE_ALLOW_UNAUTHENTICATED_NETWORK"]);
   const envAllowedOrigins = process.env["PITCHFORK_ALLOWED_ORIGINS"]
     ?.split(",")
     .map((x) => x.trim())
@@ -113,6 +163,7 @@ export function loadDaemonConfig(
       overrides.maxDescendantsPerTree ?? disk.runtime?.maxDescendantsPerTree ?? 32,
     sshHosts: overrides.sshHosts ?? disk.sshHosts ?? {},
     ...(apiToken !== undefined ? { apiToken } : {}),
+    ...(allowUnauthenticatedNetwork ? { allowUnauthenticatedNetwork } : {}),
     ...(allowedOrigins !== undefined && allowedOrigins.length > 0 ? { allowedOrigins } : {}),
     ...(desktopDistDir !== undefined ? { desktopDistDir } : {}),
     ...(defaultModel !== undefined ? { defaultModel } : {}),
