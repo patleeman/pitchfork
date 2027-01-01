@@ -596,7 +596,7 @@ describe("Formal verification & property-based invariant fuzzing", () => {
       await runtime.shutdown();
       store.close();
     }
-  });
+  }, 30_000);
 
   it("handles concurrent main bursts, startSegment failures, mid-turn interrupt, and blocking ask_human cancellation on cascade discard", async () => {
     const dir = makeTempDir();

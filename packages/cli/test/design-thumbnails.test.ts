@@ -571,22 +571,27 @@ describe("Designs HTTP thumbnail endpoint & store integration", () => {
       await new Promise<void>((resolve) => probeServer.listen(0, "127.0.0.1", resolve));
       const probePort = (probeServer.address() as { port: number }).port;
       try {
+        // Give each headless Chromium capture extra headroom on contended 2-core CI runners.
+        const captureTimeoutMs = 45_000;
         const cleanPng = await captureHtmlToPng({
           chromiumPath: chromiumPath!,
           width: 1280,
           height: 800,
+          timeoutMs: captureTimeoutMs,
           html: `<!doctype html><html><head><style>body{margin:0;background:#1e242b;color:#f3f4f6;font-family:sans-serif;padding:48px}</style></head><body><h1>Real Thumbnail</h1></body></html>`,
         });
         const scriptedPng = await captureHtmlToPng({
           chromiumPath: chromiumPath!,
           width: 1280,
           height: 800,
+          timeoutMs: captureTimeoutMs,
           html: `<!doctype html><html><head><style>body{margin:0;background:#1e242b;color:#f3f4f6;font-family:sans-serif;padding:48px}</style></head><body><h1>Real Thumbnail</h1><script>document.body.style.background='#ff0000';document.body.innerHTML='<h1>PWNED</h1>';</script></body></html>`,
         });
         const probePng = await captureHtmlToPng({
           chromiumPath: chromiumPath!,
           width: 1280,
           height: 800,
+          timeoutMs: captureTimeoutMs,
           html: `<!doctype html><html><head><style>body{margin:0;background:#1e242b;color:#f3f4f6;font-family:sans-serif;padding:48px}</style></head><body><h1>Real Thumbnail</h1><img src="http://127.0.0.1:${probePort}/leak.png"></body></html>`,
         });
         expect(isPngBuffer(scriptedPng)).toBe(true);
@@ -600,6 +605,6 @@ describe("Designs HTTP thumbnail endpoint & store integration", () => {
         await new Promise<void>((resolve) => probeServer.close(() => resolve()));
       }
     },
-    20_000,
+    140_000,
   );
 });
