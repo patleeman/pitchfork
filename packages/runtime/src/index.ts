@@ -3,6 +3,7 @@ export * from "./config.js";
 export * from "./decision-providers.js";
 export * from "./engine.js";
 export * from "./extensions.js";
+export * from "./extension-manifest.js";
 export * from "./hooks.js";
 export * from "./hydration.js";
 export * from "./mcp.js";

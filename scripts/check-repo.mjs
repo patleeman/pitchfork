@@ -9,6 +9,7 @@ const layers = new Map([
   ["store", 1],
   ["wiki", 1],
   ["providers", 1],
+  ["sdk", 1],
   ["runtime", 2],
   ["cli", 3],
 ]);

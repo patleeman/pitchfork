@@ -19,7 +19,8 @@
     "@pitchfork/wiki": "workspace:*"
   },
   "devDependencies": {
-    "@pitchfork/providers": "workspace:*"
+    "@pitchfork/providers": "workspace:*",
+    "@pitchfork/sdk": "workspace:*"
   },
   "scripts": {
     "build": "tsc -b",

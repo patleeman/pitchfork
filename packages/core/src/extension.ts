@@ -9,6 +9,13 @@
  * Extensions declare structured `views`, `actions`, `commands`, and MCP `tools` on the
  * daemon rather than coupling to a single UI toolkit.
  */
+import type {
+  AttentionAction,
+  AttentionItem,
+  AttentionKind,
+  AttentionOption,
+  AttentionStatus,
+} from "./attention.js";
 import type { SettingFieldSchema } from "./settings.js";
 
 export type ExtensionActionFieldKind =
@@ -273,4 +280,157 @@ export interface ExtensionInboxItem {
   readonly timestamp?: string;
   readonly meta?: Readonly<Record<string, unknown>>;
   readonly actions?: readonly ExtensionViewActionDef[];
+}
+
+/** Canonical capability identifiers declared in `pitchfork.json` (Extension System v1 §8). */
+export type ExtensionCapability =
+  | "tools:mcp"
+  | "hooks:runtime"
+  | "attention:write"
+  | "sqlite:local"
+  | "settings:own"
+  | "routes:private"
+  | "routes:public"
+  | "services:background"
+  | "providers:register"
+  | "decision:register"
+  | "ai:register"
+  | "ui:web-panel"
+  | "ui:slots"
+  | "themes:register"
+  | "network:outbound"
+  | "secrets:request";
+
+/** `pitchfork.json` contributes block (declarative surfaces an extension claims). */
+export interface PitchforkManifestContributes {
+  readonly commands?: readonly ExtensionCommandDescriptor[];
+  readonly views?: readonly ExtensionViewDescriptor[];
+  readonly panels?: readonly ExtensionWebPanelDescriptor[];
+  readonly workbenchTabs?: readonly {
+    readonly id: string;
+    readonly title: string;
+    readonly tier?: "declarative" | "web-panel";
+  }[];
+  readonly slots?: readonly string[];
+  readonly settings?: boolean;
+  readonly hooks?: readonly string[];
+  readonly providers?: readonly string[];
+  readonly decisionProviders?: readonly string[];
+}
+
+/** Public `pitchfork.json` manifest for directory extensions. */
+export interface PitchforkExtensionManifest {
+  readonly $schema?: string;
+  readonly id: string;
+  readonly name: string;
+  readonly version: string;
+  readonly description: string;
+  readonly minPitchforkVersion?: string;
+  readonly entry?: string;
+  readonly capabilities?: readonly string[];
+  readonly contributes?: PitchforkManifestContributes;
+  readonly skills?: readonly string[];
+  readonly icons?: Readonly<Record<string, string>>;
+  readonly themes?: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly tokens: string;
+  }[];
+  readonly configSchema?: Readonly<Record<string, unknown>>;
+  readonly marketplace?: {
+    readonly category?: string;
+    readonly keywords?: readonly string[];
+    readonly screenshots?: readonly string[];
+  };
+}
+
+/** Tier-B sandboxed Desktop web panel descriptor. */
+export interface ExtensionWebPanelDescriptor {
+  readonly id: string;
+  readonly title: string;
+  readonly description?: string;
+  /** Relative asset path inside the extension directory (validated, no traversal). */
+  readonly asset: string;
+  readonly fallbackViewId?: string;
+  readonly connectDomains?: readonly string[];
+}
+
+/** Structured CLI command option for `defineCommand` (SDK helper). */
+export interface ExtensionCliCommandOption {
+  readonly name: string;
+  readonly description?: string;
+  readonly type?: "string" | "number" | "boolean";
+  readonly required?: boolean;
+  readonly default?: string | number | boolean;
+}
+
+export interface ExtensionCliCommandSpec {
+  readonly name: string;
+  readonly description: string;
+  readonly usage?: string;
+  readonly options?: readonly ExtensionCliCommandOption[];
+  readonly aliases?: readonly string[];
+  readonly stdin?: boolean;
+  readonly json?: boolean;
+  readonly run: (
+    args: readonly string[],
+  ) => Promise<ExtensionCommandResult> | ExtensionCommandResult;
+}
+
+export interface ExtensionCliCommandRegistration {
+  readonly descriptor: ExtensionCommandDescriptor;
+  readonly handler: (
+    args: readonly string[],
+  ) => Promise<ExtensionCommandResult> | ExtensionCommandResult;
+  readonly spec?: ExtensionCliCommandSpec;
+}
+
+/** Snapshot of everything an extension has contributed to the host. */
+export interface ExtensionContributions {
+  readonly extensionId: string;
+  readonly views: readonly ExtensionViewDescriptor[];
+  readonly panels: readonly ExtensionWebPanelDescriptor[];
+  readonly commands: readonly ExtensionCommandDescriptor[];
+  readonly tools: readonly ExtensionToolDescriptor[];
+  readonly decisionProviders: readonly DecisionModelProvider[];
+  readonly routes: readonly {
+    readonly method: string;
+    readonly path: string;
+    readonly public?: boolean;
+  }[];
+}
+
+/** Input for `api.attention.create` (auto-scoped to the owning extension). */
+export interface ExtensionAttentionCreateInput {
+  readonly kind: AttentionKind;
+  readonly title: string;
+  readonly body?: string;
+  readonly options?: readonly (string | AttentionOption)[];
+  readonly action?: AttentionAction;
+  readonly blocking?: boolean;
+  readonly urgent?: boolean;
+  readonly dedupeKey?: string;
+  readonly cooldownHours?: number;
+  readonly secret?: {
+    readonly name: string;
+    readonly envFile?: string;
+    readonly injectThreads?: boolean;
+  };
+}
+
+export interface ExtensionAttentionResolveInput {
+  readonly status?: Exclude<AttentionStatus, "open">;
+  readonly summary?: string;
+  readonly optionId?: string;
+  readonly text?: string;
+  readonly decision?: "allow" | "allow_session" | "deny";
+  readonly reason?: string;
+}
+
+/** `api.attention` helper: create/list/resolve/ack items owned by this extension. */
+export interface ExtensionAttentionApi {
+  create(input: ExtensionAttentionCreateInput): Promise<AttentionItem>;
+  list(): Promise<readonly AttentionItem[]>;
+  resolve(id: string, input?: ExtensionAttentionResolveInput): Promise<AttentionItem>;
+  ack(id: string): Promise<AttentionItem>;
 }

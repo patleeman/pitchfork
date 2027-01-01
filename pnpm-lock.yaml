@@ -78,6 +78,15 @@ importers:
       '@pitchfork/providers':
         specifier: workspace:*
         version: link:../providers
+      '@pitchfork/sdk':
+        specifier: workspace:*
+        version: link:../sdk
+
+  packages/sdk:
+    dependencies:
+      '@pitchfork/core':
+        specifier: workspace:*
+        version: link:../core
 
   packages/store:
     dependencies:

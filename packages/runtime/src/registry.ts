@@ -20,6 +20,13 @@ export class ProviderRegistry {
     return this.#adapters.delete(id);
   }
 
+  /** Remove only if the registry still holds this exact adapter instance. */
+  unregisterInstance(adapter: ProviderAdapter): boolean {
+    const id = adapter.id();
+    if (this.#adapters.get(id) !== adapter) return false;
+    return this.#adapters.delete(id);
+  }
+
   get(id: string): ProviderAdapter {
     const adapter = this.#adapters.get(id);
     if (!adapter) {

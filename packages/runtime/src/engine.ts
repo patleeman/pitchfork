@@ -4810,7 +4810,13 @@ export class PitchforkRuntime {
     }
 
     // Sync linked legacy approval record first so provider gates / humanWaiters unblock.
-    if (!opts?.skipApprovalSync && existing.legacyRef && existing.legacyRef.startsWith("apr_")) {
+    // Defense in depth: extension-namespaced attention items can never unblock system approvals.
+    if (
+      !opts?.skipApprovalSync &&
+      !existing.source.startsWith("ext:") &&
+      existing.legacyRef &&
+      existing.legacyRef.startsWith("apr_")
+    ) {
       const apr = this.store.ledger.getApproval(existing.legacyRef as ApprovalId);
       if (apr && apr.status === "pending") {
         let response: InteractionResponse;

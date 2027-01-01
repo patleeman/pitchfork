@@ -13,6 +13,8 @@ export default defineConfig({
         "packages/runtime/src/testing.ts",
       ),
       "@pitchfork/runtime": path.resolve(import.meta.dirname, "packages/runtime/src/index.ts"),
+      "@pitchfork/sdk/testing": path.resolve(import.meta.dirname, "packages/sdk/src/testing.ts"),
+      "@pitchfork/sdk": path.resolve(import.meta.dirname, "packages/sdk/src/index.ts"),
       "@pitchfork/cli": path.resolve(import.meta.dirname, "packages/cli/src/index.ts"),
     },
   },

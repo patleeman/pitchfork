@@ -3,27 +3,88 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import type {
+  AttentionItem,
   DecisionModelProvider,
   DecisionModelProviderConfig,
   DecisionRequest,
   ExtensionActionResult,
+  ExtensionAttentionApi,
+  ExtensionAttentionCreateInput,
+  ExtensionAttentionResolveInput,
+  ExtensionCliCommandSpec,
   ExtensionCommandDescriptor,
   ExtensionCommandResult,
+  ExtensionContributions,
   ExtensionManifest,
   ExtensionReloadResult,
   ExtensionToolDescriptor,
   ExtensionViewDescriptor,
   ExtensionViewPayload,
+  ExtensionWebPanelDescriptor,
   ProviderAdapter,
   SettingFieldSchema,
   SettingsBackend,
   TasksSummary,
 } from "@pitchfork/core";
+import { normalizeAttentionOptions } from "@pitchfork/core";
 import { DecisionProviderRegistry } from "./decision-providers.js";
 import type { PitchforkRuntime, RuntimeEventListener } from "./engine.js";
+import {
+  canonicalizeCapability,
+  type ExtensionRegistryEntry,
+  isValidExtensionId,
+  loadManifestExtensionDir,
+  readRegistryFromDir,
+  resolveWithinExtensionDir,
+  validateRelativeExtensionPath,
+} from "./extension-manifest.js";
 import type { HookHandler, HookName } from "./hooks.js";
 import type { ExternalMcpToolHandler, McpToolDefinition, PitchforkMcpServer } from "./mcp.js";
 import type { ThreadTokenClaims } from "./tokens.js";
+
+/**
+ * Compatibility capability grant for unmanifested legacy files ONLY when a caller
+ * explicitly passes `{ allowLegacyUnmanifested: true }` to `loadFromDirectory()`.
+ * Never grants `routes:public`, raw `runtime`, token helpers, global registries, or `settings.backend`.
+ */
+const LEGACY_UNMANIFESTED_COMPAT_CAPS: readonly string[] = [
+  "tools:mcp",
+  "ui:web-panel",
+  "ui:slots",
+  "routes:private",
+];
+
+function cloneAndFreezeValue<T>(value: T, seen = new WeakMap<object, unknown>()): T {
+  if (value === null || typeof value !== "object") {
+    return value;
+  }
+  if (seen.has(value as object)) {
+    return seen.get(value as object) as T;
+  }
+  if (Array.isArray(value)) {
+    const out: unknown[] = [];
+    seen.set(value as object, out);
+    for (let i = 0; i < value.length; i++) {
+      out[i] = cloneAndFreezeValue(value[i], seen);
+    }
+    return Object.freeze(out) as unknown as T;
+  }
+  const out: Record<string, unknown> = {};
+  seen.set(value as object, out);
+  for (const key of Object.keys(value as Record<string, unknown>)) {
+    out[key] = cloneAndFreezeValue((value as Record<string, unknown>)[key], seen);
+  }
+  return Object.freeze(out) as T;
+}
+
+const SQLITE_NAME_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+const UNTRUSTED_FORBIDDEN_ATTENTION_FIELDS = [
+  "approvalId",
+  "legacyRef",
+  "threadId",
+  "segmentId",
+] as const;
+const UNTRUSTED_FORBIDDEN_RESOLVE_STATUSES = new Set(["approved", "denied", "fulfilled"]);
 
 export interface ExtensionServiceHandle {
   start(): Promise<void> | void;
@@ -69,7 +130,7 @@ export interface ExtensionSettingsApi {
   update<T extends object = Record<string, unknown>>(patch: Partial<T>): T;
   /** Runs whenever this extension's section changes (via CLI, TUI, MCP, or external editor save). */
   onChange(listener: (next: Record<string, unknown>) => void): () => void;
-  /** Full single-file settings backend (available to settings UI / tooling extensions). */
+  /** Full single-file settings backend (available ONLY to trusted built-in extensions). */
   readonly backend?: SettingsBackend;
 }
 
@@ -77,15 +138,17 @@ export interface ExtensionApi {
   readonly extensionId: string;
   readonly runtime: PitchforkRuntime;
   readonly dataDir: string;
+  /** `api.attention` helper (requires `attention:write` for sandboxed/external extensions). */
+  readonly attention: ExtensionAttentionApi;
   /** Single-file rich settings API backed by `<dataDir>/settings.json`. */
   readonly settings: ExtensionSettingsApi;
-  /** Live daemon socket path (if bound) so scripts/tools can reach `fkd` directly. */
+  /** Live daemon socket path (if bound) so trusted built-in scripts/tools can reach `fkd`. */
   getSocketPath(): string | undefined;
-  /** Live daemon MCP endpoint URL. */
+  /** Live daemon MCP endpoint URL (trusted built-in extensions only). */
   getMcpUrl(): string;
   /** Opens (or returns) this extension's isolated SQLite WAL database under `<dataDir>/ext/<id>.db`. */
   openSqlite(name?: string): DatabaseSync;
-  /** Mints a short-lived capability-scoped MCP bearer token (revoke via `revokeToken` in `finally`). */
+  /** Mints a short-lived capability-scoped MCP bearer token (trusted built-in extensions only). */
   issueEphemeralToken(claims: ThreadTokenClaims): string;
   revokeToken(token: string): void;
   registerTool(def: McpToolDefinition, handler: ExternalMcpToolHandler): void;
@@ -104,6 +167,8 @@ export interface ExtensionApi {
     descriptor: ExtensionCommandDescriptor,
     handler: (args: readonly string[]) => Promise<ExtensionCommandResult> | ExtensionCommandResult,
   ): void;
+  registerPanel(descriptor: ExtensionWebPanelDescriptor): void;
+  registerCliCommand(spec: ExtensionCliCommandSpec): void;
   registerService(service: ExtensionServiceHandle): void;
   registerRoute(route: ExtensionRouteRegistration): void;
   registerProvider(adapter: ProviderAdapter): void;
@@ -124,9 +189,33 @@ export interface PitchforkExtension {
   setup(api: ExtensionApi): Promise<void> | void;
 }
 
+export interface ExtensionRegisterOptions {
+  readonly source?: "builtin" | "user";
+  /** Only explicitly trusted built-in extensions may bypass capability checks and receive daemon internals. */
+  readonly trusted?: boolean;
+  /** Canonical extension directory used to contain runtime panel asset paths. */
+  readonly extensionDir?: string;
+  /** Declared capabilities (missing/undefined on untrusted/user extensions defaults to `[]`). */
+  readonly capabilities?: readonly string[];
+}
+
+export interface LoadFromDirectoryOptions {
+  /**
+   * Explicitly allow loading unmanifested `.mjs`/`.js` files or dirs lacking `pitchfork.json`.
+   * Defaults to `false` (fail-closed). Even when `true`, `routes:public` is never auto-granted.
+   */
+  readonly allowLegacyUnmanifested?: boolean;
+}
+
 interface LoadedExtensionRecord {
+  readonly id: string;
+  readonly name: string;
+  readonly version: string;
+  readonly description: string;
   readonly ext: PitchforkExtension;
   readonly source: "builtin" | "user";
+  readonly instanceToken: symbol;
+  disposed: boolean;
   readonly views: Map<
     string,
     {
@@ -150,10 +239,13 @@ interface LoadedExtensionRecord {
   readonly tools: ExtensionToolDescriptor[];
   readonly services: ExtensionServiceHandle[];
   readonly routes: ExtensionRouteRegistration[];
+  readonly panels: ExtensionWebPanelDescriptor[];
+  readonly cliCommands: ExtensionCliCommandSpec[];
   tasksSummaryProvider?: ExtensionTasksSummaryProvider;
   readonly unsubscribers: (() => void)[];
   readonly databases: DatabaseSync[];
   readonly decisionProviders: DecisionModelProvider[];
+  readonly providerAdapters: ProviderAdapter[];
 }
 
 export interface ExtensionHostOptions {
@@ -176,6 +268,7 @@ export class ExtensionHost {
   readonly #settings?: SettingsBackend;
   readonly #getSocketPath: () => string | undefined;
   readonly #loaded = new Map<string, LoadedExtensionRecord>();
+  readonly #pendingRegistrations = new Set<string>();
   readonly decisionProviders = new DecisionProviderRegistry();
   #servicesStarted = false;
   #reloadCounter = 0;
@@ -188,205 +281,677 @@ export class ExtensionHost {
     this.#getSocketPath = options.getSocketPath ?? (() => undefined);
   }
 
-  async register(
-    ext: PitchforkExtension,
-    options?: { readonly source?: "builtin" | "user" },
+  get dataDir(): string {
+    return this.#dataDir;
+  }
+
+  has(id: string): boolean {
+    return this.#loaded.has(id) || this.#pendingRegistrations.has(id);
+  }
+
+  async #teardownRecord(
+    rec: LoadedExtensionRecord,
+    opts?: { stopServices?: boolean },
   ): Promise<void> {
-    if (!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(ext.id)) {
-      throw new Error(`Invalid extension id '${ext.id}' (must be lowercase alphanumeric/kebab)`);
+    // Revoke retained API closures immediately before any awaitable stop().
+    rec.disposed = true;
+    if (opts?.stopServices !== false) {
+      for (const svc of rec.services) {
+        try {
+          await svc.stop();
+        } catch {
+          // ignore shutdown errors
+        }
+      }
     }
-    if (this.#loaded.has(ext.id)) {
-      throw new Error(`Extension already loaded: ${ext.id}`);
+    for (const unsub of rec.unsubscribers) {
+      try {
+        unsub();
+      } catch {
+        // ignore
+      }
     }
+    for (const tool of rec.tools) {
+      this.#mcp.unregisterTool(tool.name);
+    }
+    for (const dp of rec.decisionProviders) {
+      this.decisionProviders.unregisterInstance(dp);
+    }
+    for (const adapter of rec.providerAdapters) {
+      this.#runtime.providers.unregisterInstance(adapter);
+    }
+    for (const db of rec.databases) {
+      try {
+        db.close();
+      } catch {
+        // ignore
+      }
+    }
+    rec.views.clear();
+    rec.actions.clear();
+    rec.commands.clear();
+    rec.tools.length = 0;
+    rec.services.length = 0;
+    rec.routes.length = 0;
+    rec.panels.length = 0;
+    rec.cliCommands.length = 0;
+    rec.unsubscribers.length = 0;
+    rec.databases.length = 0;
+    rec.decisionProviders.length = 0;
+    rec.providerAdapters.length = 0;
+    delete rec.tasksSummaryProvider;
+  }
 
-    const extDataDir = path.join(this.#dataDir, "ext", ext.id);
-    fs.mkdirSync(extDataDir, { recursive: true });
+  async register(ext: PitchforkExtension, options?: ExtensionRegisterOptions): Promise<void> {
+    const extId = ext.id;
+    const extName = ext.name;
+    const extVersion = ext.version;
+    const extDescription = ext.description;
+    if (!isValidExtensionId(extId)) {
+      throw new Error(`Invalid extension id '${extId}' (must be lowercase alphanumeric/kebab)`);
+    }
+    if (this.#loaded.has(extId) || this.#pendingRegistrations.has(extId)) {
+      throw new Error(`Extension already loaded: ${extId}`);
+    }
+    this.#pendingRegistrations.add(extId);
 
-    const rec: LoadedExtensionRecord = {
-      ext,
-      source: options?.source ?? "builtin",
-      views: new Map(),
-      actions: new Map(),
-      commands: new Map(),
-      tools: [],
-      services: [],
-      routes: [],
-      unsubscribers: [],
-      databases: [],
-      decisionProviders: [],
-    };
+    try {
+      const source = options?.source ?? "builtin";
+      const isTrusted =
+        options?.trusted === true || (source === "builtin" && options?.trusted !== false);
+      const enforceCapabilities = !isTrusted || options?.capabilities !== undefined;
+      // Fail-closed: untrusted/external extensions without explicit capabilities get ZERO permissions.
+      const canonicalCaps = new Set<string>(
+        (options?.capabilities ?? []).map(canonicalizeCapability),
+      );
+      const sandboxed = !isTrusted || options?.capabilities !== undefined;
+      const extensionDir = options?.extensionDir
+        ? fs.realpathSync(options.extensionDir)
+        : undefined;
+      const attentionSource = `ext:${extId}`;
 
-    // Fallback in-memory settings when ExtensionHost is created standalone in unit tests.
-    let fallbackSchema: readonly SettingFieldSchema[] = [];
-    let fallbackValues: Record<string, unknown> = {};
-    const fallbackListeners = new Set<(next: Record<string, unknown>) => void>();
+      const extDataDir = path.join(this.#dataDir, "ext", extId);
+      fs.mkdirSync(extDataDir, { recursive: true });
 
-    const settingsApi: ExtensionSettingsApi = this.#settings
-      ? {
-          backend: this.#settings,
-          define: (fields, description) => {
-            const unsub = this.#settings!.registerExtensionSchema(
-              ext.id,
-              ext.name,
-              description ?? ext.description,
+      const rec: LoadedExtensionRecord = {
+        id: extId,
+        name: extName,
+        version: extVersion,
+        description: extDescription,
+        ext,
+        source,
+        instanceToken: Symbol(`ext:${extId}`),
+        disposed: false,
+        views: new Map(),
+        actions: new Map(),
+        commands: new Map(),
+        tools: [],
+        services: [],
+        routes: [],
+        panels: [],
+        cliCommands: [],
+        unsubscribers: [],
+        databases: [],
+        decisionProviders: [],
+        providerAdapters: [],
+      };
+
+      const assertActive = (): void => {
+        if (rec.disposed) {
+          throw new Error(`Extension '${extId}' is unloaded`);
+        }
+      };
+
+      const requireCapability = (
+        family:
+          | "attention"
+          | "secrets"
+          | "routes:private"
+          | "routes:public"
+          | "tools"
+          | "sqlite"
+          | "settings"
+          | "services"
+          | "providers"
+          | "decision"
+          | "ui"
+          | "ui:panel"
+          | "hooks",
+        surface: string,
+      ): void => {
+        if (!enforceCapabilities) return;
+        let ok = false;
+        switch (family) {
+          case "attention":
+            ok = canonicalCaps.has("attention:write");
+            break;
+          case "secrets":
+            ok = canonicalCaps.has("secrets:request");
+            break;
+          case "routes:private":
+            ok = canonicalCaps.has("routes:private");
+            break;
+          case "routes:public":
+            // Public unauthenticated routes require explicit `routes:public`, never `routes:private`.
+            ok = canonicalCaps.has("routes:public");
+            break;
+          case "tools":
+            ok = canonicalCaps.has("tools:mcp");
+            break;
+          case "sqlite":
+            ok = canonicalCaps.has("sqlite:local");
+            break;
+          case "settings":
+            ok = canonicalCaps.has("settings:own");
+            break;
+          case "services":
+            ok = canonicalCaps.has("services:background");
+            break;
+          case "providers":
+            ok = canonicalCaps.has("providers:register");
+            break;
+          case "decision":
+            ok = canonicalCaps.has("decision:register");
+            break;
+          case "ui:panel":
+            ok = canonicalCaps.has("ui:web-panel");
+            break;
+          case "ui":
+            ok = canonicalCaps.has("ui:web-panel") || canonicalCaps.has("ui:slots");
+            break;
+          case "hooks":
+            ok = canonicalCaps.has("hooks:runtime");
+            break;
+        }
+        if (!ok) {
+          throw new Error(`Extension '${extId}' lacks '${family}' capability for ${surface}`);
+        }
+      };
+
+      const checkCrossExtensionConflict = (kind: "panel" | "command", id: string): void => {
+        if (!sandboxed) return;
+        for (const [otherId, otherRec] of this.#loaded) {
+          if (otherId === extId) continue;
+          if (kind === "panel" && otherRec.panels.some((p) => p.id === id)) {
+            throw new Error(`Panel '${id}' conflicts with extension '${otherId}'`);
+          }
+          if (kind === "command" && otherRec.commands.has(id)) {
+            throw new Error(`Command '${id}' conflicts with extension '${otherId}'`);
+          }
+        }
+      };
+
+      // Fallback in-memory settings when ExtensionHost is created standalone in unit tests.
+      let fallbackSchema: readonly SettingFieldSchema[] = [];
+      let fallbackValues: Record<string, unknown> = {};
+      const fallbackListeners = new Set<(next: Record<string, unknown>) => void>();
+
+      const settingsBase = {
+        define: (fields: readonly SettingFieldSchema[], description?: string) => {
+          assertActive();
+          requireCapability("settings", "settings.define");
+          if (this.#settings) {
+            const unsub = this.#settings.registerExtensionSchema(
+              extId,
+              extName,
+              description ?? extDescription,
               fields,
             );
             rec.unsubscribers.push(unsub);
-          },
-          get: <T extends object = Record<string, unknown>>() =>
-            this.#settings!.getExtensionSettings<T>(ext.id),
-          update: <T extends object = Record<string, unknown>>(patch: Partial<T>) =>
-            this.#settings!.updateExtensionSettings<T>(ext.id, patch),
-          onChange: (listener) => {
-            const unsub = this.#settings!.onExtensionChange(ext.id, listener);
-            rec.unsubscribers.push(unsub);
-            return unsub;
-          },
-        }
-      : {
-          define: (fields) => {
+          } else {
             fallbackSchema = fields;
-          },
-          get: <T extends object = Record<string, unknown>>() => {
-            const out: Record<string, unknown> = {};
-            for (const f of fallbackSchema) out[f.key] = f.default;
-            return { ...out, ...fallbackValues } as T;
-          },
-          update: <T extends object = Record<string, unknown>>(patch: Partial<T>) => {
-            fallbackValues = { ...fallbackValues, ...patch };
-            const resolved = settingsApi.get<T>();
-            for (const fn of fallbackListeners) fn(resolved as Record<string, unknown>);
-            return resolved;
-          },
-          onChange: (listener) => {
-            fallbackListeners.add(listener);
-            const unsub = () => fallbackListeners.delete(listener);
+          }
+        },
+        get: <T extends object = Record<string, unknown>>(): T => {
+          assertActive();
+          requireCapability("settings", "settings.get");
+          if (this.#settings) {
+            return this.#settings.getExtensionSettings<T>(extId);
+          }
+          const out: Record<string, unknown> = {};
+          for (const f of fallbackSchema) out[f.key] = f.default;
+          return { ...out, ...fallbackValues } as T;
+        },
+        update: <T extends object = Record<string, unknown>>(patch: Partial<T>): T => {
+          assertActive();
+          requireCapability("settings", "settings.update");
+          if (this.#settings) {
+            return this.#settings.updateExtensionSettings<T>(extId, patch);
+          }
+          fallbackValues = { ...fallbackValues, ...patch };
+          const resolved = settingsBase.get<T>();
+          for (const fn of fallbackListeners) {
+            if (!rec.disposed) fn(resolved as Record<string, unknown>);
+          }
+          return resolved;
+        },
+        onChange: (listener: (next: Record<string, unknown>) => void) => {
+          assertActive();
+          requireCapability("settings", "settings.onChange");
+          const wrapped = (next: Record<string, unknown>) => {
+            if (!rec.disposed) listener(next);
+          };
+          if (this.#settings) {
+            const unsub = this.#settings.onExtensionChange(extId, wrapped);
             rec.unsubscribers.push(unsub);
             return unsub;
-          },
-        };
+          }
+          fallbackListeners.add(wrapped);
+          const unsub = () => fallbackListeners.delete(wrapped);
+          rec.unsubscribers.push(unsub);
+          return unsub;
+        },
+      };
 
-    const api: ExtensionApi = {
-      extensionId: ext.id,
-      runtime: this.#runtime,
-      dataDir: extDataDir,
-      settings: settingsApi,
-      getSocketPath: () => this.#getSocketPath(),
-      getMcpUrl: () => this.#runtime.getMcpUrl(),
-      openSqlite: (name = "state") => {
-        const safe = name.replace(/[^a-zA-Z0-9_-]/g, "_");
-        const dbPath = path.join(extDataDir, `${safe}.db`);
-        const db = new DatabaseSync(dbPath);
-        db.exec(`
+      const settingsApi: ExtensionSettingsApi =
+        !sandboxed && this.#settings
+          ? { ...settingsBase, backend: this.#settings }
+          : Object.freeze(settingsBase);
+
+      const attentionApi: ExtensionAttentionApi = Object.freeze({
+        create: async (input: ExtensionAttentionCreateInput): Promise<AttentionItem> => {
+          assertActive();
+          requireCapability("attention", "api.attention.create");
+          if (!isTrusted) {
+            const rawInput = input as unknown as Record<string, unknown>;
+            for (const forbidden of UNTRUSTED_FORBIDDEN_ATTENTION_FIELDS) {
+              if (forbidden in rawInput && rawInput[forbidden] !== undefined) {
+                throw new Error(
+                  `Untrusted extension '${extId}' cannot set '${forbidden}' on attention items`,
+                );
+              }
+            }
+            if (input.kind === "approval") {
+              throw new Error(
+                `Untrusted extension '${extId}' cannot create 'approval' attention items`,
+              );
+            }
+            if (input.kind === "secret") {
+              requireCapability("secrets", "api.attention.create(secret)");
+              if (input.secret?.injectThreads === true) {
+                throw new Error(
+                  `Untrusted extension '${extId}' cannot request 'injectThreads' on secret items`,
+                );
+              }
+            }
+          }
+          const result = this.#runtime.createAttention({
+            kind: input.kind,
+            source: attentionSource,
+            threadId: "main",
+            title: input.title,
+            ...(input.body ? { body: input.body } : {}),
+            ...(input.options ? { options: normalizeAttentionOptions(input.options) } : {}),
+            ...(input.action ? { action: input.action } : {}),
+            ...(input.blocking !== undefined ? { blocking: input.blocking } : {}),
+            ...(input.urgent !== undefined ? { urgent: input.urgent } : {}),
+            ...(input.dedupeKey ? { dedupeKey: `${attentionSource}:${input.dedupeKey}` } : {}),
+            ...(input.cooldownHours !== undefined ? { cooldownHours: input.cooldownHours } : {}),
+            ...(input.secret
+              ? {
+                  secretMeta: {
+                    name: input.secret.name,
+                    ...(input.secret.envFile ? { envFile: input.secret.envFile } : {}),
+                    injectThreads: isTrusted ? (input.secret.injectThreads ?? false) : false,
+                  },
+                }
+              : {}),
+          });
+          return result.item;
+        },
+        list: async (): Promise<readonly AttentionItem[]> => {
+          assertActive();
+          requireCapability("attention", "api.attention.list");
+          return this.#runtime.store.ledger
+            .listAttentionItems({ status: "open" })
+            .filter((i) => i.source === attentionSource);
+        },
+        resolve: async (
+          id: string,
+          input: ExtensionAttentionResolveInput = {},
+        ): Promise<AttentionItem> => {
+          assertActive();
+          requireCapability("attention", "api.attention.resolve");
+          const existing = this.#runtime.store.ledger.getAttentionItem(id);
+          if (!existing || existing.source !== attentionSource) {
+            throw new Error(`Attention item not owned by '${extId}': ${id}`);
+          }
+          if (
+            !isTrusted &&
+            (existing.kind === "approval" ||
+              existing.kind === "secret" ||
+              existing.legacyRef?.startsWith("apr_") ||
+              existing.threadId !== null)
+          ) {
+            throw new Error(`Untrusted extension '${extId}' cannot resolve protected item: ${id}`);
+          }
+          const status = input.status ?? "answered";
+          if (!isTrusted && UNTRUSTED_FORBIDDEN_RESOLVE_STATUSES.has(status)) {
+            throw new Error(
+              `Untrusted extension '${extId}' cannot resolve attention item with status '${status}'`,
+            );
+          }
+          return this.#runtime.resolveAttention(
+            id,
+            status,
+            {
+              ...(input.optionId ? { optionId: input.optionId } : {}),
+              ...(input.text ? { text: input.text } : {}),
+              ...(input.decision ? { decision: input.decision } : {}),
+              ...(input.reason ? { reason: input.reason } : {}),
+              actor: attentionSource,
+              method: "extension",
+            },
+            { skipApprovalSync: true },
+          );
+        },
+        ack: async (id: string): Promise<AttentionItem> => {
+          assertActive();
+          requireCapability("attention", "api.attention.ack");
+          const existing = this.#runtime.store.ledger.getAttentionItem(id);
+          if (!existing || existing.source !== attentionSource) {
+            throw new Error(`Attention item not owned by '${extId}': ${id}`);
+          }
+          if (
+            !isTrusted &&
+            (existing.kind === "approval" ||
+              existing.kind === "secret" ||
+              existing.legacyRef?.startsWith("apr_") ||
+              existing.threadId !== null)
+          ) {
+            throw new Error(
+              `Untrusted extension '${extId}' cannot acknowledge protected item: ${id}`,
+            );
+          }
+          return this.#runtime.resolveAttention(
+            id,
+            "acknowledged",
+            { actor: attentionSource, method: "extension" },
+            { skipApprovalSync: true },
+          );
+        },
+      });
+
+      const commonApi = {
+        extensionId: extId,
+        attention: attentionApi,
+        dataDir: extDataDir,
+        settings: settingsApi,
+        openSqlite: (name = "state") => {
+          assertActive();
+          requireCapability("sqlite", "openSqlite");
+          if (typeof name !== "string" || !SQLITE_NAME_RE.test(name)) {
+            throw new Error(`Invalid SQLite database name '${String(name)}'`);
+          }
+          const dbPath = path.join(extDataDir, `${name}.db`);
+          const db = new DatabaseSync(dbPath);
+          db.exec(`
           PRAGMA journal_mode = WAL;
           PRAGMA synchronous = NORMAL;
           PRAGMA foreign_keys = ON;
           PRAGMA busy_timeout = 5000;
         `);
-        rec.databases.push(db);
-        return db;
-      },
-      issueEphemeralToken: (claims) => this.#runtime.tokens.issue(claims),
-      revokeToken: (token) => this.#runtime.tokens.revokeToken(token),
-      registerTool: (def, handler) => {
-        this.#mcp.registerTool(def, handler);
-        const idx = rec.tools.findIndex((t) => t.name === def.name);
-        const desc = {
-          name: def.name,
-          description: def.description,
-          supervisorOnly: def.supervisorOnly,
-        };
-        if (idx >= 0) rec.tools[idx] = desc;
-        else rec.tools.push(desc);
-      },
-      unregisterTool: (name) => {
-        this.#mcp.unregisterTool(name);
-        const idx = rec.tools.findIndex((t) => t.name === name);
-        if (idx >= 0) rec.tools.splice(idx, 1);
-      },
-      registerView: (descriptor, render) => {
-        rec.views.set(descriptor.id, { descriptor, render });
-      },
-      registerAction: (actionId, handler) => {
-        rec.actions.set(actionId, handler);
-      },
-      registerCommand: (descriptor, handler) => {
-        rec.commands.set(descriptor.name, { descriptor, handler });
-      },
-      registerService: (service) => {
-        rec.services.push(service);
-      },
-      registerRoute: (route) => {
-        rec.routes.push(route);
-      },
-      registerProvider: (adapter) => {
-        this.#runtime.providers.register(adapter);
-      },
-      decisionProviders: this.decisionProviders,
-      registerDecisionProvider: (provider) => {
-        const handle = this.decisionProviders.register(provider, ext.id);
-        rec.decisionProviders.push(provider);
-        return handle;
-      },
-      registerTasksSummaryProvider: (provider) => {
-        rec.tasksSummaryProvider = provider;
-      },
-      onHook: (hook, handler) => {
-        const unsub = this.#runtime.onHook(hook, handler, ext.id);
-        rec.unsubscribers.push(unsub);
-        return unsub;
-      },
-      recheckHook: (hook) => {
-        this.#runtime.recheckHook(hook);
-      },
-      onEvent: (listener) => {
-        const unsub = this.#runtime.onEvent(listener);
-        rec.unsubscribers.push(unsub);
-        return unsub;
-      },
-      emitUpdate: (viewId) => {
-        this.#runtime.emitExtensionUpdated(ext.id, viewId);
-      },
-    };
+          rec.databases.push(db);
+          return db;
+        },
+        registerTool: (def: McpToolDefinition, handler: ExternalMcpToolHandler) => {
+          assertActive();
+          requireCapability("tools", "registerTool");
+          if (typeof def.supervisorOnly !== "boolean") {
+            throw new Error(`MCP tool '${def.name}' must declare boolean supervisorOnly`);
+          }
+          this.#mcp.registerTool(def, handler);
+          const desc = {
+            name: def.name,
+            description: def.description,
+            supervisorOnly: def.supervisorOnly,
+          };
+          rec.tools.push(desc);
+        },
+        unregisterTool: (name: string) => {
+          assertActive();
+          requireCapability("tools", "unregisterTool");
+          const idx = rec.tools.findIndex((t) => t.name === name);
+          if (idx < 0) {
+            throw new Error(`Tool '${name}' is not owned by extension '${extId}'`);
+          }
+          this.#mcp.unregisterTool(name);
+          rec.tools.splice(idx, 1);
+        },
+        registerView: (
+          descriptor: ExtensionViewDescriptor,
+          render: () => Promise<ExtensionViewPayload> | ExtensionViewPayload,
+        ) => {
+          assertActive();
+          requireCapability("ui", "registerView");
+          if (rec.views.has(descriptor.id)) {
+            throw new Error(`Duplicate view '${descriptor.id}' in extension '${extId}'`);
+          }
+          rec.views.set(descriptor.id, { descriptor, render });
+        },
+        registerAction: (
+          actionId: string,
+          handler: (
+            payload: Record<string, unknown>,
+          ) => Promise<ExtensionActionResult> | ExtensionActionResult,
+        ) => {
+          assertActive();
+          requireCapability("ui", "registerAction");
+          rec.actions.set(actionId, handler);
+        },
+        registerCommand: (
+          descriptor: ExtensionCommandDescriptor,
+          handler: (
+            args: readonly string[],
+          ) => Promise<ExtensionCommandResult> | ExtensionCommandResult,
+        ) => {
+          assertActive();
+          requireCapability("ui", "registerCommand");
+          checkCrossExtensionConflict("command", descriptor.name);
+          rec.commands.set(descriptor.name, { descriptor, handler });
+        },
+        registerPanel: (descriptor: ExtensionWebPanelDescriptor) => {
+          assertActive();
+          requireCapability("ui:panel", "registerPanel");
+          if (!descriptor || typeof descriptor !== "object") {
+            throw new Error("Panel descriptor must be an object");
+          }
+          const frozenPanel = cloneAndFreezeValue(descriptor);
+          if (typeof frozenPanel.id !== "string" || frozenPanel.id.trim() === "") {
+            throw new Error("Panel descriptor must have a non-empty 'id'");
+          }
+          if (typeof frozenPanel.title !== "string" || frozenPanel.title.trim() === "") {
+            throw new Error(`Panel '${frozenPanel.id}' must have a non-empty 'title'`);
+          }
+          if (rec.panels.some((p) => p.id === frozenPanel.id)) {
+            throw new Error(`Duplicate panel '${frozenPanel.id}' in extension '${extId}'`);
+          }
+          checkCrossExtensionConflict("panel", frozenPanel.id);
+          if ((source === "user" || !isTrusted) && !extensionDir) {
+            throw new Error(
+              `Extension '${extId}' cannot register panel '${frozenPanel.id}' without a verified extensionDir`,
+            );
+          }
+          validateRelativeExtensionPath(frozenPanel.asset);
+          if (extensionDir) {
+            resolveWithinExtensionDir(extensionDir, frozenPanel.asset);
+          }
+          const extra = frozenPanel as unknown as Record<string, unknown>;
+          for (const extraPathKey of ["entry", "html"] as const) {
+            const val = extra[extraPathKey];
+            if (typeof val === "string") {
+              validateRelativeExtensionPath(val);
+              if (extensionDir) {
+                resolveWithinExtensionDir(extensionDir, val);
+              }
+            }
+          }
+          rec.panels.push(frozenPanel);
+        },
+        registerCliCommand: (spec: ExtensionCliCommandSpec) => {
+          assertActive();
+          requireCapability("ui", "registerCliCommand");
+          if (!spec || typeof spec.name !== "string" || !spec.name.trim() || /\s/.test(spec.name)) {
+            throw new Error(`Invalid CLI command name '${String(spec?.name)}'`);
+          }
+          if (typeof spec.run !== "function") {
+            throw new Error(`CLI command '${spec.name}' must provide a 'run' function`);
+          }
+          if (rec.cliCommands.some((c) => c.name === spec.name) || rec.commands.has(spec.name)) {
+            throw new Error(`Duplicate command '${spec.name}' in extension '${extId}'`);
+          }
+          checkCrossExtensionConflict("command", spec.name);
+          rec.cliCommands.push(spec);
+          rec.commands.set(spec.name, {
+            descriptor: {
+              name: spec.name,
+              description: spec.description,
+              ...(spec.usage ? { usage: spec.usage } : {}),
+            },
+            handler: (args) => spec.run(args),
+          });
+        },
+        registerService: (service: ExtensionServiceHandle) => {
+          assertActive();
+          requireCapability("services", "registerService");
+          rec.services.push(service);
+        },
+        registerRoute: (route: ExtensionRouteRegistration) => {
+          assertActive();
+          if (!route || typeof route !== "object") {
+            throw new Error(`Invalid route registration in extension '${extId}'`);
+          }
+          const clonedRoute = { ...route };
+          const frozenRoute: ExtensionRouteRegistration = Object.freeze({
+            ...clonedRoute,
+            public: Boolean(clonedRoute.public),
+          });
+          if (frozenRoute.public) {
+            requireCapability("routes:public", "registerRoute(public)");
+          } else {
+            requireCapability("routes:private", "registerRoute(private)");
+          }
+          rec.routes.push(frozenRoute);
+        },
+        registerProvider: (adapter: ProviderAdapter) => {
+          assertActive();
+          requireCapability("providers", "registerProvider");
+          this.#runtime.providers.register(adapter);
+          rec.providerAdapters.push(adapter);
+        },
+        registerDecisionProvider: (provider: DecisionModelProvider) => {
+          assertActive();
+          requireCapability("decision", "registerDecisionProvider");
+          const handle = this.decisionProviders.register(provider, extId);
+          rec.decisionProviders.push(provider);
+          return handle;
+        },
+        onHook: <K extends HookName>(hook: K, handler: HookHandler<K>) => {
+          assertActive();
+          requireCapability("hooks", `onHook(${hook})`);
+          const wrapped: HookHandler<K> = ((ctx: unknown) => {
+            if (rec.disposed) return undefined;
+            return (handler as (c: unknown) => unknown)(ctx);
+          }) as HookHandler<K>;
+          const unsub = this.#runtime.onHook(hook, wrapped, extId);
+          rec.unsubscribers.push(unsub);
+          return unsub;
+        },
+        recheckHook: (hook: "turn.before_dispatch") => {
+          assertActive();
+          requireCapability("hooks", `recheckHook(${hook})`);
+          this.#runtime.recheckHook(hook);
+        },
+        onEvent: (listener: RuntimeEventListener) => {
+          assertActive();
+          requireCapability("hooks", "onEvent");
+          const wrapped: RuntimeEventListener = (event) => {
+            if (!rec.disposed) listener(event);
+          };
+          const unsub = this.#runtime.onEvent(wrapped);
+          rec.unsubscribers.push(unsub);
+          return unsub;
+        },
+        emitUpdate: (viewId?: string) => {
+          assertActive();
+          requireCapability("ui", "emitUpdate");
+          this.#runtime.emitExtensionUpdated(extId, viewId);
+        },
+      };
 
-    try {
-      await ext.setup(api);
-      this.#loaded.set(ext.id, rec);
-      if (this.#servicesStarted) {
-        for (const svc of rec.services) {
-          try {
-            await svc.start();
-          } catch {
-            // Isolate faulty user service start failures from daemon lifecycle.
+      // Untrusted / sandboxed extensions NEVER receive `runtime`, token helpers, socket paths,
+      // MCP URLs, mutable global registries, or `settings.backend`.
+      const api: ExtensionApi = sandboxed
+        ? (Object.freeze(commonApi) as unknown as ExtensionApi)
+        : {
+            ...commonApi,
+            runtime: this.#runtime,
+            decisionProviders: this.decisionProviders,
+            getSocketPath: () => {
+              assertActive();
+              return this.#getSocketPath();
+            },
+            getMcpUrl: () => {
+              assertActive();
+              return this.#runtime.getMcpUrl();
+            },
+            issueEphemeralToken: (claims) => {
+              assertActive();
+              return this.#runtime.tokens.issue(claims);
+            },
+            revokeToken: (token) => {
+              assertActive();
+              this.#runtime.tokens.revokeToken(token);
+            },
+            registerTasksSummaryProvider: (provider) => {
+              assertActive();
+              rec.tasksSummaryProvider = provider;
+            },
+          };
+
+      try {
+        await ext.setup(api);
+        if (rec.disposed) {
+          throw new Error(`Extension '${extId}' was unloaded during setup`);
+        }
+        if (this.#loaded.has(extId)) {
+          throw new Error(`Extension already loaded: ${extId}`);
+        }
+        this.#loaded.set(extId, rec);
+        if (this.#servicesStarted && !rec.disposed) {
+          for (const svc of rec.services) {
+            try {
+              await svc.start();
+            } catch {
+              // Isolate faulty user service start failures from daemon lifecycle.
+            }
           }
         }
-      }
-    } catch (err) {
-      // Clean up partial registrations on failed setup.
-      for (const tool of rec.tools) {
-        this.#mcp.unregisterTool(tool.name);
-      }
-      for (const dp of rec.decisionProviders) {
-        this.decisionProviders.unregisterInstance(dp);
-      }
-      for (const unsub of rec.unsubscribers) unsub();
-      for (const db of rec.databases) {
-        try {
-          db.close();
-        } catch {
-          // ignore
+      } catch (err) {
+        await this.#teardownRecord(rec, { stopServices: false });
+        if (this.#loaded.get(extId)?.instanceToken === rec.instanceToken) {
+          this.#loaded.delete(extId);
         }
+        throw err;
       }
-      throw err;
+    } finally {
+      this.#pendingRegistrations.delete(extId);
     }
   }
 
   /**
    * Discovers and loads user extensions from `<dataDir>/extensions/` (or a custom directory):
-   * supports standalone `*.mjs` / `*.js` files or subdirectories containing `index.mjs` / `index.js`.
-   * Each module exports a `PitchforkExtension` as default export (or `extension` named export).
+   * - Validates `registry.json` fail-closed (corrupt registry or duplicate IDs load ZERO extensions).
+   * - Routes directories with `pitchfork.json` strictly through `loadManifestExtensionDir`
+   *   (manifest validation, realpath containment, strict `approved === true`, pre-import ID check).
+   * - Fails closed on unmanifested `.mjs`/`.js` files and dirs without `pitchfork.json` unless
+   *   the caller explicitly opts in with `{ allowLegacyUnmanifested: true }` (even then,
+   *   `routes:public` is never auto-granted).
    */
-  async loadFromDirectory(dir = path.join(this.#dataDir, "extensions")): Promise<{
+  async loadFromDirectory(
+    dir = path.join(this.#dataDir, "extensions"),
+    options?: LoadFromDirectoryOptions,
+  ): Promise<{
     readonly loaded: readonly string[];
     readonly errors: readonly { readonly entry: string; readonly error: string }[];
   }> {
@@ -396,29 +961,108 @@ export class ExtensionHost {
       return { loaded, errors };
     }
 
+    let realDir: string;
+    try {
+      realDir = fs.realpathSync(dir);
+    } catch (err) {
+      errors.push({
+        entry: path.basename(dir),
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return { loaded, errors };
+    }
+
+    let registry: ExtensionRegistryEntry[];
+    try {
+      registry = readRegistryFromDir(realDir);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error(`[extensions] refusing to load extensions from '${dir}': ${msg}`);
+      errors.push({ entry: "registry.json", error: msg });
+      return { loaded, errors };
+    }
+
     const entries = fs
-      .readdirSync(dir, { withFileTypes: true })
+      .readdirSync(realDir, { withFileTypes: true })
       .sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
-      if (entry.name.startsWith(".") || entry.name.startsWith("_")) continue;
-      let targetFile: string | null = null;
-      const full = path.join(dir, entry.name);
+      if (
+        entry.name.startsWith(".") ||
+        entry.name.startsWith("_") ||
+        entry.name === "registry.json"
+      ) {
+        continue;
+      }
+
+      const full = path.join(realDir, entry.name);
+      const manifestPath = path.join(full, "pitchfork.json");
+      // Manifest-backed extension directories always go through the strict loader.
+      if (
+        entry.isDirectory() &&
+        (fs.existsSync(manifestPath) || this.#isBrokenSymlink(manifestPath))
+      ) {
+        try {
+          const outcome = await loadManifestExtensionDir(this, full, registry);
+          if (outcome.status === "loaded") {
+            loaded.push(outcome.id);
+          }
+        } catch (err) {
+          errors.push({
+            entry: entry.name,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+        continue;
+      }
+
+      // Reject symlinks at the top level before touching anything.
+      if (entry.isSymbolicLink()) {
+        errors.push({
+          entry: entry.name,
+          error: `symlink extension entry not allowed: '${entry.name}'`,
+        });
+        continue;
+      }
+
+      let relTarget: string | null = null;
+      let extBaseDir = realDir;
       if (entry.isFile() && (entry.name.endsWith(".mjs") || entry.name.endsWith(".js"))) {
-        targetFile = full;
+        relTarget = entry.name;
       } else if (entry.isDirectory()) {
         for (const candidate of ["index.mjs", "index.js", "dist/index.js"]) {
           const p = path.join(full, candidate);
-          if (fs.existsSync(p)) {
-            targetFile = p;
+          if (fs.existsSync(p) || this.#isBrokenSymlink(p)) {
+            relTarget = path.join(entry.name, candidate);
+            extBaseDir = full;
             break;
           }
         }
       }
-      if (!targetFile) continue;
+      if (!relTarget) continue;
+
+      if (options?.allowLegacyUnmanifested !== true) {
+        errors.push({
+          entry: entry.name,
+          error: "missing required pitchfork.json manifest",
+        });
+        continue;
+      }
 
       try {
+        const resolved = resolveWithinExtensionDir(realDir, relTarget);
+        if (!fs.statSync(resolved).isFile()) {
+          throw new Error(`entry must be a regular file: '${relTarget}'`);
+        }
+        const stemId = entry.name.replace(/\.(mjs|js)$/, "");
+        const stemReg = registry.find((e) => e.id === stemId);
+        if (stemReg && (stemReg.enabled === false || stemReg.approved !== true)) {
+          continue;
+        }
+        if (this.has(stemId)) {
+          throw new Error(`Extension already loaded: ${stemId}`);
+        }
         const cacheBust = `?reload=${Date.now()}-${++this.#reloadCounter}`;
-        const mod = (await import(`${pathToFileURL(targetFile).href}${cacheBust}`)) as {
+        const mod = (await import(`${pathToFileURL(resolved).href}${cacheBust}`)) as {
           default?: PitchforkExtension;
           extension?: PitchforkExtension;
         };
@@ -426,7 +1070,19 @@ export class ExtensionHost {
         if (!ext || typeof ext.id !== "string" || typeof ext.setup !== "function") {
           throw new Error("Module must export a PitchforkExtension as default or 'extension'");
         }
-        await this.register(ext, { source: "user" });
+        const reg = registry.find((e) => e.id === ext.id);
+        if (reg && (reg.enabled === false || reg.approved !== true)) {
+          continue;
+        }
+        // Always register legacy unmanifested files sandboxed (`trusted: false`):
+        // NO raw `runtime`, NO token helpers, NO global registries, NO `settings.backend`,
+        // and NEVER auto-grant `routes:public`.
+        await this.register(ext, {
+          source: "user",
+          trusted: false,
+          extensionDir: extBaseDir,
+          capabilities: reg ? (reg.approvedCapabilities ?? []) : LEGACY_UNMANIFESTED_COMPAT_CAPS,
+        });
         loaded.push(ext.id);
       } catch (err) {
         errors.push({
@@ -439,6 +1095,14 @@ export class ExtensionHost {
     return { loaded, errors };
   }
 
+  #isBrokenSymlink(filePath: string): boolean {
+    try {
+      return fs.lstatSync(filePath).isSymbolicLink();
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * Hot-reloads all user-installed extensions from `<dataDir>/extensions/` without restarting `fkd`
    * or disturbing built-in extensions.
@@ -449,34 +1113,10 @@ export class ExtensionHost {
     const unloaded: string[] = [];
     for (const [id, rec] of Array.from(this.#loaded.entries()).reverse()) {
       if (rec.source !== "user") continue;
-      for (const svc of rec.services) {
-        try {
-          await svc.stop();
-        } catch {
-          // ignore
-        }
+      await this.#teardownRecord(rec);
+      if (this.#loaded.get(id)?.instanceToken === rec.instanceToken) {
+        this.#loaded.delete(id);
       }
-      for (const unsub of rec.unsubscribers) {
-        try {
-          unsub();
-        } catch {
-          // ignore
-        }
-      }
-      for (const tool of rec.tools) {
-        this.#mcp.unregisterTool(tool.name);
-      }
-      for (const dp of rec.decisionProviders) {
-        this.decisionProviders.unregisterInstance(dp);
-      }
-      for (const db of rec.databases) {
-        try {
-          db.close();
-        } catch {
-          // ignore
-        }
-      }
-      this.#loaded.delete(id);
       unloaded.push(id);
     }
 
@@ -497,7 +1137,7 @@ export class ExtensionHost {
           await svc.start();
         } catch (err) {
           errors.push({
-            extensionId: rec.ext.id,
+            extensionId: rec.id,
             error: err instanceof Error ? err.message : String(err),
           });
         }
@@ -509,35 +1149,50 @@ export class ExtensionHost {
   async stopAll(): Promise<void> {
     this.#servicesStarted = false;
     for (const rec of Array.from(this.#loaded.values()).reverse()) {
-      for (const svc of rec.services) {
-        try {
-          await svc.stop();
-        } catch {
-          // ignore shutdown errors
-        }
-      }
-      for (const unsub of rec.unsubscribers) {
-        try {
-          unsub();
-        } catch {
-          // ignore
-        }
-      }
-      for (const tool of rec.tools) {
-        this.#mcp.unregisterTool(tool.name);
-      }
-      for (const dp of rec.decisionProviders) {
-        this.decisionProviders.unregisterInstance(dp);
-      }
-      for (const db of rec.databases) {
-        try {
-          db.close();
-        } catch {
-          // ignore
-        }
-      }
+      await this.#teardownRecord(rec);
     }
     this.#loaded.clear();
+  }
+
+  listContributions(extensionId?: string): ExtensionContributions[] {
+    const out: ExtensionContributions[] = [];
+    for (const [id, rec] of this.#loaded) {
+      if (extensionId && id !== extensionId) continue;
+      out.push(
+        Object.freeze({
+          extensionId: id,
+          views: Object.freeze(
+            Array.from(rec.views.values(), (v) => cloneAndFreezeValue(v.descriptor)),
+          ),
+          panels: Object.freeze(rec.panels.map((p) => cloneAndFreezeValue(p))),
+          commands: Object.freeze(
+            Array.from(rec.commands.values(), (c) => cloneAndFreezeValue(c.descriptor)),
+          ),
+          tools: Object.freeze(rec.tools.map((t) => cloneAndFreezeValue(t))),
+          decisionProviders: Object.freeze([...rec.decisionProviders]),
+          routes: Object.freeze(
+            rec.routes.map((r) =>
+              Object.freeze({
+                method: r.method,
+                path: r.path,
+                ...(r.public ? { public: true } : {}),
+              }),
+            ),
+          ),
+        }),
+      );
+    }
+    return out;
+  }
+
+  async unload(id: string): Promise<boolean> {
+    const rec = this.#loaded.get(id);
+    if (!rec) return false;
+    if (this.#loaded.get(id)?.instanceToken === rec.instanceToken) {
+      this.#loaded.delete(id);
+    }
+    await this.#teardownRecord(rec);
+    return true;
   }
 
   listDecisionProviders(): DecisionModelProvider[] {
@@ -558,10 +1213,10 @@ export class ExtensionHost {
 
   listManifests(): ExtensionManifest[] {
     return Array.from(this.#loaded.values(), (rec) => ({
-      id: rec.ext.id,
-      name: rec.ext.name,
-      version: rec.ext.version,
-      description: rec.ext.description,
+      id: rec.id,
+      name: rec.name,
+      version: rec.version,
+      description: rec.description,
       views: Array.from(rec.views.values(), (v) => v.descriptor),
       commands: Array.from(rec.commands.values(), (c) => c.descriptor),
       tools: [...rec.tools],
@@ -608,9 +1263,11 @@ export class ExtensionHost {
     const rec = this.#loaded.get(extensionId);
     if (!rec) return undefined;
     const normSub = subPath.startsWith("/") ? subPath : `/${subPath}`;
-    return rec.routes.find(
+    const route = rec.routes.find(
       (r) => r.method === method.toUpperCase() && (r.path === normSub || r.path === "*"),
     );
+    if (!route) return undefined;
+    return Object.freeze({ ...route, public: Boolean(route.public) });
   }
 
   getTasksSummary(): TasksSummary | undefined {

@@ -116,9 +116,46 @@ describe("Client-agnostic extension framework & script-based automations", () =>
     const extDir = path.join(dir, "extensions");
     fs.mkdirSync(extDir, { recursive: true });
 
-    // Write a real dynamic user extension module into `<dataDir>/extensions/hello.mjs`.
+    // Write a real manifest-backed, explicitly approved user extension into `<dataDir>/extensions/hello/`.
+    const helloDir = path.join(extDir, "hello");
+    fs.mkdirSync(helloDir, { recursive: true });
     fs.writeFileSync(
-      path.join(extDir, "hello.mjs"),
+      path.join(helloDir, "pitchfork.json"),
+      JSON.stringify(
+        {
+          id: "hello",
+          name: "Hello User Extension",
+          version: "1.2.3",
+          description: "Sample user-installed extension",
+          entry: "index.mjs",
+          capabilities: ["tools:mcp", "ui:slots", "routes:public"],
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(extDir, "registry.json"),
+      JSON.stringify(
+        {
+          extensions: [
+            {
+              id: "hello",
+              version: "1.2.3",
+              enabled: true,
+              approved: true,
+              approvedCapabilities: ["tools:mcp", "ui:slots", "routes:public"],
+            },
+          ],
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(helloDir, "index.mjs"),
       `
 export default {
   id: "hello",
