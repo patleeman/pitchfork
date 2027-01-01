@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import type { ExtensionViewItem, ExtensionViewPayload } from "@pitchfork/core";
 import type { ExtensionApi, PitchforkExtension } from "@pitchfork/runtime";
+import { BOOTSTRAP_WIKI_FILES } from "@pitchfork/wiki";
 
 type LearningSignalCategory = "correction" | "preference" | "style" | "workflow";
 
@@ -1192,6 +1193,319 @@ export function mineLocalSessionSignals(options?: {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Guided first-run onboarding (M3b): resumable 6-step Main-chat walkthrough.
+// ---------------------------------------------------------------------------
+
+export type GuidedOnboardingStatus = "pending" | "in_progress" | "completed" | "skipped";
+export type InvolvementLevel = "hands-off" | "check-in" | "deep-pair";
+export type GuidedAction = "status" | "start" | "advance" | "skip" | "restart";
+
+export interface GuidedOnboardingState {
+  readonly step: number; // 0..6 (0 = not started; 1..6 = current step)
+  readonly status: GuidedOnboardingStatus;
+  readonly answers: Readonly<Record<string, unknown>>;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly completedAt?: string;
+  readonly skippedAt?: string;
+  readonly source?: "fresh" | "grandfathered" | "explicit";
+}
+
+export interface GuidedEstablishedSignal {
+  readonly ledgerEntryCount: number;
+  readonly personalizedRoot: boolean;
+}
+
+export const GUIDED_STEPS: readonly {
+  readonly step: number;
+  readonly title: string;
+  readonly goal: string;
+}[] = [
+  {
+    step: 1,
+    title: "Welcome & mental model",
+    goal: "One continuous Main trunk; Branches and Workers do work in isolated worktrees.",
+  },
+  {
+    step: 2,
+    title: "Provider & workspace scan",
+    goal: "Confirm detected coding providers and active workspace repos with onboard_scan (read-only).",
+  },
+  {
+    step: 3,
+    title: "The Tree Wiki",
+    goal: "Standing preferences, roles, and project rules in a Git-backed Wiki, not a dead scratchpad.",
+  },
+  {
+    step: 4,
+    title: "Trust & involvement model",
+    goal: "Pick a default posture: hands-off, check-in, or deep-pair.",
+  },
+  {
+    step: 5,
+    title: "Attention Dock & quiet updates",
+    goal: "Decisions, approvals, and secrets wait above the composer instead of getting lost in chat.",
+  },
+  {
+    step: 6,
+    title: "First real delegation & finish",
+    goal: "One safe first task, then onboarding clears itself.",
+  },
+];
+
+export const INVOLVEMENT_LEVELS: readonly InvolvementLevel[] = [
+  "hands-off",
+  "check-in",
+  "deep-pair",
+];
+
+export function isInvolvementLevel(v: unknown): v is InvolvementLevel {
+  return typeof v === "string" && (INVOLVEMENT_LEVELS as readonly string[]).includes(v);
+}
+
+const GUIDED_STEP_TEXT: Readonly<Record<number, string>> = {
+  1: "Welcome. Pitchfork keeps one continuous Main trunk for chat. Branches are side conversations you steer; Workers run autonomous work in isolated worktrees and report back. Main stays free while work runs. Reply to start, or say skip to finish onboarding.",
+  2: "Next: what is already here. Run onboard_scan (read-only, secret-safe) and say, in plain English, which coding providers and active workspace repos were found. Do not read secret values. Then advance.",
+  3: "Next: the Tree Wiki is your living memory — standing preferences, roles, and project rules stored in Git and inherited by every agent. Offer one first standing preference (writing style or coding habit) and record it with a real Wiki update.",
+  4: "Next: pick a default involvement level. hands-off acts and notifies on reversible work; check-in confirms non-trivial plans and edits; deep-pair approves step by step. Use a ::ask card with these three choices, then record the pick.",
+  5: "Next: important decisions do not get lost in chat. Background work stays quiet in the Ledger, quiet updates stay short, and decisions, approvals, and secrets wait in the Attention Dock above the composer until you answer.",
+  6: "Last step: offer one safe first task — scan a repo or summarize a workspace — or finish. When done, mark onboarding complete so this guidance stops appearing.",
+};
+
+export function buildGuidedHydration(state: GuidedOnboardingState): string | null {
+  if (state.status !== "pending" && state.status !== "in_progress") return null;
+  const step = state.step >= 1 && state.step <= 6 ? state.step : 1;
+  const meta = GUIDED_STEPS[step - 1]!;
+  const body = GUIDED_STEP_TEXT[step]!;
+  return [
+    `# Guided onboarding — step ${step} of 6: ${meta.title}`,
+    "Present exactly this one step. Do not dump the other steps. Keep it short, in Simple English.",
+    body,
+    step === 4
+      ? "Present the involvement choice as a ::ask card with options hands-off, check-in, deep-pair."
+      : "Advance only when the user replies or answers; honour skip or pause immediately.",
+    "To move on, call onboard_guided with action advance. To stop, call onboard_guided with action skip.",
+    "Before every reply, re-check onboard_guided with action status first: if the state changed (advanced, skipped, or completed), obey the fresh state immediately — do not present a stale step from an earlier segment.",
+  ].join("\n");
+}
+
+/** Fail-closed validation for guided advance payloads (MCP + HTTP). */
+export function validateGuidedAdvance(
+  body: Record<string, unknown>,
+  current: GuidedOnboardingState,
+):
+  | { readonly ok: true; readonly answer?: Record<string, unknown> }
+  | { readonly ok: false; readonly error: string } {
+  if (body["step"] !== undefined) {
+    if (
+      typeof body["step"] !== "number" ||
+      !Number.isInteger(body["step"]) ||
+      body["step"] !== current.step
+    ) {
+      return { ok: false, error: `step must equal current step (${current.step})` };
+    }
+  }
+  const allowedTopLevel = new Set([
+    "step",
+    "involvement",
+    "preference",
+    "first_task",
+    "answer",
+    "action",
+  ]);
+  for (const key of Object.keys(body)) {
+    if (!allowedTopLevel.has(key)) return { ok: false, error: `unknown field: ${key}` };
+  }
+  const validateAnswerField = (
+    key: string,
+    value: unknown,
+    out: Record<string, unknown>,
+  ): { readonly ok: false; readonly error: string } | null => {
+    if (key === "involvement") {
+      if (!isInvolvementLevel(value))
+        return { ok: false, error: "involvement must be hands-off, check-in, or deep-pair" };
+      out[key] = value;
+      return null;
+    }
+    if (key === "preference" || key === "first_task") {
+      if (typeof value !== "string" || !value.trim() || value.trim().length > 500)
+        return { ok: false, error: `${key} must be a non-empty string of at most 500 characters` };
+      out[key] = value.trim();
+      return null;
+    }
+    return { ok: false, error: `unknown answer field: ${key}` };
+  };
+  const answer: Record<string, unknown> = {};
+  for (const key of ["involvement", "preference", "first_task"] as const) {
+    if (body[key] !== undefined) {
+      const bad = validateAnswerField(key, body[key], answer);
+      if (bad) return bad;
+    }
+  }
+  if (body["answer"] !== undefined) {
+    if (!body["answer"] || typeof body["answer"] !== "object" || Array.isArray(body["answer"]))
+      return { ok: false, error: "answer must be an object" };
+    const nested = body["answer"] as Record<string, unknown>;
+    for (const [key, value] of Object.entries(nested)) {
+      const bad = validateAnswerField(key, value, answer);
+      if (bad) return bad;
+    }
+  }
+  return Object.keys(answer).length > 0 ? { ok: true, answer } : { ok: true };
+}
+
+interface SqliteLike {
+  exec(sql: string): void;
+  prepare(sql: string): { get(...args: unknown[]): unknown; run(...args: unknown[]): unknown };
+}
+
+/** Persisted guided-onboarding state machine (single row, id = 1). */
+export class GuidedOnboardingStore {
+  readonly #db: SqliteLike;
+  constructor(db: SqliteLike) {
+    this.#db = db;
+    db.exec(
+      `CREATE TABLE IF NOT EXISTS guided_onboarding (id INTEGER PRIMARY KEY, step INTEGER NOT NULL, status TEXT NOT NULL, answers_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, completed_at TEXT, skipped_at TEXT, source TEXT);`,
+    );
+  }
+  load(): GuidedOnboardingState | null {
+    const row = this.#db.prepare("SELECT * FROM guided_onboarding WHERE id = 1").get() as
+      | Record<string, unknown>
+      | undefined;
+    if (!row) return null;
+    let answers: Record<string, unknown> = {};
+    try {
+      answers = JSON.parse(String(row["answers_json"] ?? "{}")) as Record<string, unknown>;
+    } catch {
+      answers = {};
+    }
+    const state: GuidedOnboardingState = {
+      step: Number(row["step"] ?? 0),
+      status: String(row["status"] ?? "pending") as GuidedOnboardingStatus,
+      answers,
+      createdAt: String(row["created_at"]),
+      updatedAt: String(row["updated_at"]),
+      ...(row["completed_at"] ? { completedAt: String(row["completed_at"]) } : {}),
+      ...(row["skipped_at"] ? { skippedAt: String(row["skipped_at"]) } : {}),
+      ...(row["source"]
+        ? { source: String(row["source"]) as "fresh" | "grandfathered" | "explicit" }
+        : {}),
+    };
+    return state;
+  }
+  #save(state: GuidedOnboardingState): void {
+    this.#db
+      .prepare(
+        `INSERT INTO guided_onboarding (id, step, status, answers_json, created_at, updated_at, completed_at, skipped_at, source) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET step = excluded.step, status = excluded.status, answers_json = excluded.answers_json, updated_at = excluded.updated_at, completed_at = excluded.completed_at, skipped_at = excluded.skipped_at, source = excluded.source`,
+      )
+      .run(
+        state.step,
+        state.status,
+        JSON.stringify(state.answers),
+        state.createdAt,
+        state.updatedAt,
+        state.completedAt ?? null,
+        state.skippedAt ?? null,
+        state.source ?? null,
+      );
+  }
+  ensureInitial(signal: GuidedEstablishedSignal): GuidedOnboardingState {
+    const existing = this.load();
+    if (existing) return existing;
+    const now = new Date().toISOString();
+    const established = signal.ledgerEntryCount > 0 || signal.personalizedRoot;
+    const state: GuidedOnboardingState = established
+      ? {
+          step: 0,
+          status: "skipped",
+          answers: { grandfathered: true },
+          createdAt: now,
+          updatedAt: now,
+          skippedAt: now,
+          source: "grandfathered",
+        }
+      : {
+          step: 1,
+          status: "pending",
+          answers: {},
+          createdAt: now,
+          updatedAt: now,
+          source: "fresh",
+        };
+    this.#save(state);
+    return state;
+  }
+  start(): GuidedOnboardingState {
+    const cur = this.load();
+    if (cur && (cur.status === "pending" || cur.status === "in_progress")) return cur;
+    const now = new Date().toISOString();
+    const state: GuidedOnboardingState = {
+      step: 1,
+      status: "in_progress",
+      answers: {},
+      createdAt: cur?.createdAt ?? now,
+      updatedAt: now,
+      source: "explicit",
+    };
+    this.#save(state);
+    return state;
+  }
+  advance(answer?: Record<string, unknown>): GuidedOnboardingState {
+    const cur = this.load() ?? this.ensureInitial({ ledgerEntryCount: 0, personalizedRoot: false });
+    if (cur.status !== "pending" && cur.status !== "in_progress")
+      throw new Error(`cannot advance guided onboarding while ${cur.status}`);
+    const now = new Date().toISOString();
+    const answers = { ...cur.answers, ...(answer ?? {}) };
+    if (cur.step >= 6) {
+      const state: GuidedOnboardingState = {
+        ...cur,
+        status: "completed",
+        answers,
+        updatedAt: now,
+        completedAt: now,
+      };
+      this.#save(state);
+      return state;
+    }
+    const state: GuidedOnboardingState = {
+      ...cur,
+      step: cur.step + 1,
+      status: "in_progress",
+      answers,
+      updatedAt: now,
+    };
+    this.#save(state);
+    return state;
+  }
+  skip(): GuidedOnboardingState {
+    const cur = this.load() ?? this.ensureInitial({ ledgerEntryCount: 0, personalizedRoot: false });
+    const now = new Date().toISOString();
+    const state: GuidedOnboardingState = {
+      ...cur,
+      status: "skipped",
+      updatedAt: now,
+      skippedAt: now,
+    };
+    this.#save(state);
+    return state;
+  }
+  restart(): GuidedOnboardingState {
+    const cur = this.load();
+    const now = new Date().toISOString();
+    const state: GuidedOnboardingState = {
+      step: 1,
+      status: "in_progress",
+      answers: {},
+      createdAt: cur?.createdAt ?? now,
+      updatedAt: now,
+      source: "explicit",
+    };
+    this.#save(state);
+    return state;
+  }
+}
+
 /**
  * Built-in `onboarding` extension:
  * Discovers existing AI harnesses (Claude Code, Codex, Pi, OpenCode, Antigravity), global
@@ -1231,6 +1545,92 @@ export function createOnboardingExtension(
         CREATE INDEX IF NOT EXISTS idx_onboarding_artifacts_kind
           ON onboarding_artifacts(kind, harness, name);
       `);
+
+      const guidedStore = new GuidedOnboardingStore(db as never);
+      const detectEstablished = (): GuidedEstablishedSignal => {
+        let ledgerEntryCount = 0;
+        try {
+          const latestSeq = Math.max(0, api.runtime.store.ledger.getLatestSeq());
+          if (latestSeq > 0) {
+            ledgerEntryCount = latestSeq;
+            if (typeof api.runtime.store.ledger.readRange === "function") {
+              try {
+                const entries = api.runtime.store.ledger.readRange({ afterSeq: 0, limit: 2 });
+                if (
+                  entries.length === 1 &&
+                  entries[0]?.kind === "message" &&
+                  entries[0].role === "human" &&
+                  entries[0].actor === "human"
+                ) {
+                  ledgerEntryCount = 0;
+                }
+              } catch {
+                // Keep latestSeq fail-closed if entry inspection fails.
+              }
+            }
+          }
+        } catch {
+          ledgerEntryCount = 0;
+        }
+        // A Wiki is personalized only beyond the single bootstrap seed commit:
+        // an extra path, a second commit, or an edited bootstrap file.
+        let personalizedRoot = false;
+        try {
+          const bootstrapPaths = new Set(BOOTSTRAP_WIKI_FILES.map((f) => f.path));
+          const paths = api.runtime.wiki.listPaths();
+          if (paths.some((p) => !bootstrapPaths.has(p))) {
+            personalizedRoot = true;
+          } else {
+            const count = execFileSync(
+              "git",
+              ["-C", api.runtime.wiki.repoDir, "rev-list", "--count", "HEAD"],
+              { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
+            ).trim();
+            if (Number(count) > 1) {
+              personalizedRoot = true;
+            } else {
+              for (const seed of BOOTSTRAP_WIKI_FILES) {
+                if (api.runtime.wiki.readRaw(seed.path) !== seed.content) {
+                  personalizedRoot = true;
+                  break;
+                }
+              }
+            }
+          }
+        } catch {
+          personalizedRoot = false;
+        }
+        return { ledgerEntryCount, personalizedRoot };
+      };
+      const ensureGuided = (): GuidedOnboardingState =>
+        guidedStore.load() ?? guidedStore.ensureInitial(detectEstablished());
+      // Eagerly initialize before any human message can be appended to the ledger.
+      try {
+        ensureGuided();
+      } catch {
+        // Fallback remains guarded in detectEstablished() if initialization must retry lazily.
+      }
+      const applyGuidedAction = (
+        action: GuidedAction,
+        body: Record<string, unknown> = {},
+      ):
+        | { readonly ok: true; readonly state: GuidedOnboardingState }
+        | { readonly ok: false; readonly error: string } => {
+        if (!["status", "start", "advance", "skip", "restart"].includes(action))
+          return { ok: false, error: `unknown guided action: ${action}` };
+        try {
+          if (action === "status") return { ok: true, state: ensureGuided() };
+          if (action === "start") return { ok: true, state: guidedStore.start() };
+          if (action === "restart") return { ok: true, state: guidedStore.restart() };
+          if (action === "skip") return { ok: true, state: guidedStore.skip() };
+          const cur = ensureGuided();
+          const checked = validateGuidedAdvance(body, cur);
+          if (!checked.ok) return checked;
+          return { ok: true, state: guidedStore.advance(checked.answer) };
+        } catch (err) {
+          return { ok: false, error: err instanceof Error ? err.message : String(err) };
+        }
+      };
 
       const loadSummary = (): OnboardingScanSummary | null => {
         const row = db.prepare("SELECT value FROM onboarding_meta WHERE key = 'last_scan'").get() as
@@ -1558,6 +1958,17 @@ export function createOnboardingExtension(
         return thread;
       };
 
+      // Guided first-run hydration: Main only, one step per turn, only while active.
+      api.onHook("hydration.extend", (ctx) => {
+        if (ctx.ownerId !== "main") return;
+        try {
+          const section = buildGuidedHydration(ensureGuided());
+          return section ? { hydrationSections: [section] } : undefined;
+        } catch {
+          return undefined;
+        }
+      });
+
       // 1. MCP Tools (agents can scan, inspect, import, or fork a migration learner)
       api.registerTool(
         {
@@ -1599,10 +2010,44 @@ export function createOnboardingExtension(
             },
           },
         },
-        (_claims, args) => ({
+        (claims, args) => ({
           summary: loadSummary(),
           artifacts: listArtifacts(typeof args["kind"] === "string" ? args["kind"] : undefined),
+          ...(claims.ownerId === "main" ? { guided: ensureGuided() } : {}),
         }),
+      );
+
+      api.registerTool(
+        {
+          name: "onboard_guided",
+          description:
+            "Guided first-run onboarding for Main: status, start, advance one step (records answers such as involvement), skip, or restart. Existing workspaces are grandfathered and never nagged.",
+          supervisorOnly: false,
+          inputSchema: {
+            type: "object",
+            required: ["action"],
+            properties: {
+              action: { type: "string", enum: ["status", "start", "advance", "skip", "restart"] },
+              step: {
+                type: "integer",
+                description: "Optional: must equal the current step when advancing.",
+              },
+              involvement: { type: "string", enum: ["hands-off", "check-in", "deep-pair"] },
+              preference: { type: "string" },
+              first_task: { type: "string" },
+              answer: { type: "object" },
+            },
+          },
+        },
+        (claims, args) => {
+          if (claims.ownerId !== "main")
+            throw new Error(
+              "onboard_guided is Main-only: only the Main owner may run guided onboarding actions.",
+            );
+          const res = applyGuidedAction(args["action"] as GuidedAction, args);
+          if (!res.ok) throw new Error(res.error);
+          return { ...res.state, hydration: buildGuidedHydration(res.state) };
+        },
       );
 
       api.registerTool(
@@ -2029,6 +2474,35 @@ export function createOnboardingExtension(
           };
         },
       );
+
+      // Guided onboarding HTTP routes (mounted under /ext/onboarding/).
+      const guidedRoute = (action: GuidedAction, body: Record<string, unknown> = {}) => {
+        const res = applyGuidedAction(action, body);
+        return res.ok
+          ? { status: 200, body: { ...res.state, hydration: buildGuidedHydration(res.state) } }
+          : { status: 400, body: { error: res.error } };
+      };
+      api.registerRoute({ method: "GET", path: "/guided", handler: () => guidedRoute("status") });
+      api.registerRoute({
+        method: "POST",
+        path: "/guided/advance",
+        handler: (req) => guidedRoute("advance", req.body as Record<string, unknown>),
+      });
+      api.registerRoute({
+        method: "POST",
+        path: "/guided/skip",
+        handler: () => guidedRoute("skip"),
+      });
+      api.registerRoute({
+        method: "POST",
+        path: "/guided/restart",
+        handler: () => guidedRoute("restart"),
+      });
+      api.registerRoute({
+        method: "POST",
+        path: "/guided/start",
+        handler: () => guidedRoute("start"),
+      });
     },
   };
 }
