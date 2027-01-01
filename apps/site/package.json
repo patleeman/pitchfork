@@ -6,10 +6,12 @@
   "description": "Pitchfork public website and documentation at https://pitchfork.work",
   "scripts": {
     "dev": "astro dev",
+    "prebuild": "node scripts/build-demo.mjs",
     "build": "astro build",
+    "build:demo": "node scripts/build-demo.mjs",
     "preview": "astro preview",
     "check:links": "node scripts/check-links.mjs",
-    "check": "astro build && node scripts/check-links.mjs"
+    "check": "node scripts/build-demo.mjs && astro build && node scripts/check-links.mjs"
   },
   "dependencies": {
     "@astrojs/starlight": "^0.38.5",

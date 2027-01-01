@@ -12,7 +12,26 @@ import "../styles/orbit.css";
       content="Pitchfork is a local-first agent workspace with one continuous supervisor trunk, autonomous workers, and a Git-backed wiki."
     />
     <title>Pitchfork</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="canonical" href="https://pitchfork.work/" />
+    <script is:inline>
+      // Set polarity before first paint; the toggle below owns it after load.
+      (() => {
+        let saved = null;
+        try {
+          saved = localStorage.getItem("pitchfork-site-theme");
+        } catch {
+          saved = null;
+        }
+        const theme =
+          saved === "dark" || saved === "light"
+            ? saved
+            : window.matchMedia("(prefers-color-scheme: dark)").matches
+              ? "dark"
+              : "light";
+        document.documentElement.dataset.theme = theme;
+      })();
+    </script>
   </head>
   <body class="orbit-shell">
     <header class="orbit-nav">
@@ -23,54 +42,215 @@ import "../styles/orbit.css";
       <nav class="orbit-nav__links" aria-label="Primary">
         <a href="/docs/">Docs</a>
         <a href="https://github.com/patleeman/pitchfork">GitHub</a>
+        <span class="orbit-nav__toggle" role="group" aria-label="Site theme">
+          <button type="button" data-theme-set="dark" aria-pressed="false">Dark</button>
+          <button type="button" data-theme-set="light" aria-pressed="false">Light</button>
+        </span>
       </nav>
     </header>
 
     <main>
-      <div class="orbit-main">
-      <section class="orbit-hero">
-        <h1>One trunk for every agent run</h1>
-        <p class="orbit-hero__lede">
-          Pitchfork keeps one continuous supervisor conversation on a local
-          daemon. Workers run in isolated worktrees, branches stay interactive,
-          and the wiki is tracked in Git. The ledger records every event, and
-          a supervisor verifies work before it lands.
-        </p>
-      </section>
-
-      <div class="orbit-install">
-        <code>pnpm fk --demo</code>
-        <button class="orbit-install__copy" type="button" data-copy="pnpm fk --demo">
-          Copy
-        </button>
+      <div class="orbit-band">
+        <div class="orbit-band__text">
+          <h1>One trunk for every agent run</h1>
+          <p>
+            One continuous supervisor conversation on a local daemon. Workers
+            run in isolated worktrees, and the wiki is tracked in Git.
+          </p>
+        </div>
+        <div class="orbit-install">
+          <code>pnpm fk --demo</code>
+          <button class="orbit-install__copy" type="button" data-copy="pnpm fk --demo">
+            Copy
+          </button>
+        </div>
       </div>
 
-      <section class="orbit-docs" aria-labelledby="docs-heading">
-        <h2 id="docs-heading">Documentation</h2>
-        <ul>
-          <li>
-            <a href="/docs/architecture/">Architecture and storage</a>
-          </li>
-          <li>
-            <a href="/docs/cli-and-tui/">CLI and fk-rex terminal client</a>
-          </li>
-          <li>
-            <a href="/docs/extensions/">Extensions</a>
-          </li>
-          <li>
-            <a href="/docs/operations/">Operations and private networks</a>
-          </li>
-        </ul>
+      <section class="orbit-stage-wrap" aria-label="Live interactive demo">
+        <div class="orbit-scenarios" role="group" aria-label="Guided demo scenarios">
+          <button type="button" data-scenario="fork-worker" aria-pressed="false">Fork a worker</button>
+          <button type="button" data-scenario="wiki" aria-pressed="false">Wiki proposal</button>
+          <button type="button" data-scenario="attention" aria-pressed="false">Review flow</button>
+          <button type="button" data-scenario="main" aria-pressed="true">Main view</button>
+          <a class="orbit-scenarios__full" data-fullscreen href="/demo-app/index.html?embed=1&amp;theme=mineral">Full screen</a>
+        </div>
+
+        <div class="orbit-stage">
+          <iframe
+            data-embed-frame
+            data-embed-base="/demo-app/index.html"
+            title="Interactive Pitchfork Desktop Demo"
+            loading="eager"
+            allow="clipboard-write"
+          ></iframe>
+        </div>
+
+        <div class="orbit-stage-fallback" hidden>
+          <p>
+            Best explored on desktop. The workbench has three columns, and a
+            phone would squeeze them.
+          </p>
+          <a class="orbit-stage-fallback__cta" data-fullscreen href="/demo-app/index.html?embed=1&amp;theme=mineral">
+            Open interactive demo full-screen
+          </a>
+        </div>
       </section>
+
+      <div class="orbit-main orbit-main--wide">
+        <section class="orbit-architecture" aria-labelledby="arch-heading">
+          <h2 id="arch-heading">How it fits together</h2>
+          <div class="orbit-architecture__grid">
+            <div>
+              <h3>One trunk, many workers</h3>
+              <p>
+                Main keeps one continuous supervisor conversation. Each task
+                forks into an isolated worktree, so parallel work does not
+                overwrite itself. A supervisor checks the result before it
+                lands on the trunk.
+              </p>
+              <p>
+                <a href="/docs/concepts/">Concepts</a> ·
+                <a href="/docs/architecture/">Architecture</a>
+              </p>
+            </div>
+            <div>
+              <h3>Same daemon, three clients</h3>
+              <p>
+                Desktop, the <code>fk-rex</code> terminal client, and the
+                iPhone app all talk to the same local daemon. Open a run on
+                one client and inspect it on another.
+              </p>
+              <p>
+                <a href="/docs/desktop/">Desktop</a> ·
+                <a href="/docs/cli-and-tui/">Rex TUI</a> ·
+                <a href="/docs/mobile/">Mobile</a>
+              </p>
+            </div>
+          </div>
+          <ul class="orbit-docs">
+            <li><a href="/docs/concepts/">Concepts — the Main, Branch, and Worker model</a></li>
+            <li><a href="/docs/architecture/">Architecture and storage — daemon, ledger, and worktrees</a></li>
+            <li><a href="/docs/desktop/">Desktop — workbench, themes, and the Attention Dock</a></li>
+            <li><a href="/docs/cli-and-tui/">Rex TUI — the terminal client, down to 46×24</a></li>
+            <li><a href="/docs/mobile/">Mobile — QR pairing and folded or two-pane layouts</a></li>
+            <li><a href="/docs/extensions/">Extensions — SDK, manifests, and built-ins</a></li>
+            <li><a href="/docs/operations/">Operations — local-first setup and private networks</a></li>
+          </ul>
+        </section>
       </div>
     </main>
 
     <footer class="orbit-footer">
-      <p>Pitchfork is MIT licensed. Documentation is generated from the
-        repository&rsquo;s <code>docs/</code> folder.</p>
+      <p>
+        Pitchfork is MIT licensed. Documentation is generated from the
+        repository&rsquo;s <code>docs/</code> folder.
+      </p>
     </footer>
 
     <script>
+      const root = document.documentElement;
+      const frame = document.querySelector("[data-embed-frame]");
+      const small = window.matchMedia("(max-width: 768px)");
+
+      const themeFor = (name) => (name === "dark" ? "mineral" : "mist");
+      const current = () => (root.dataset.theme === "dark" ? "dark" : "light");
+
+      const persistTheme = (name) => {
+        let ok = true;
+        try {
+          localStorage.setItem("pitchfork-site-theme", name);
+        } catch {
+          ok = false;
+        }
+        return ok;
+      };
+
+      const syncToggle = () => {
+        document.querySelectorAll("[data-theme-set]").forEach((btn) => {
+          btn.setAttribute("aria-pressed", String(btn.dataset.themeSet === current()));
+        });
+      };
+
+      const syncFullscreenLinks = () => {
+        document.querySelectorAll("[data-fullscreen]").forEach((link) => {
+          const url = new URL(link.getAttribute("href"), window.location.href);
+          url.searchParams.set("theme", themeFor(current()));
+          link.setAttribute("href", url.pathname + url.search);
+        });
+      };
+
+      // Assign the iframe src exactly once, with the boot polarity baked in.
+      // On narrow screens the fallback replaces the stage, so never boot it.
+      let booted = false;
+      const bootFrame = () => {
+        if (booted || !frame || small.matches) return;
+        booted = true;
+        const base = frame.dataset.embedBase || "/demo-app/index.html";
+        frame.src = `${base}?embed=1&theme=${themeFor(current())}`;
+      };
+
+      // Theme changes only postMessage; they never reload the iframe.
+      const postTheme = () => {
+        frame?.contentWindow?.postMessage(
+          { type: "pitchfork:embed-theme", theme: themeFor(current()) },
+          window.location.origin,
+        );
+      };
+
+      const setTheme = (name) => {
+        root.dataset.theme = name;
+        persistTheme(name);
+        syncToggle();
+        syncFullscreenLinks();
+        if (booted) postTheme();
+      };
+
+      document.querySelectorAll("[data-theme-set]").forEach((btn) => {
+        btn.addEventListener("click", () => setTheme(btn.dataset.themeSet));
+      });
+      syncToggle();
+      syncFullscreenLinks();
+      bootFrame();
+
+      // Scenarios queue until the embedded app signals embed-ready.
+      let ready = false;
+      let pendingScenario = null;
+      const dispatchScenario = (scenario) => {
+        frame?.contentWindow?.postMessage(
+          { type: "pitchfork:embed-scenario", scenario },
+          window.location.origin,
+        );
+      };
+      const markScenario = (clicked) => {
+        document.querySelectorAll("[data-scenario]").forEach((btn) => {
+          btn.setAttribute("aria-pressed", String(btn === clicked));
+        });
+      };
+
+      document.querySelectorAll("[data-scenario]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          markScenario(btn);
+          if (!booted) {
+            bootFrame();
+            if (!booted) return; // narrow screens use the fallback instead
+          }
+          if (ready) dispatchScenario(btn.dataset.scenario);
+          else pendingScenario = btn.dataset.scenario;
+        });
+      });
+
+      window.addEventListener("message", (event) => {
+        if (event.origin !== window.location.origin || event.source !== frame?.contentWindow) return;
+        if (event.data?.type !== "pitchfork:embed-ready") return;
+        ready = true;
+        postTheme();
+        if (pendingScenario) {
+          const queued = pendingScenario;
+          pendingScenario = null;
+          dispatchScenario(queued);
+        }
+      });
+
       document.querySelectorAll("[data-copy]").forEach((button) => {
         button.addEventListener("click", async () => {
           const text = button.getAttribute("data-copy");

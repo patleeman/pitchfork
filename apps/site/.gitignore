@@ -1,4 +1,5 @@
 dist/
+public/demo-app/
 .astro/
 node_modules/
 .wrangler/

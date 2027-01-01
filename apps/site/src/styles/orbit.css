@@ -197,7 +197,7 @@ nav[aria-label="Main"] ul ul li {
   display: flex;
   align-items: center;
   gap: 1.5rem;
-  max-width: 72rem;
+  max-width: 75rem;
   margin: 0 auto;
   padding: 1rem 1.5rem;
   border-bottom: 1px solid var(--orbit-border);
@@ -220,6 +220,7 @@ nav[aria-label="Main"] ul ul li {
 
 .orbit-nav__links {
   display: flex;
+  align-items: center;
   gap: 1.25rem;
   margin-left: auto;
 }
@@ -231,13 +232,13 @@ nav[aria-label="Main"] ul ul li {
 }
 
 .orbit-main {
-  max-width: 48rem;
+  max-width: 75rem;
   margin: 0 auto;
   padding: 0 1.5rem;
 }
 
 .orbit-hero {
-  padding: 4rem 0 2.5rem;
+  padding: 1.5rem 0;
 }
 
 .orbit-hero h1 {
@@ -283,10 +284,10 @@ nav[aria-label="Main"] ul ul li {
   padding: 0 0 3rem;
 }
 
-.orbit-docs ul {
+ul.orbit-docs {
   list-style: none;
   margin: 0;
-  padding: 0;
+  padding: 0 0 3rem;
 }
 
 .orbit-docs li {
@@ -309,7 +310,7 @@ nav[aria-label="Main"] ul ul li {
 }
 
 .orbit-footer {
-  max-width: 48rem;
+  max-width: 75rem;
   margin: 0 auto;
   padding: 1.5rem;
   border-top: 1px solid var(--orbit-border);
@@ -333,5 +334,174 @@ nav[aria-label="Main"] ul ul li {
 
   .orbit-install__copy {
     margin-left: 0;
+  }
+}
+
+/* S2b: theme toggle, live stage, scenarios, architecture. */
+.orbit-nav__toggle {
+  display: inline-flex;
+  border: 1px solid var(--orbit-border);
+}
+
+.orbit-nav__toggle button {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0.4rem 0.75rem;
+  border: 0;
+  background: transparent;
+  color: var(--orbit-body);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.orbit-nav__toggle button[aria-pressed="true"] {
+  background: var(--orbit-raised);
+  color: var(--orbit-ink);
+  font-weight: 700;
+}
+
+.orbit-hero__cta {
+  color: var(--orbit-muted);
+  margin: 0;
+}
+
+.orbit-stage-wrap {
+  max-width: 75rem;
+  margin: 0 auto;
+  padding: 0 1.5rem 3rem;
+}
+
+.orbit-architecture h2 {
+  font-size: clamp(1.5rem, 4vw, 2.25rem);
+  margin: 0 0 1.25rem;
+}
+
+.orbit-band {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 2rem;
+  max-width: 75rem;
+  margin: 0 auto;
+  padding: 1.5rem 1.5rem 1rem;
+}
+
+.orbit-band h1 {
+  font-size: clamp(2rem, 5vw, 3.25rem);
+  margin: 0 0 0.5rem;
+}
+
+.orbit-band p {
+  max-width: 52ch;
+  margin: 0;
+  font-size: 1.125rem;
+}
+
+.orbit-band .orbit-install {
+  margin: 0;
+}
+
+.orbit-scenarios {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 1rem 0;
+}
+
+.orbit-scenarios button {
+  min-height: 44px;
+  padding: 0.5rem 1rem;
+  border: 1px solid var(--orbit-border);
+  background: var(--orbit-surface);
+  color: var(--orbit-ink);
+  cursor: pointer;
+  white-space: nowrap;
+  font: inherit;
+}
+
+.orbit-scenarios button[aria-pressed="true"] {
+  background: var(--orbit-raised);
+  color: var(--orbit-ink);
+  font-weight: 700;
+}
+
+.orbit-shell a.orbit-scenarios__full {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin-left: auto;
+  padding: 0.5rem 1rem;
+  border: 1px solid var(--orbit-border);
+  background: var(--orbit-raised);
+  color: var(--orbit-ink);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.orbit-stage {
+  border: 1px solid var(--orbit-border);
+  background: var(--orbit-surface);
+}
+
+.orbit-stage iframe {
+  display: block;
+  width: 100%;
+  height: 640px;
+  min-height: 420px;
+  border: 0;
+}
+
+.orbit-stage-fallback {
+  border: 1px solid var(--orbit-border);
+  background: var(--orbit-surface);
+  padding: 1.5rem;
+}
+
+.orbit-shell a.orbit-stage-fallback__cta {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0.5rem 1rem;
+  border: 1px solid var(--orbit-border);
+  background: var(--orbit-raised);
+  color: var(--orbit-ink);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.orbit-main--wide {
+  max-width: 75rem;
+}
+
+.orbit-architecture__grid {
+  display: grid;
+  grid-template-columns: 55fr 45fr;
+  gap: 2rem;
+  margin-bottom: 2rem;
+}
+
+.orbit-architecture h3 {
+  color: var(--orbit-ink);
+  margin: 0 0 0.5rem;
+}
+
+@media (max-width: 768px) {
+  .orbit-band {
+    grid-template-columns: 1fr;
+  }
+  .orbit-stage,
+  .orbit-scenarios {
+    display: none;
+  }
+  .orbit-stage-fallback[hidden] {
+    display: block !important;
+  }
+  .orbit-architecture__grid {
+    grid-template-columns: 1fr;
+  }
+  .orbit-stage-wrap,
+  .orbit-main--wide {
+    padding-left: 1rem;
+    padding-right: 1rem;
   }
 }
