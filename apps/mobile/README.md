@@ -20,7 +20,8 @@ Or run unit tests from the command line:
 ```bash
 cd apps/mobile
 xcodegen generate
-xcodebuild test -scheme PitchforkMobile -destination 'platform=iOS Simulator,name=iPhone 16'
+xcrun simctl list devices available
+xcodebuild test -scheme PitchforkMobile -destination 'platform=iOS Simulator,name=<Simulator Name>'
 ```
 
 ## Demo Mode

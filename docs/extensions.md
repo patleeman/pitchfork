@@ -1,55 +1,104 @@
 # Extensions
 
-Extensions run inside `fkd` with its system access. Install only trusted code.
-Run `fk ext init my-ext`, edit the module under `<dataDir>/extensions/`, then
-run `fk ext reload` and `fk ext list`. Use Ctrl+E to inspect views.
+Extensions run inside `fkd` with its system access. Install only
+trusted code. The daemon loads built-ins first, then local extensions.
 
-## Registration and lifecycle
+## Run an extension today
 
-Export a `PitchforkExtension` as the default or named `extension` export.
-In `setup(api)`, use the [extension API](../packages/runtime/src/extensions.ts)
-to register commands, views and actions. Give each MCP tool an explicit
-`supervisorOnly` setting. Keep HTTP routes private unless they need public access.
-Register background work with `registerService` and implement both `start` and
-`stop` so reload and shutdown can release resources.
+```sh
+fk ext init my-ext
+fk ext reload
+fk ext list
+```
 
-Use `api.settings` for configuration and `api.openSqlite("state")` for a WAL
-database at `<dataDir>/ext/<id>/state.db`. Each extension gets its own directory.
-Register [typed hooks](../packages/runtime/src/hooks.ts) with `api.onHook`.
+`fk ext init` scaffolds a module under the data directory's
+`extensions/` folder. `fk ext reload` loads it. `fk ext list` shows
+what runs. `fk ext view <ext> <view>` and `fk ext action <ext> <action>`
+drive views and actions from the CLI.
 
-- Turns — `turn.before_dispatch`, `turn.after_finish`
-- Threads — `thread.before_fork`, `thread.before_land`, `thread.after_seal`
-- Context and tools — `hydration.extend`, `tool.before_call`
+## Registration
+
+Export a `PitchforkExtension` as the default or named `extension`
+export. In `setup(api)`, register commands, views, actions, tools,
+routes, and services. Give every MCP tool an explicit
+`supervisorOnly` setting. Register background work with
+`registerService` and implement both `start` and `stop`.
+
+Use `api.settings` for configuration and `api.openSqlite("state")`
+for a WAL database at `<dataDir>/ext/<id>/state.db`. Each extension
+gets its own directory. Register typed hooks with `api.onHook`:
+
+- Turns: `turn.before_dispatch`, `turn.after_finish`
+- Threads: `thread.before_fork`, `thread.before_land`, `thread.after_seal`
+- Context and tools: `hydration.extend`, `tool.before_call`
 
 ## Built-ins
 
-[Daemon registration](../packages/cli/src/server.ts) uses these IDs.
+Inventory from `packages/cli/src/extensions/builtins.ts`, in
+registration order. Order matters: `account-pool` registers before
+`provider-retry` so failover runs before backoff retry.
 
-| Area                    | Extensions                                                               |
-| ----------------------- | ------------------------------------------------------------------------ |
-| Work                    | `tasks`, `topics`, `pages`, `designs`, `workspaces`, `git`               |
-| Knowledge               | `learn`, `onboarding`, `skills`                                          |
-| Scheduling and messages | `automations`, `scheduled-send`, `comms`, `alerts`, `push-notifications` |
-| Providers               | `account-pool`, `provider-retry`, `routing`, `concurrency-limit`         |
-| Connectivity            | `hosts`, `tailscale`, `mcp`                                              |
-| Operations              | `settings`, `secrets`, `usage`, `backup`, `keep-awake`                   |
+| Area                    | IDs                                                                                         |
+| ----------------------- | ------------------------------------------------------------------------------------------- |
+| Providers               | `account-pool`, `provider-retry`, `routing`, `concurrency-limit`                            |
+| Work                    | `tasks`, `topics`, `pages`, `designs`, `workbench`, `git`, `workspaces`                     |
+| Knowledge               | `skills`, `onboarding`, `ledger-summaries`, `pact`                                          |
+| Scheduling and messages | `automations`, `scheduled-send`, `comms`, `alerts`, `push-notifications`, `monologue`       |
+| Connectivity            | `hosts`, `tailscale`, `mcp`                                                                 |
+| Operations              | `settings`, `secrets`, `usage`, `backup`, `keep-awake`, `reconciler`, `triage`, `wiki-cull` |
+
+That is 32 built-ins. `git` is the `git-tools` module. `mcp` is the
+`mcp-bridge` module. Five modules still call `registerInboxProvider`
+today: `usage`, `secrets`, `tasks`, `alerts`, `reconciler`. The v0.1
+target retires that fan-in for `api.attention`.
+
+## Extension System v1 (rolling out)
+
+The v0.1 target adds a public `@pitchfork/sdk`, a `pitchfork.json`
+manifest, capabilities, and a full install lifecycle:
+
+```sh
+fk ext install <name>
+fk ext enable <name>
+fk ext disable <name>
+fk ext update <name>
+fk ext uninstall <name>
+fk ext doctor
+fk ext graph
+```
+
+Updates that escalate capabilities pause until you re-approve. The
+manifest declares capabilities such as `tools:mcp`, `sqlite:local`,
+`attention:write`, `routes:private`, `ui:web-panel`, and
+`decision:register`. Routes default to local auth. Non-loopback binds
+fail closed without a token.
+
+Two view tiers:
+
+- **Tier A**: declarative JSON views rendered natively on Desktop,
+  `fk-rex`, and Mobile. Same data, same actions, every client.
+- **Tier B**: sandboxed HTML panels inside Desktop Workbench tabs
+  only, with strict CSP and a Tier-A fallback on other clients.
+
+Decision providers register through `api.registerDecisionProvider()`.
+See [Providers](providers.md).
 
 ## Automations
 
-Use scripts for deterministic checks. They receive `PITCHFORK_MCP_URL` and a
-scoped `PITCHFORK_MCP_TOKEN` that the extension revokes after the run. Use
-`fk mcp call` when a script needs a tool. Schedules support cron, once and manual.
+Use scripts for deterministic checks. They receive
+`PITCHFORK_MCP_URL` and a scoped `PITCHFORK_MCP_TOKEN` that the
+extension revokes after the run. Use `fk mcp call` when a script needs
+a tool. Schedules support cron, once, and manual.
 
-For agent runs, set `wakeTier` with `fk automations update <name> --wake-tier batched`.
-Scheduled runs default to `batched` for Inbox review. `urgent` wakes Main and
-`silent` suppresses the routine wake. Manual runs use urgent and failures escalate.
+Agent runs use a wake tier. `batched` waits for review. `urgent`
+wakes Main. `silent` suppresses the routine wake. A silent Worker
+lands quietly only when its final message is exactly `[PASS]` after
+trimming. Extra prose, a manual trigger, or a failed call disqualifies
+it. Check `fk automations runs <name>` for the result.
 
-A scheduled Worker can land quietly at any tier. The final assistant message must
-equal `[PASS]` after trimming whitespace. Extra prose, a manual trigger or a
-failed call disqualifies it. The [runtime](../packages/runtime/src/engine.ts)
-requires an active, noninteractive Worker directly under Main, a complete history
-with only paired successful tool calls between prompt and reply, no child
-Workers, approvals or pending wiki proposals, and an unchanged review snapshot
-at the base commit. For a recorded non-repository workspace it requires the same
-workspace and only the prompt and reply. Main verifies and lands the matching
-revision. Check `fk automations runs <name>` for the result.
+## Safety
+
+Daemon extensions are trusted in-process. They run with `fkd` OS
+permissions. Web panels are untrusted sandboxes with an opaque origin
+and no cookie or DOM access. Never put raw secrets in settings or
+command arguments. See [Operations](operations.md).

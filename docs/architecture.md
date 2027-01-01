@@ -1,69 +1,100 @@
 # Architecture
 
-`fkd` owns the runtime, storage and extensions. The TUI talks through the
-`PitchforkClient` contract. The CLI package connects the client, daemon and
-remote provider runners.
+`fkd` owns runtime, storage, and extensions. Clients talk to `fkd`
+through HTTP, WebSocket, or MCP. The daemon, not a client, owns history.
 
-## Package boundaries
+```mermaid
+flowchart TD
+  C[Desktop / fk-rex / Mobile] -->|HTTP + WebSocket| D[fkd daemon]
+  D --> S[SQLite ledger + thread logs]
+  D --> W[Git worktrees]
+  D --> E[Extensions]
+  D -->|/mcp| A[Agent providers]
+  A --> R[fk-runner over SSH or WebSocket]
+```
 
-Build order runs from `core` → `{store, wiki, providers, tui}` → `runtime` → `cli`.
-Core defines records and contracts. The four peers implement persistence,
-the Git-backed Tree Wiki, provider adapters and terminal rendering respectively.
-Runtime depends on core, store and wiki in production. The CLI supplies adapters.
+## Package layers
 
-## Vocabulary and storage model
+Build from `core` to `{store, wiki, providers}` to `runtime` to
+`cli`. Import public exports from earlier layers only.
 
-User-facing surfaces use five canonical concepts:
+| Layer       | Job                                                         |
+| ----------- | ----------------------------------------------------------- |
+| `core`      | Records, contracts, directives, settings types.             |
+| `store`     | SQLite Ledger, thread logs, blobs, FTS5 search.             |
+| `wiki`      | Git-backed Tree Wiki, linter, inheritance.                  |
+| `providers` | Agent adapters: `codex`, `pi`, `opencode`, `antigravity`.   |
+| `runtime`   | Engine, MCP, hooks, ExtensionHost, hydration.               |
+| `cli`       | `fk`, `fkd`, `fk-runner`, built-in extensions, HTTP server. |
 
-- **Main** — continuous trunk conversation stored in the immutable ledger.
-- **Branch** — interactive conversation forked off Main via `/fork`.
-- **Worker** — autonomous background agent (`worker`, `reviewer`, or `supervisor`).
-- **Task** — queued work item in the `/tasks` backlog.
-- **Topic** — ongoing human workstream tracked in `/topics`.
+## Storage
 
-Internal storage, RPC, HTTP (`/api/v1/threads`) and MCP tool names (`thread_*`)
-represent both Branches and Workers as `ThreadRecord` rows so APIs and invariants
-stay unified.
+- `ledger.db` holds immutable Ledger events in WAL mode. Triggers block
+  updates and deletes on events.
+- Thread activity lives in `threads/` as JSONL with `.idx` offsets.
+- Large payloads spill into content-addressed `blobs/`.
+- `search.db` is an FTS5 index. Rebuild it from the Ledger and thread
+  logs; it is not a source of truth.
+- Restart expires orphaned approvals and interrupts orphaned Workers.
+  A restart never auto-approves a pending request. See
+  [Operations](operations.md) for recovery.
 
-## History and recovery
+## Worktrees and review
 
-SQLite stores immutable ledger events in `ledger.db` using WAL. Triggers prevent
-updates and deletes to events. Branch and Worker thread state can change. Their
-activity lives in `threads/` as JSONL with `.idx` offsets. Large payloads can
-spill into content-addressed `blobs/`. FTS5 in `search.db` indexes history.
-Rebuild it from the ledger and thread logs as described in
-[operations](operations.md).
+Each Worker runs in an isolated Git worktree. The runtime checks the
+worktree commit against the source checkout before landing. A merged
+worktree is an ancestor of the source `HEAD`. Dirty includes untracked
+files. Uncertain ancestry gives no merge verdict.
 
-At startup the runtime expires orphaned provider approvals and interrupts
-orphaned active Workers. It preserves active segments with native session IDs
-so the next turn can try `resumeSegment`. A restart does not grant permission
-to proceed with an outstanding provider request.
+The review ladder has three tiers:
 
-## Delegation
+1. Worker finishes work in its worktree.
+2. A reviewer audits the diff independently.
+3. The owning supervisor verifies proof of tree and lands it.
 
-The Streamable HTTP endpoint at `/mcp` scopes calls by capability token.
-[Core tool definitions](../packages/runtime/src/mcp.ts) give Workers and
-reviewers seven tools — `ledger_read`, `ledger_search`, `thread_read`,
-`wiki_tree`, `wiki_read`, `thread_peers` and `thread_send`. Supervisors get all
-20, including five Inbox operations, six `thread_*` controls, `wiki_propose` and
-`ask_human`. Extensions can add tools. Only the parent supervisor can land a
-Worker. A completed turn can leave work ready for verification.
+`thread_land` is the only landing path. See [Providers](providers.md)
+for how providers run inside worktrees.
 
-## Safety checks
+## MCP bridge
 
-`pnpm test` runs a [TypeScript breadth-first search](../packages/runtime/test/formal-invariants.test.ts)
-with depth 3, two active threads and three threads total. It checks bounds,
-verification before required landings, terminal descendants, ledger locality
-and at most one active segment per owner. Separate randomized tests exercise
-the runtime.
+The Streamable HTTP endpoint at `/mcp` scopes calls by capability
+token. Live tool sets in `packages/runtime/src/mcp.ts`:
 
-TLC checks the [TLA+ specification](../formal/PitchforkCore.tla) separately.
-[The bounded configuration](../formal/PitchforkCoreBounded.cfg) sets depth,
-active and total thread limits to two, constrains the ledger and checks
-`Safety` and `PreserveReview`, including explicit completion and review membership
-changes. With Java and a TLA+ tools jar, run from the repository root.
+- Supervisor eager tools (12): `thread_fork`, `thread_read`,
+  `thread_land`, `thread_steer`, `thread_discard`, `thread_list`,
+  `wiki_read`, `wiki_propose`, `topics_upsert`, `topics_close`,
+  `inbox_list`, `inbox_resolve`.
+- Worker eager tools (9): `wiki_read`, `thread_read`, `thread_peers`,
+  `thread_send`, `pages_read`, `pages_create`, `pages_edit`,
+  `board_post`, `tasks_update`.
+- Lazy tools load on demand, including `ledger_read`, `ledger_search`,
+  `wiki_tree`, `inbox_enqueue`, `inbox_claim`, `inbox_snooze`,
+  `ask_human`, and extension tools.
+
+> **Rolling out.** The v0.1 target replaces `inbox_*` tools with one
+> `attention_items` queue and an eager `ask_human`. Supervisor eager
+> tools drop from 12 to 11. Until that lands, `fk inbox` and the
+> inbox drawer are the live path. See [Communication](communication.md).
+
+## Extensions
+
+`ExtensionHost` loads built-in and local extensions in-process. Each
+extension gets isolated SQLite, typed settings, MCP tools, HTTP routes,
+and hooks. See [Extensions](extensions.md) for the inventory and the
+v0.1 two-tier view model.
+
+## Formal verification
+
+`formal/PitchforkCore.tla` models the core state machine: immutable
+Ledger, one active segment per owner, thread depth and active limits,
+verification before landing, cascade discard, and restart approval
+safety. `formal/PitchforkCoreBounded.cfg` bounds the model for TLC.
 
 ```sh
 cd formal
 java -cp "$TLA2TOOLS_JAR" tlc2.TLC -config PitchforkCoreBounded.cfg PitchforkCore.tla
 ```
+
+`pnpm test` also runs bounded invariant tests in
+`packages/runtime/test/formal-invariants.test.ts`. Neither check proves
+a client screen. Verify clients separately.

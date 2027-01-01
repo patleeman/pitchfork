@@ -1,73 +1,89 @@
 # Operations
 
+Run `fkd` as a service, expose it only over a private network, and
+back up before you restore. This page covers the live behavior of
+today's build. The v0.1 target makes remote auth fail closed; check
+your running version before you open a listener.
+
 ## Local daemon
 
-Run `fk daemon install` for a persistent user service on Linux (systemd user
-unit) or macOS (launchd). Check `fk daemon status` and `fk daemon logs -f`.
-Use `fk daemon start`, `stop`, `restart` or `uninstall` as needed. For foreground
-operation use `fk serve` with no other daemon using that data directory.
+```sh
+fk daemon install
+fk daemon status
+fk daemon logs -f
+fk daemon start
+fk daemon stop
+fk daemon restart
+fk daemon uninstall
+```
 
-`PITCHFORK_DATA_DIR` overrides the default `$XDG_DATA_HOME/pitchfork` or
-`~/.local/share/pitchfork`. Use `fk settings path`, `fk settings edit` and
-`fk settings validate` for the JSONC file `settings.json`. Explicit daemon
-options take precedence over environment variables, then settings and defaults.
-The default host is loopback and port zero requests an assigned port.
+Install makes a persistent user service: systemd on Linux, launchd
+on macOS. For foreground use, run `fk serve` with no other daemon on
+that data directory.
 
-## Private network and runners
+`PITCHFORK_DATA_DIR` overrides the default data directory. Use
+`fk settings path`, `fk settings edit`, and `fk settings validate`
+for `settings.json`. Daemon options beat environment variables, which
+beat settings, which beat defaults. The default host is loopback.
 
-**Set up authentication before exposing a listener.** Restrict inbound traffic
-to trusted hosts with Tailscale access rules or an equivalent encrypted network.
-The API accepts requests without authentication when no token is configured.
-Health checks and public extension routes can remain open even with a token.
+## Remote access
+
+**Set authentication before you expose a listener.** Today, `fkd`
+accepts unauthenticated requests on a non-loopback bind when no token
+is set. The v0.1 target fails closed at startup without a token.
+
+Give the daemon a strong random secret via `PITCHFORK_API_TOKEN` or
+point `PITCHFORK_API_TOKEN_FILE` at a private, nonempty file. A
+missing or empty file can leave authentication disabled. Keep secrets
+out of settings and command arguments. Supply the same token to
+remote clients and runners as a Bearer token. Test that an
+unauthenticated request to `/api/v1/approvals` returns HTTP 401
+before peers connect.
+
+Restrict inbound traffic to a private network such as Tailscale.
 MCP uses separate scoped tokens.
-
-Give the daemon a strong random secret via `PITCHFORK_API_TOKEN` or point
-`PITCHFORK_API_TOKEN_FILE` at a private, nonempty file. A missing or empty file
-can leave authentication disabled. Keep secrets out of settings and command
-arguments. Configure the service environment separately from your shell.
-Supply the same `PITCHFORK_API_TOKEN` to remote clients and runners for Bearer
-authentication. Test that an unauthenticated request to `/api/v1/approvals`
-returns HTTP 401 before allowing peers to connect.
-
-On the daemon host, set `TAILSCALE_IP` to its private address. With the network
-restricted and token loaded, run the foreground daemon.
 
 ```sh
 : "${PITCHFORK_API_TOKEN:?load the API token first}"
 fk serve --host "${TAILSCALE_IP:?set the private address}" --port 4790
 ```
 
-On trusted peers, set the same address and token. Run the client and runner
-in separate terminals. Install the selected provider on the runner host.
+On trusted peers, set the same address and token:
 
 ```sh
 fk --url "http://$TAILSCALE_IP:4790"
 fk-runner --connect "ws://$TAILSCALE_IP:4790/hosts/ws" --host worker-a --provider codex
 ```
 
-The outbound runner reconnects after disconnects. Use `--once` for one connection
-or stop it with SIGINT or SIGTERM. For on-demand SSH instead, configure an
-`sshHosts` entry with `sshTarget`, `providers` and optional `runnerBin`. The
-runner uses stdio when launched without `--connect`.
+The runner reconnects after disconnects. Use `--once` for one
+connection or stop it with `SIGINT` or `SIGTERM`. For on-demand SSH,
+configure an `sshHosts` entry with `sshTarget`, `providers`, and an
+optional `runnerBin`. See [Providers](providers.md).
+
+## Secrets vault
+
+The `secrets` extension stores values in a `0600` vault file. Agents
+request a secret through a form; the value never enters chat. Do not
+print vault contents in logs or docs.
 
 ## Backup and restore
 
-1. Pause writes where possible. Run `fk backup run`, `fk backup list` and
-   `fk backup verify <id>`. Protect the archive like the live data. The
-   [backup extension](../packages/cli/src/extensions/backup.ts) uses
-   `VACUUM INTO` and integrity checks per database. Databases and files can
-   reflect different instants. Copying a live database alone can lose WAL data.
-2. To restore, stop the daemon and confirm it remains stopped. Preserve the
-   original directory. Extract a trusted archive into an empty staging directory.
-   Inspect `manifest.json` inside the timestamped folder. Use that folder’s
-   contents as a fresh data directory. Never overlay old WAL or shared-memory files.
-3. If present, clone the committed wiki history with
-   `git clone "$RESTORED/wiki.bundle" "$RESTORED/wiki"`, where `RESTORED` is
-   the absolute path of the restored data directory. Restore external credentials
-   separately. Check paths in settings before startup.
-4. The archive omits `search.db`. From a built checkout, rebuild the FTS5
-   index offline, then start the daemon pointed at the restored directory and
-   check history, search results and wiki contents.
+1. Pause writes where possible. Run `fk backup run`, `fk backup list`,
+   and `fk backup verify <id>`. Protect the archive like live data.
+   The `backup` extension uses `VACUUM INTO` with integrity checks per
+   database. Copying a live database alone can lose WAL data.
+2. To restore, stop the daemon and confirm it stays stopped. Preserve
+   the original directory. Extract a trusted archive into an empty
+   staging directory. Inspect `manifest.json` in the timestamped
+   folder. Use that folder's contents as a fresh data directory. Never
+   overlay old WAL or shared-memory files.
+3. If present, clone the committed Wiki history with
+   `git clone "$RESTORED/wiki.bundle" "$RESTORED/wiki"`. Restore
+   external credentials separately. Check paths in settings before
+   startup.
+4. The archive omits `search.db`. Rebuild the FTS5 index offline,
+   then start the daemon on the restored directory and check history,
+   search, and Wiki contents.
 
 ```sh
 node --input-type=module - "${RESTORED:?set restored directory}" <<'JS'
@@ -83,8 +99,12 @@ JS
 
 ## Troubleshooting
 
-If the client cannot attach, compare the socket and data directory in daemon
-status with the client configuration. For HTTP 401, check the token in the
-running process environment. For missing providers, check `/providers` in
-the TUI and the runner’s connection and provider name. For incomplete search
-results, rebuild the index offline as above.
+- Client cannot attach: compare the socket and data directory in
+  daemon status with the client configuration.
+- HTTP 401: check the token in the running process environment.
+- Missing provider: check `/api/v1/providers` and the runner connection and
+  provider name.
+- Incomplete search: rebuild the index offline as above.
+- Stuck Worker: check `fk daemon logs -f` and `fk thread list`. A
+  restart expires orphaned approvals and interrupts orphaned Workers.
+  It never auto-approves a pending request.
