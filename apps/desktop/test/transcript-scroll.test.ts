@@ -697,10 +697,32 @@ Object.assign(window, {
 
   afterAll(async () => {
     cdp?.close();
-    chromeProc?.kill("SIGKILL");
+    if (chromeProc) {
+      const proc = chromeProc;
+      proc.kill("SIGKILL");
+      // Wait for the main process to exit before removing its profile:
+      // helper subprocesses can still be dropping files for a few ms,
+      // which otherwise makes rmSync fail with ENOTEMPTY. Skip waiting
+      // if the process already exited, and detach the listener on the
+      // fallback path so no "exit" listeners remain attached.
+      if (proc.exitCode === null && proc.signalCode === null) {
+        await new Promise<void>((resolve) => {
+          const onExit = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+          const timer = setTimeout(() => {
+            proc.off("exit", onExit);
+            resolve();
+          }, 5_000);
+          proc.once("exit", onExit);
+        });
+      }
+    }
     server?.close();
-    if (chromeProfile) fs.rmSync(chromeProfile, { recursive: true, force: true });
-    if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
+    if (chromeProfile)
+      fs.rmSync(chromeProfile, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   it("does not snap back after a fast 500px scroll while reading history", async () => {

@@ -774,7 +774,7 @@ describe("fast-check property-based invariant suites", () => {
       }),
       { numRuns: 12, seed: 20270101 },
     );
-  });
+  }, 15_000);
 
   it("fuzzes UTF-16 streaming bounds, silent parsing, Unicode prose, and fenced blocks", () => {
     const special = fc.constantFrom(

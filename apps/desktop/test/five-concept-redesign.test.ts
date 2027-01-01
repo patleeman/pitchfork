@@ -656,7 +656,10 @@ describe("unified Library and Wiki helpers", () => {
       text: `Message ${i + 1}`,
     }));
     const now = new Date("2026-12-31T00:00:00.000Z");
-    // Warm up caches once, then take the best of 3 runs to avoid parallel-worker jitter.
+    // Warm up caches with untimed runs, then take the best of 3 runs to avoid parallel-worker jitter.
+    for (let warmup = 0; warmup < 3; warmup++) {
+      buildMainTimeline({ ledger, threads: {}, topics, now });
+    }
     let out = buildMainTimeline({ ledger, threads: {}, topics, now });
     let bestMs = Number.POSITIVE_INFINITY;
     for (let i = 0; i < 3; i += 1) {
