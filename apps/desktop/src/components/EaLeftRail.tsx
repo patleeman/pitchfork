@@ -24,10 +24,13 @@ import { isEmbedRequest } from "../lib/embed";
 import { relativeTime } from "../lib/format";
 import { useStore } from "../lib/store";
 import { ACTIVE_STATUSES, type ThreadRecord, type Topic } from "../lib/types";
-import { ActionButton, Row, StatusDot, Text } from "../ui";
+import { ActionButton, Row, Text } from "../ui";
+import { formatHostTooltip, hostStatusTone, ServerSwitcherPopover } from "./ServerSwitcherPopover";
 import { ThemePopoverTrigger } from "./ThemePopover";
 import { UpdateReadyPill } from "./UpdateReadyPill";
 import { cn } from "./ui/utils";
+
+export { formatHostTooltip, hostStatusTone };
 
 export type ProjectSortMode = "priority" | "recent";
 
@@ -240,58 +243,6 @@ const InlineNewProjectForm = memo(function InlineNewProjectForm({
         </Row>
       </Row>
     </form>
-  );
-});
-
-/** Maps live connection state to a calm StatusDot tone. */
-export function hostStatusTone(
-  mode: string,
-  wsState: "open" | "connecting" | "closed",
-): "info" | "success" | "warning" | "danger" {
-  if (mode === "demo") return "info";
-  if (wsState === "open") return "success";
-  if (wsState === "connecting") return "warning";
-  return "danger";
-}
-
-/** Builds a concise native tooltip summarizing host connection metadata. */
-export function formatHostTooltip(input: {
-  hostLabel: string;
-  mode: string;
-  baseUrl: string;
-  latencyMs: number | null;
-  latestSeq: number;
-}): string {
-  const parts = [`Host: ${input.hostLabel}`, input.baseUrl || input.mode || "local"];
-  if (input.latencyMs !== null) parts.push(`${input.latencyMs}ms`);
-  parts.push(`ledger #${input.latestSeq}`);
-  return `${parts.join(" · ")} — Open Connection settings`;
-}
-
-const HostStatusButton = memo(function HostStatusButton() {
-  const mode = useStore(data, (s) => s.mode);
-  const wsState = useStore(data, (s) => s.wsState);
-  const host = useStore(data, (s) => s.host);
-  const baseUrl = useStore(data, (s) => s.baseUrl);
-  const latencyMs = useStore(data, (s) => s.latencyMs);
-  const latestSeq = useStore(data, (s) => s.latestSeq);
-
-  const dotTone = hostStatusTone(mode, wsState);
-  const hostLabel = host || (mode === "demo" ? "demo" : "local");
-  const tooltip = formatHostTooltip({ hostLabel, mode, baseUrl, latencyMs, latestSeq });
-
-  return (
-    <button
-      type="button"
-      data-host-status-btn=""
-      onClick={() => openSettings("connection")}
-      aria-label={`Open Connection settings (${hostLabel})`}
-      title={tooltip}
-      className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[5px] px-2 text-[11.5px] text-subtle-foreground transition-colors hover:bg-state-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-    >
-      <StatusDot tone={dotTone} />
-      <span className="truncate">{hostLabel}</span>
-    </button>
   );
 });
 
@@ -545,7 +496,7 @@ export function EaLeftRail() {
 
           <Row gap="xs">
             <ThemePopoverTrigger />
-            <HostStatusButton />
+            <ServerSwitcherPopover />
           </Row>
         </Row>
       </div>

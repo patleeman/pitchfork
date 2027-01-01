@@ -154,10 +154,18 @@ describe("macOS Keychain credential storage & legacy migration", () => {
     expect(bridge.store.has("https://atlas.tailnet.ts.net")).toBe(false);
   });
 
-  it("keeps browser preview fallback in localStorage outside Tauri", async () => {
+  it("stores browser tokens strictly in the isolated per-profile map instead of prefs", async () => {
     const prefs = { ...DEFAULT_PREFS, serverUrl: "http://127.0.0.1:4790", token: "" };
+    // Plain savePrefs never keeps a duplicate plaintext token inside PREFS_STORAGE_KEY.
     savePrefs({ ...prefs, token: "dev-browser-token" }, false);
-    expect(loadPrefs(false).token).toBe("dev-browser-token");
+    expect(loadPrefs(false).token).toBe("");
+    const saved = await saveConnectionSecrets(prefs, prefs.serverUrl, "dev-browser-token", {
+      tauriRuntime: false,
+    });
+    expect(saved.token).toBe("dev-browser-token");
+    expect(
+      (JSON.parse(localStorage.getItem(PREFS_STORAGE_KEY) ?? "{}") as { token?: string }).token,
+    ).toBe("");
     expect(await hydratePrefsToken(loadPrefs(false), { tauriRuntime: false })).toBe(
       "dev-browser-token",
     );

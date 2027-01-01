@@ -21,7 +21,13 @@ import type {
   DesignDetail,
   DesignRevision,
   DesignSummary,
+  ExtensionActionResult,
+  ExtensionCommandResult,
+  ExtensionLifecycleResult,
   ExtensionManifest,
+  ExtensionReloadResult,
+  ExtensionSnapshot,
+  ExtensionViewPayload,
   HealthResponse,
   HostFileRecord,
   HostFileWriteResult,
@@ -409,6 +415,7 @@ export class FkdClient {
     path: string,
     body?: unknown,
     timeoutMs?: number,
+    signal?: AbortSignal,
   ): Promise<RawResponse> {
     const headers: [string, string][] = [["Accept", "application/json"]];
     if (body !== undefined) headers.push(["Content-Type", "application/json"]);
@@ -419,6 +426,7 @@ export class FkdClient {
       headers,
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      ...(signal ? { signal } : {}),
     });
   }
 
@@ -472,15 +480,21 @@ export class FkdClient {
     return parsed as T;
   }
 
-  async call<T>(method: string, path: string, body?: unknown, timeoutMs?: number): Promise<T> {
+  async call<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    timeoutMs?: number,
+    signal?: AbortSignal,
+  ): Promise<T> {
     const routeKey = `${method} ${path.split("?")[0]}`;
     if (this.missing.has(routeKey)) throw new FkdError("Unknown API route", 404, routeKey);
-    const res = await this.raw(method, path, body, timeoutMs);
+    const res = await this.raw(method, path, body, timeoutMs, signal);
     return this.parse<T>(res, routeKey);
   }
 
-  get<T>(path: string, timeoutMs?: number) {
-    return this.call<T>("GET", path, undefined, timeoutMs);
+  get<T>(path: string, timeoutMs?: number, signal?: AbortSignal) {
+    return this.call<T>("GET", path, undefined, timeoutMs, signal);
   }
 
   post<T>(path: string, body: unknown = {}, timeoutMs?: number) {
@@ -857,14 +871,113 @@ export class FkdClient {
     return this.post<ProactiveAttentionActionResponse>("/api/v1/attention/proactive", body);
   }
 
-  async extensions() {
-    return (await this.get<{ extensions: ExtensionManifest[] }>("/api/v1/extensions")).extensions;
+  async extensionsSnapshot(options?: { signal?: AbortSignal }): Promise<ExtensionSnapshot> {
+    const res = await this.get<Partial<ExtensionSnapshot>>(
+      "/api/v1/extensions",
+      undefined,
+      options?.signal,
+    );
+    return {
+      extensions: Array.isArray(res.extensions) ? res.extensions : [],
+      registryOk: res.registryOk !== false,
+      ...(typeof res.registryError === "string" ? { registryError: res.registryError } : {}),
+    };
   }
 
-  extensionView(extId: string, viewId: string) {
-    return this.get<Record<string, unknown>>(
-      `/api/v1/ext/${encodeURIComponent(extId)}/views/${encodeURIComponent(viewId)}`,
+  async extensions() {
+    return (await this.extensionsSnapshot()).extensions;
+  }
+
+  reloadExtensions(): Promise<ExtensionReloadResult> {
+    return this.post<ExtensionReloadResult>("/api/v1/extensions/reload", {});
+  }
+
+  enableExtension(extId: string): Promise<ExtensionLifecycleResult> {
+    return this.post<ExtensionLifecycleResult>(
+      `/api/v1/extensions/${encodeURIComponent(extId)}/enable`,
+      {},
     );
+  }
+
+  disableExtension(extId: string): Promise<ExtensionLifecycleResult> {
+    return this.post<ExtensionLifecycleResult>(
+      `/api/v1/extensions/${encodeURIComponent(extId)}/disable`,
+      {},
+    );
+  }
+
+  approveExtension(extId: string, capabilities?: string[]): Promise<ExtensionLifecycleResult> {
+    return this.post<ExtensionLifecycleResult>(
+      `/api/v1/extensions/${encodeURIComponent(extId)}/approve`,
+      capabilities !== undefined ? { capabilities } : {},
+    );
+  }
+
+  extensionView(
+    extId: string,
+    viewId: string,
+    options?: { signal?: AbortSignal },
+  ): Promise<ExtensionViewPayload> {
+    return this.get<ExtensionViewPayload>(
+      `/api/v1/ext/${encodeURIComponent(extId)}/views/${encodeURIComponent(viewId)}`,
+      undefined,
+      options?.signal,
+    );
+  }
+
+  extensionAction(
+    extId: string,
+    actionId: string,
+    payload: Record<string, unknown> = {},
+  ): Promise<ExtensionActionResult> {
+    return this.post<ExtensionActionResult>(
+      `/api/v1/ext/${encodeURIComponent(extId)}/actions/${encodeURIComponent(actionId)}`,
+      payload,
+    );
+  }
+
+  extensionCommand(
+    extId: string,
+    cmdName: string,
+    args: string[] = [],
+  ): Promise<ExtensionCommandResult> {
+    return this.post<ExtensionCommandResult>(
+      `/api/v1/ext/${encodeURIComponent(extId)}/commands/${encodeURIComponent(cmdName)}`,
+      { args },
+    );
+  }
+
+  /**
+   * Fetches a Tier-B sandboxed extension panel HTML document via Bearer auth header.
+   * The credential never enters an iframe URL: callers render the returned HTML with
+   * `srcDoc` inside a strict `<iframe sandbox="allow-scripts" referrerPolicy="no-referrer">`.
+   */
+  async extensionPanelHtml(
+    extId: string,
+    panelId: string,
+    options?: { signal?: AbortSignal },
+  ): Promise<string> {
+    const path = `/api/v1/extensions/${encodeURIComponent(extId)}/panels/${encodeURIComponent(panelId)}`;
+    const headers: [string, string][] = [["Accept", "text/html, */*"]];
+    if (this.token) headers.push(["Authorization", `Bearer ${this.token}`]);
+    const res = await this.transport.request({
+      method: "GET",
+      url: `${this.baseUrl}${path}`,
+      headers,
+      timeoutMs: 15_000,
+      ...(options?.signal ? { signal: options.signal } : {}),
+    });
+    if (res.status >= 400) {
+      let message = `HTTP ${res.status}`;
+      try {
+        const obj = JSON.parse(res.body) as Record<string, unknown>;
+        if (typeof obj.error === "string" && obj.error.trim()) message = obj.error;
+      } catch {
+        // leave HTTP status fallback
+      }
+      throw new FkdError(message, res.status, `GET ${path}`);
+    }
+    return res.body;
   }
 
   async mcp<T>(name: string, args: Record<string, unknown> = {}): Promise<T> {

@@ -153,6 +153,8 @@ const TAB_TITLES: Record<TabKind, string> = {
   browser: "Browser",
   settings: "Settings",
   thread: "Thread",
+  ext_view: "Extension View",
+  ext_panel: "Extension Panel",
 };
 
 /** Returns true for reusable system/reference views (Wiki, Library, Browser, Settings). */
@@ -631,4 +633,14 @@ export function openWiki(path: string): void {
 export function openWikiCullReview(batchId: string): void {
   data.set({ pendingWikiCullBatchId: batchId || "__active__" });
   openTab("wiki", "/root.md", "Wiki");
+}
+
+/** Opens a Tier-A declarative extension view inside a Workbench tab. */
+export function openExtensionView(extId: string, viewId: string, title?: string): void {
+  openTab("ext_view", `${extId}/${viewId}`, title ?? viewId);
+}
+
+/** Opens a Tier-B sandboxed extension web panel inside a Workbench tab. */
+export function openExtensionPanel(extId: string, panelId: string, title?: string): void {
+  openTab("ext_panel", `${extId}/${panelId}`, title ?? panelId);
 }

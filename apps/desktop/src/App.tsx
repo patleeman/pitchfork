@@ -158,6 +158,8 @@ const TAB_LOADERS: Record<TabKind, () => Promise<{ default: ComponentType<TabPro
   file: () => import("./tabs/FileTab"),
   browser: () => import("./tabs/BrowserTab"),
   settings: () => import("./tabs/SettingsTab"),
+  ext_view: () => import("./tabs/ExtensionViewTab"),
+  ext_panel: () => import("./tabs/ExtensionPanelTab"),
   thread: () =>
     import("./tabs/ThreadTab").then((m) => ({
       default: function ThreadTabPane({ tab, active }: TabProps) {

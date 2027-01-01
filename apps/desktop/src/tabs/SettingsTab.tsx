@@ -18,7 +18,8 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { PairMobileCard } from "../components/PairMobileCard";
+import { ConnectionSettingsSection } from "../components/ConnectionSettingsSection";
+import { ExtensionsSettingsSection } from "../components/ExtensionsSettingsSection";
 import { ThemeSettingsPanel } from "../components/ThemeSettingsPanel";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
@@ -2435,248 +2436,19 @@ export function SettingsTab(_props: TabProps) {
             </div>
           </Surface>
 
-          {/* 4. Loaded Extensions (moved here from SearchTab) */}
-          <Surface level="raised" bordered="all" radius="lg" padding="md">
-            <div className="mb-3 flex items-center gap-1.5">
-              <Puzzle className="size-3.5 text-muted-foreground" strokeWidth={1.75} />
-              <h3 className="text-sm font-medium text-foreground">Loaded Extensions</h3>
-              <span className="ml-auto text-[11px] text-subtle-foreground tabular-nums">
-                {extensions.length} loaded
-              </span>
-            </div>
-            {extensions.length > 0 ? (
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {extensions.map((ext) => (
-                  <div
-                    key={ext.id}
-                    className="rounded-md border border-border-seam bg-background p-3"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-medium text-foreground">{ext.name}</span>
-                      <Badge variant="muted">v{ext.version}</Badge>
-                    </div>
-                    <p className="mt-1 text-[11.5px] leading-relaxed text-muted-foreground">
-                      {ext.description}
-                    </p>
-                    <div className="mt-2 text-[10.5px] text-subtle-foreground">
-                      {ext.commands.length} commands · {ext.tools.length} tools · {ext.views.length}{" "}
-                      views
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="text-xs text-subtle-foreground">No extensions loaded.</div>
-            )}
-          </Surface>
+          {/* 4. Extensions Management (M1a Slices 3-4) */}
+          <ExtensionsSettingsSection />
 
-          {/* 5. Connection & Mobile Pairing (Zero hardcoded personal server presets!) */}
-          <Surface
+          {/* 5. Connection & Multi-Server Profiles + Mobile Pairing */}
+          <ConnectionSettingsSection
             ref={connectionRef}
-            id="settings-connection"
-            level="raised"
-            bordered="all"
-            radius="lg"
-            padding="md"
-            className="scroll-mt-4"
-          >
-            <h3 className="mb-3 text-sm font-medium text-foreground">Connection</h3>
-            <div className="flex flex-col gap-3">
-              {/* Live connection status summary */}
-              <Surface
-                level="recessed"
-                bordered="all"
-                radius="md"
-                padding="sm"
-                className="@container"
-                data-connection-status-strip=""
-              >
-                <div className="grid grid-cols-2 gap-x-4 gap-y-2 @[380px]:grid-cols-4">
-                  <Stack gap="none" className="min-w-0">
-                    <Text variant="micro" tone="subtle">
-                      Host
-                    </Text>
-                    <Row gap="xs" align="center" className="mt-0.5 min-w-0">
-                      <StatusDot tone={connDotTone} />
-                      <Text
-                        variant="secondary"
-                        tone="heading"
-                        truncate
-                        className="text-xs font-medium"
-                      >
-                        {connHostLabel}
-                      </Text>
-                    </Row>
-                  </Stack>
-
-                  <Stack gap="none" className="min-w-0">
-                    <Text variant="micro" tone="subtle">
-                      Status
-                    </Text>
-                    <Text variant="secondary" tone="heading" className="mt-0.5 text-xs font-medium">
-                      {connStatusLabel}
-                    </Text>
-                  </Stack>
-
-                  <Stack gap="none" className="min-w-0">
-                    <Text variant="micro" tone="subtle">
-                      Latency
-                    </Text>
-                    <Text
-                      variant="secondary"
-                      tone="heading"
-                      tabular
-                      className="mt-0.5 text-xs font-medium"
-                    >
-                      {connLatencyMs !== null ? `${connLatencyMs}ms` : "—"}
-                    </Text>
-                  </Stack>
-
-                  <Stack gap="none" className="min-w-0">
-                    <Text variant="micro" tone="subtle">
-                      Ledger seq
-                    </Text>
-                    <Text
-                      variant="secondary"
-                      tone="heading"
-                      tabular
-                      className="mt-0.5 text-xs font-medium"
-                    >
-                      #{connLatestSeq}
-                    </Text>
-                  </Stack>
-                </div>
-                <Text
-                  variant="micro"
-                  tone="muted"
-                  truncate
-                  className="mt-2 block border-t border-border-hairline pt-2 font-mono"
-                >
-                  {connBaseUrl || "demo"}
-                </Text>
-              </Surface>
-
-              <div className="flex flex-wrap items-center gap-1.5">
-                <Button variant="outline" size="xs" onClick={() => setServerUrl(LOOPBACK_URL)}>
-                  Local ({LOOPBACK_URL})
-                </Button>
-                {recentHosts.map((hostUrl) => (
-                  <div
-                    key={hostUrl}
-                    className="inline-flex h-6 items-center overflow-hidden rounded-md border border-border bg-background text-[11px]"
-                  >
-                    <button
-                      type="button"
-                      className="cursor-pointer px-2 text-muted-foreground transition-colors hover:bg-state-hover hover:text-foreground"
-                      onClick={() => setServerUrl(hostUrl)}
-                    >
-                      {hostUrl}
-                    </button>
-                    <button
-                      type="button"
-                      className="inline-flex h-full cursor-pointer items-center px-1 text-subtle-foreground hover:bg-state-hover hover:text-foreground"
-                      aria-label={`Remove ${hostUrl}`}
-                      onClick={() => removeRecentHost(hostUrl)}
-                    >
-                      <X className="size-2.5" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-
-              <label className="flex flex-col gap-1 text-xs">
-                <span className="text-muted-foreground">Daemon Base URL</span>
-                <input
-                  className="h-8 rounded-md border border-border bg-background px-2.5 font-mono text-xs text-foreground placeholder:text-subtle-foreground focus:border-input focus:outline-none"
-                  placeholder="http://127.0.0.1:4790 or https://your-host.example"
-                  value={serverUrl}
-                  onChange={(e) => setServerUrl(e.target.value)}
-                />
-              </label>
-
-              <label className="flex flex-col gap-1 text-xs">
-                <span className="text-muted-foreground">Bearer Token (optional)</span>
-                <input
-                  className="h-8 rounded-md border border-border bg-background px-2.5 text-xs text-foreground placeholder:text-subtle-foreground focus:border-input focus:outline-none"
-                  type="password"
-                  placeholder="Optional fkd API token"
-                  value={token}
-                  onChange={(e) => setToken(e.target.value)}
-                />
-                {nativeKeychain && (
-                  <span className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-subtle-foreground">
-                    <Lock className="size-3" strokeWidth={1.7} />
-                    <span>Stored in macOS Keychain</span>
-                  </span>
-                )}
-              </label>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={testing || embedMode}
-                  onClick={() => void runTest()}
-                >
-                  <RefreshCw className={cn("size-3", testing && "animate-spin")} />
-                  <span>
-                    {embedMode ? "Demo preview" : testing ? "Testing…" : "Test Connection"}
-                  </span>
-                </Button>
-                <Button
-                  variant="default"
-                  size="sm"
-                  disabled={embedMode}
-                  onClick={() => void applyConnection()}
-                >
-                  <Plug className="size-3" />
-                  <span>Save &amp; Connect</span>
-                </Button>
-                {embedMode && (
-                  <span className="text-xs text-muted-foreground">
-                    Live host connections are disabled in embedded demo mode.
-                  </span>
-                )}
-                {!embedMode && testResult && (
-                  <span className="text-xs text-muted-foreground">{testResult}</span>
-                )}
-              </div>
-
-              {/* Inline expandable Pair mobile QR flow */}
-              <div id="settings-mobile-pairing" className="mt-1 border-t border-border-seam pt-3">
-                <Row justify="between" align="center" gap="sm" wrap>
-                  <Stack gap="none" className="min-w-0 flex-1">
-                    <Row gap="xs" align="center">
-                      <Smartphone className="size-3.5 text-muted-foreground" strokeWidth={1.75} />
-                      <Text variant="secondary" tone="heading" className="text-xs font-semibold">
-                        Mobile pairing
-                      </Text>
-                    </Row>
-                    <Text variant="micro" tone="subtle" className="mt-0.5">
-                      Scan a QR code with Pitchfork Mobile or iPhone Camera.
-                    </Text>
-                  </Stack>
-                  <ActionButton
-                    variant="secondary"
-                    size="xs"
-                    data-pair-mobile-toggle=""
-                    aria-expanded={pairOpen}
-                    onClick={() => setPairOpen((v) => !v)}
-                    className="shrink-0"
-                  >
-                    <QrCode className="size-3" />
-                    <span>{pairOpen ? "Hide QR" : "Pair mobile"}</span>
-                  </ActionButton>
-                </Row>
-
-                {pairOpen && (
-                  <div className="mt-3" data-pair-mobile-panel="">
-                    <PairMobileCard />
-                  </div>
-                )}
-              </div>
-            </div>
-          </Surface>
+            connDotTone={connDotTone}
+            connHostLabel={connHostLabel}
+            connStatusLabel={connStatusLabel}
+            connLatencyMs={connLatencyMs}
+            connLatestSeq={connLatestSeq}
+            connBaseUrl={connBaseUrl}
+          />
 
           {/* 6. Dictation Microphone */}
           <Surface

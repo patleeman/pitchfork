@@ -557,6 +557,107 @@ export interface SearchHit {
   rank: number;
 }
 
+export type ExtensionActionFieldKind =
+  "text" | "textarea" | "select" | "boolean" | "number" | "secret";
+
+export interface ExtensionActionFieldChoice {
+  value: string;
+  label: string;
+  description?: string;
+}
+
+export interface ExtensionActionFieldDef {
+  name: string;
+  label: string;
+  kind: ExtensionActionFieldKind;
+  required?: boolean;
+  placeholder?: string;
+  defaultValue?: string | number | boolean;
+  options?: string[];
+  choices?: ExtensionActionFieldChoice[];
+  allowCustom?: boolean;
+}
+
+export interface ExtensionViewActionDef {
+  id: string;
+  label: string;
+  key?: string;
+  style?: "default" | "primary" | "danger";
+  confirm?: string;
+  fields?: ExtensionActionFieldDef[];
+  payload?: Record<string, unknown>;
+}
+
+export interface ExtensionViewItem {
+  id: string;
+  label: string;
+  badge?: string;
+  description?: string;
+  detailMarkdown?: string;
+  actions?: ExtensionViewActionDef[];
+}
+
+export interface ExtensionListDetailViewPayload {
+  kind: "list_detail";
+  title: string;
+  summary?: string;
+  emptyMessage?: string;
+  items: ExtensionViewItem[];
+  globalActions?: ExtensionViewActionDef[];
+}
+
+export interface ExtensionTableViewPayload {
+  kind: "table";
+  title: string;
+  summary?: string;
+  columns: string[];
+  rows: string[][];
+  globalActions?: ExtensionViewActionDef[];
+}
+
+export interface ExtensionMarkdownViewPayload {
+  kind: "markdown";
+  title: string;
+  summary?: string;
+  markdown: string;
+  globalActions?: ExtensionViewActionDef[];
+}
+
+export interface ExtensionKvViewPayload {
+  kind: "kv";
+  title: string;
+  summary?: string;
+  entries: { key: string; value: string }[];
+  globalActions?: ExtensionViewActionDef[];
+}
+
+export type ExtensionViewPayload =
+  | ExtensionListDetailViewPayload
+  | ExtensionTableViewPayload
+  | ExtensionMarkdownViewPayload
+  | ExtensionKvViewPayload;
+
+export interface ExtensionWebPanelDescriptor {
+  id: string;
+  title: string;
+  description?: string;
+  asset: string;
+  fallbackViewId?: string;
+  connectDomains?: string[];
+}
+
+export interface ExtensionDecisionProviderDescriptor {
+  id: string;
+  displayName: string;
+  description: string;
+}
+
+export interface ExtensionRouteDescriptor {
+  method: string;
+  path: string;
+  public?: boolean;
+}
+
 export interface ExtensionManifest {
   id: string;
   name: string;
@@ -564,7 +665,59 @@ export interface ExtensionManifest {
   description: string;
   views: { id: string; title: string; description: string; kind: string }[];
   commands: { name: string; description: string; usage?: string }[];
-  tools: { name: string; description: string }[];
+  tools: { name: string; description: string; supervisorOnly?: boolean }[];
+  panels?: ExtensionWebPanelDescriptor[];
+  decisionProviders?: ExtensionDecisionProviderDescriptor[];
+  routes?: ExtensionRouteDescriptor[];
+  source?: "user" | "builtin";
+  loaded?: boolean;
+  enabled?: boolean;
+  approved?: boolean;
+  capabilities?: string[];
+  approvedCapabilities?: string[];
+  escalatedCapabilities?: string[];
+  status?: string;
+  loadError?: string;
+}
+
+export interface ExtensionSnapshot {
+  extensions: ExtensionManifest[];
+  registryOk: boolean;
+  registryError?: string;
+}
+
+export interface ExtensionActionResult {
+  ok: boolean;
+  message?: string;
+  data?: unknown;
+  refresh?: boolean;
+}
+
+export interface ExtensionCommandResult {
+  ok: boolean;
+  output?: string;
+  data?: unknown;
+  openView?: { extensionId: string; viewId: string };
+}
+
+export interface ExtensionLifecycleResult {
+  ok: boolean;
+  id: string;
+  enabled: boolean;
+  approved: boolean;
+  loaded?: boolean;
+  unloaded?: boolean;
+  reason?: string;
+  error?: string;
+  approvedCapabilities?: string[];
+  escalatedCapabilities?: string[];
+}
+
+export interface ExtensionReloadResult {
+  loaded: string[];
+  unloaded: string[];
+  skipped?: string[];
+  errors: { entry: string; error: string }[];
 }
 
 export type ProactivePillKind = "question" | "discovery";

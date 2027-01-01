@@ -1,7 +1,24 @@
 import { FkdClient, FkdError, isMissingRoute } from "../api";
 import { isEmbedRequest, wantsDemoMode } from "../embed";
-import { addRecentHost, hydratePrefsToken, type Prefs, saveConnectionSecrets } from "../prefs";
+import {
+  addRecentHost,
+  hydratePrefsToken,
+  type Prefs,
+  saveConnectionSecrets,
+  savePrefs,
+} from "../prefs";
 import { resetAttentionState } from "../presence";
+import {
+  deleteServerToken,
+  loadServerToken,
+  removeServerProfile,
+  type SavedServerProfile,
+  type SecretBridge,
+  saveServerToken,
+  touchServerProfile,
+  upsertServerProfile,
+  validateServerUrl,
+} from "../servers";
 import { deriveStatusBoard } from "../status-board";
 import { createAutoTransport } from "../transport";
 import type { ServerEvent, StatusBoardResponse } from "../types";
@@ -47,10 +64,110 @@ export function stopConnection() {
   if (connRef.retryTimer) clearTimeout(connRef.retryTimer);
   if (connRef.inboxTimer) clearTimeout(connRef.inboxTimer);
   if (connRef.healthTimer) clearInterval(connRef.healthTimer);
+  if (connRef.statusBoardTimer) clearTimeout(connRef.statusBoardTimer);
   connRef.retryTimer = null;
+  connRef.inboxTimer = null;
   connRef.healthTimer = null;
+  connRef.statusBoardTimer = null;
+  connRef.extensionsAbort?.abort();
+  connRef.extensionsAbort = null;
   clearPendingDeltas();
   resetAttentionState();
+}
+
+const SERVER_BOUND_TAB_KINDS = new Set([
+  "page",
+  "design",
+  "wiki",
+  "file",
+  "thread",
+  "ext_view",
+  "ext_panel",
+]);
+
+/**
+ * Atomically clears all server-scoped client state during a live server switch
+ * so zero rows, attention items, Discuss tethers, caches, API clients, or tabs
+ * from Server A ever bleed into Server B.
+ */
+export function resetServerScopedState(nextBaseUrl: string): void {
+  connRef.connectGeneration += 1;
+  connRef.attentionMutationEpoch += 1;
+  connRef.attentionReqGen += 1;
+  connRef.branchReqGen += 1;
+  connRef.extensionsReqGen += 1;
+  stopConnection();
+  // Immediately swap out the previous server's client so no request issued before
+  // connect() resolves can ever hit Server A with Server A's token.
+  setClient(
+    new FkdClient({
+      baseUrl: nextBaseUrl,
+      token: "",
+      transport: createAutoTransport(),
+    }),
+  );
+  turnsStore.set({ turns: {} });
+  setCachedPages([]);
+  setCachedDesigns([]);
+  data.set((s) => ({
+    mode: "connecting",
+    autoDemo: false,
+    connError: "",
+    wsState: "connecting",
+    latencyMs: null,
+    host: "",
+    baseUrl: nextBaseUrl,
+    status: null,
+    latestSeq: 0,
+    wikiCommit: "",
+    ledger: [],
+    ledgerTags: {},
+    ledgerSummaries: {},
+    statusBoard: null,
+    optimisticApprovals: {},
+    hasMoreHistory: false,
+    threads: {},
+    threadMeta: {},
+    approvals: [],
+    proposals: [],
+    inbox: null,
+    attention: [],
+    providers: [],
+    models: {},
+    autoAdvance: true,
+    topics: [],
+    installedSkills: [],
+    extensions: [],
+    extensionsRegistryError: "",
+    wikiCullBatches: [],
+    pendingWikiCullBatchId: null,
+    dismissedNoticeIds: {},
+    resumedNoticeIds: {},
+    context: {},
+    reasoning: {},
+    attachments: {},
+    branchId: null,
+    branchEvents: [],
+    branchTotalEvents: 0,
+    branchLoading: false,
+    queue: {},
+    settings: null,
+    artifactsRev: s.artifactsRev + 1,
+    secretsRev: s.secretsRev + 1,
+  }));
+  const uiState = ui.get();
+  const keptTabs = uiState.tabs.filter((t) => !SERVER_BOUND_TAB_KINDS.has(t.kind));
+  const activeStillKept =
+    uiState.activeTab !== null && keptTabs.some((t) => t.id === uiState.activeTab);
+  ui.set({
+    attentionDiscuss: null,
+    replyTo: null,
+    topicFilter: null,
+    topicFilters: [],
+    drafts: [],
+    tabs: keptTabs,
+    activeTab: activeStillKept ? uiState.activeTab : (keptTabs[0]?.id ?? null),
+  });
 }
 
 let secretsHydrated = false;
@@ -60,8 +177,15 @@ function notifyBundleSyncError(message: string) {
   notify(`UI update sync failed: ${compact}`, "error");
 }
 
-export async function connect(url?: string, token?: string): Promise<void> {
-  const generation = ++connRef.connectGeneration;
+export async function connect(
+  url?: string,
+  token?: string,
+  existingGeneration?: number,
+): Promise<void> {
+  if (existingGeneration !== undefined && existingGeneration !== connRef.connectGeneration) {
+    return;
+  }
+  const generation = existingGeneration ?? ++connRef.connectGeneration;
   stopConnection();
   const forceDemo = wantsDemo();
   if (!forceDemo && !secretsHydrated && url === undefined && token === undefined) {
@@ -354,6 +478,7 @@ async function hydrate(generation = connRef.connectGeneration) {
     refreshTopics(),
     refreshStatusBoard(),
     refreshInstalledSkills(),
+    refreshExtensions(generation),
     refreshWikiCullBatches(),
     refreshMonologueNotices(),
     refreshLibraryCache(),
@@ -386,14 +511,16 @@ export function effectiveStatusBoard(state: DataState): StatusBoardResponse {
   return state.statusBoard ?? buildFallbackStatusBoard(state);
 }
 
-export async function refreshStatusBoard() {
+export async function refreshStatusBoard(generation = connRef.connectGeneration) {
   try {
     const board = await api().statusBoard();
+    if (generation !== connRef.connectGeneration) return;
     data.set((s) => ({
       statusBoard: board,
       ledgerTags: { ...s.ledgerTags, ...board.ledgerTags },
     }));
   } catch (error) {
+    if (generation !== connRef.connectGeneration) return;
     // Older fkd (404) or transient failure: seamlessly derive the exact same contract client-side.
     if (isMissingRoute(error) || !data.get().statusBoard) {
       data.set((s) => ({ statusBoard: buildFallbackStatusBoard(s) }));
@@ -403,7 +530,8 @@ export async function refreshStatusBoard() {
 
 export function scheduleStatusBoardRefresh() {
   if (connRef.statusBoardTimer) clearTimeout(connRef.statusBoardTimer);
-  connRef.statusBoardTimer = setTimeout(() => void refreshStatusBoard(), 220);
+  const generation = connRef.connectGeneration;
+  connRef.statusBoardTimer = setTimeout(() => void refreshStatusBoard(generation), 220);
 }
 
 /** Loads the unified attention queue (replaces the legacy inbox poll). */
@@ -433,36 +561,42 @@ export async function refreshAttention(generation = connRef.connectGeneration) {
 
 export function scheduleAttentionRefresh() {
   if (connRef.inboxTimer) clearTimeout(connRef.inboxTimer);
+  const generation = connRef.connectGeneration;
   connRef.inboxTimer = setTimeout(() => {
-    void refreshAttention();
-    void refreshStatusBoard();
+    if (generation !== connRef.connectGeneration) return;
+    void refreshAttention(generation);
+    void refreshStatusBoard(generation);
   }, 250);
 }
 
-export async function refreshProviders() {
+export async function refreshProviders(generation = connRef.connectGeneration) {
   try {
     const providers = await api().providers();
+    if (generation !== connRef.connectGeneration) return;
     data.set({ providers });
     const active = data.get().status?.activeMainSegment?.provider;
-    if (active) void loadModels(active);
+    if (active) void loadModels(active, generation);
   } catch {
     // keep previous
   }
 }
 
-export async function loadModels(provider: string) {
+export async function loadModels(provider: string, generation = connRef.connectGeneration) {
   if (data.get().models[provider]) return;
   try {
     const models = await api().models(provider);
+    if (generation !== connRef.connectGeneration) return;
     data.set((s) => ({ models: { ...s.models, [provider]: models } }));
   } catch {
+    if (generation !== connRef.connectGeneration) return;
     data.set((s) => ({ models: { ...s.models, [provider]: [] } }));
   }
 }
 
-export async function refreshTasks() {
+export async function refreshTasks(generation = connRef.connectGeneration) {
   try {
     const out = await api().tasksAction("queue_state", { ownerId: "main" });
+    if (generation !== connRef.connectGeneration) return;
     const settings = out?.data?.settings as { autoAdvance?: boolean } | undefined;
     if (typeof settings?.autoAdvance === "boolean") {
       data.set({ autoAdvance: settings.autoAdvance });
@@ -472,43 +606,76 @@ export async function refreshTasks() {
   }
 }
 
-export async function refreshTopics() {
+export async function refreshTopics(generation = connRef.connectGeneration) {
   try {
-    data.set({ topics: await api().topics() });
+    const topics = await api().topics();
+    if (generation !== connRef.connectGeneration) return;
+    data.set({ topics });
   } catch {
     // The topics extension may be disabled.
   }
 }
 
-export async function refreshInstalledSkills() {
-  const gen = connRef.connectGeneration;
+export async function refreshInstalledSkills(generation = connRef.connectGeneration) {
   try {
     const res = await api().skills();
-    if (gen !== connRef.connectGeneration) return;
+    if (generation !== connRef.connectGeneration) return;
     data.set({ installedSkills: Array.isArray(res.skills) ? res.skills : [] });
   } catch (err) {
-    if (gen !== connRef.connectGeneration) return;
+    if (generation !== connRef.connectGeneration) return;
     if (!isMissingRoute(err)) console.debug("refreshInstalledSkills failed:", err);
   }
 }
 
-export async function refreshWikiCullBatches() {
-  const gen = connRef.connectGeneration;
+export async function refreshExtensions(generation = connRef.connectGeneration) {
+  const reqGen = ++connRef.extensionsReqGen;
+  connRef.extensionsAbort?.abort();
+  const controller = new AbortController();
+  connRef.extensionsAbort = controller;
+  try {
+    const snap = await api().extensionsSnapshot({ signal: controller.signal });
+    if (
+      controller.signal.aborted ||
+      generation !== connRef.connectGeneration ||
+      reqGen !== connRef.extensionsReqGen
+    ) {
+      return;
+    }
+    data.set({
+      extensions: snap.extensions,
+      extensionsRegistryError: snap.registryError ?? "",
+    });
+  } catch (err) {
+    if (
+      controller.signal.aborted ||
+      generation !== connRef.connectGeneration ||
+      reqGen !== connRef.extensionsReqGen
+    ) {
+      return;
+    }
+    if (!isMissingRoute(err)) console.debug("refreshExtensions failed:", err);
+  } finally {
+    if (connRef.extensionsAbort === controller) {
+      connRef.extensionsAbort = null;
+    }
+  }
+}
+
+export async function refreshWikiCullBatches(generation = connRef.connectGeneration) {
   try {
     const res = await api().wikiCullBatches();
-    if (gen !== connRef.connectGeneration) return;
+    if (generation !== connRef.connectGeneration) return;
     data.set({ wikiCullBatches: Array.isArray(res.batches) ? res.batches : [] });
   } catch (err) {
-    if (gen !== connRef.connectGeneration) return;
+    if (generation !== connRef.connectGeneration) return;
     if (!isMissingRoute(err)) console.debug("refreshWikiCullBatches failed:", err);
   }
 }
 
-export async function refreshMonologueNotices() {
-  const gen = connRef.connectGeneration;
+export async function refreshMonologueNotices(generation = connRef.connectGeneration) {
   try {
     const res = await api().getMonologueNotices();
-    if (gen !== connRef.connectGeneration) return;
+    if (generation !== connRef.connectGeneration) return;
     const ids = Array.isArray(res.dismissedNoticeIds) ? res.dismissedNoticeIds : [];
     const resumedIds = Array.isArray(res.resumedNoticeIds) ? res.resumedNoticeIds : [];
     const nextDismissed: Record<string, boolean> = {};
@@ -524,7 +691,7 @@ export async function refreshMonologueNotices() {
     }
     data.set({ dismissedNoticeIds: nextDismissed, resumedNoticeIds: nextResumed });
   } catch (err) {
-    if (gen !== connRef.connectGeneration) return;
+    if (generation !== connRef.connectGeneration) return;
     if (!isMissingRoute(err)) console.debug("refreshMonologueNotices failed:", err);
   }
 }
@@ -542,9 +709,10 @@ export async function refreshLibraryCache() {
   }
 }
 
-export async function refreshThreads() {
+export async function refreshThreads(generation = connRef.connectGeneration) {
   try {
     const threads = await api().threads();
+    if (generation !== connRef.connectGeneration) return;
     data.set((s) => ({
       threads: indexThreads(threads, s.threads),
       threadMeta: mergeThreadMeta(s.threadMeta, threads),
@@ -554,10 +722,11 @@ export async function refreshThreads() {
   }
 }
 
-export async function loadOlderHistory() {
+export async function loadOlderHistory(generation = connRef.connectGeneration) {
   const first = data.get().ledger[0];
   if (!first) return;
   const older = await api().ledger({ beforeSeq: first.seq, limit: 160 });
+  if (generation !== connRef.connectGeneration) return;
   const entries = [...older.entries].sort((a, b) => a.seq - b.seq);
   data.set((s) => ({
     ledger: [...entries.filter((e) => e.seq < first.seq), ...s.ledger],
@@ -577,23 +746,170 @@ export async function testConnection(url: string, token: string) {
 
 export async function saveConnection(url: string, token: string) {
   if (isEmbedRequest()) return;
-  const withRecent: Prefs = {
+  const validated = validateServerUrl(url);
+  if (!validated) {
+    throw new Error("Server URL must start with http:// or https:// and include a host.");
+  }
+  const existingMatch = prefs.savedServers.find((p) => p.url === validated);
+  const upserted = upsertServerProfile(prefs.savedServers, {
+    ...(existingMatch ? { id: existingMatch.id, name: existingMatch.name } : { name: "" }),
+    url: validated,
+  });
+  if ("error" in upserted) throw new Error(upserted.error);
+  const withProfiles: Prefs = {
     ...prefs,
-    recentHosts: addRecentHost(prefs.recentHosts, url),
+    savedServers: upserted.profiles,
+    activeServerId: upserted.saved.id,
+    recentHosts: addRecentHost(prefs.recentHosts, validated),
   };
-  const next = await saveConnectionSecrets(withRecent, url, token);
+  const next = await saveConnectionSecrets(withProfiles, validated, token, {
+    profileId: upserted.saved.id,
+  });
   Object.assign(prefs, next);
   secretsHydrated = true;
-  // Transition to "connecting" atomically with secretsRev so subscribers never
-  // combine the previous host's pairing candidates/client with the new token.
-  data.set((s) => ({
-    secretsRev: s.secretsRev + 1,
-    mode: "connecting",
-    baseUrl: next.serverUrl,
-    host: "",
-    connError: "",
-  }));
+  resetServerScopedState(next.serverUrl);
   await connect(next.serverUrl, next.token);
+}
+
+/**
+ * Switches the active daemon profile atomically:
+ * synchronously invalidates the outgoing connection & API client, persists outgoing
+ * `lastSeenSeq`, loads ONLY the target server's isolated token, guards against
+ * concurrent switches via `connectGeneration`, and opens a fresh snapshot + WebSocket.
+ */
+export async function switchServer(
+  id: string,
+  options: { tauriRuntime?: boolean; bridge?: SecretBridge } = {},
+): Promise<boolean> {
+  if (isEmbedRequest()) return false;
+  const target = prefs.savedServers.find((p) => p.id === id);
+  if (!target) return false;
+
+  const outgoingId = prefs.activeServerId;
+  const outgoingSeq = data.get().latestSeq;
+  const updatedProfiles = touchServerProfile(
+    touchServerProfile(prefs.savedServers, outgoingId, {
+      ...(outgoingSeq > 0 ? { lastSeenSeq: outgoingSeq } : {}),
+    }),
+    target.id,
+    { lastConnectedAt: new Date().toISOString() },
+  );
+
+  // Synchronously invalidate the outgoing connection, close its socket, clear
+  // server-scoped state, and swap out the old API client BEFORE awaiting Keychain.
+  prefs.savedServers = updatedProfiles;
+  prefs.activeServerId = target.id;
+  prefs.serverUrl = target.url;
+  prefs.token = "";
+  prefs.lastSeenSeq = target.lastSeenSeq ?? 0;
+  savePrefs(prefs, options.tauriRuntime);
+  secretsHydrated = true;
+  resetServerScopedState(target.url);
+  const myGen = connRef.connectGeneration;
+
+  const isolatedToken = await loadServerToken(target.id, target.url, options);
+  if (myGen !== connRef.connectGeneration) return false;
+
+  prefs.token = isolatedToken;
+  await connect(target.url, isolatedToken, myGen);
+  return myGen === connRef.connectGeneration;
+}
+
+/**
+ * Adds or updates a saved server profile with strictly isolated per-server token storage.
+ * When editing a profile whose URL changed, the old URL's bearer token is NEVER carried
+ * over to the new URL — it stays empty unless the caller explicitly provides a new token.
+ */
+export async function saveServerProfile(
+  input: {
+    id?: string;
+    name: string;
+    url: string;
+    token?: string;
+    /** When true, clears or overwrites the stored token. When false, leaves existing token untouched. */
+    updateToken?: boolean;
+    switchAfterSave?: boolean;
+  },
+  options: { tauriRuntime?: boolean; bridge?: SecretBridge } = {},
+): Promise<SavedServerProfile> {
+  if (isEmbedRequest()) {
+    throw new Error("Server management is disabled in embedded demo mode.");
+  }
+  const existing = input.id ? prefs.savedServers.find((p) => p.id === input.id) : undefined;
+  const upserted = upsertServerProfile(prefs.savedServers, {
+    ...(input.id ? { id: input.id } : {}),
+    name: input.name,
+    url: input.url,
+  });
+  if ("error" in upserted) throw new Error(upserted.error);
+
+  const urlChanged = Boolean(existing && existing.url !== upserted.saved.url);
+  if (urlChanged && existing) {
+    // Scrub the previous URL/profile token slot only if explicitly replacing it without keeping old host.
+    const stillUsedByAnother = upserted.profiles.some(
+      (p) => p.id !== upserted.saved.id && p.url === existing.url,
+    );
+    if (!stillUsedByAnother) {
+      await deleteServerToken(existing.id, existing.url, options);
+    }
+  }
+
+  if (input.updateToken !== false && input.token !== undefined) {
+    await saveServerToken(upserted.saved.id, upserted.saved.url, input.token, options);
+  } else if (urlChanged) {
+    // Never retain the old URL's token under the same profile ID after a URL change.
+    await saveServerToken(upserted.saved.id, upserted.saved.url, "", options);
+  }
+
+  prefs.savedServers = upserted.profiles;
+  prefs.recentHosts = addRecentHost(prefs.recentHosts, upserted.saved.url);
+  savePrefs(prefs, options.tauriRuntime);
+  data.set((s) => ({ secretsRev: s.secretsRev + 1 }));
+
+  if (input.switchAfterSave) {
+    await switchServer(upserted.saved.id, options);
+  } else if (prefs.activeServerId === upserted.saved.id) {
+    resetServerScopedState(upserted.saved.url);
+    const myGen = connRef.connectGeneration;
+    const freshToken = await loadServerToken(upserted.saved.id, upserted.saved.url, options);
+    if (myGen !== connRef.connectGeneration) return upserted.saved;
+    prefs.serverUrl = upserted.saved.url;
+    prefs.token = freshToken;
+    savePrefs(prefs, options.tauriRuntime);
+    await connect(upserted.saved.url, freshToken, myGen);
+  }
+  return upserted.saved;
+}
+
+/**
+ * Deletes a saved server profile and scrubs its isolated bearer token slot completely.
+ * Propagates Keychain deletion failures instead of silently claiming success.
+ * If the removed server was active, switches cleanly to the next available profile.
+ */
+export async function deleteServerProfile(
+  id: string,
+  options: { tauriRuntime?: boolean; bridge?: SecretBridge } = {},
+): Promise<boolean> {
+  if (isEmbedRequest()) return false;
+  const outcome = removeServerProfile(prefs.savedServers, prefs.activeServerId, id);
+  if (!outcome.removed) return false;
+
+  // Must succeed BEFORE removing the profile entry so credentials never linger orphaned.
+  await deleteServerToken(outcome.removed.id, outcome.removed.url, options);
+  prefs.savedServers = outcome.profiles;
+  prefs.recentHosts = prefs.recentHosts.filter(
+    (u) => validateServerUrl(u) !== outcome.removed!.url,
+  );
+  if (outcome.activeChanged) {
+    prefs.token = "";
+  }
+  savePrefs(prefs, options.tauriRuntime);
+  data.set((s) => ({ secretsRev: s.secretsRev + 1 }));
+
+  if (outcome.activeChanged) {
+    await switchServer(outcome.activeServerId, options);
+  }
+  return true;
 }
 
 export { isMissingRoute };

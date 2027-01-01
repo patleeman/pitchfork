@@ -57,12 +57,15 @@ export async function attachFile(
   file: File,
   owner = currentOwner(),
 ): Promise<StagedAttachment | null> {
+  const gen = connRef.connectGeneration;
   try {
     const bytes = new Uint8Array(await file.arrayBuffer());
+    if (gen !== connRef.connectGeneration) return null;
     const { bytesToBase64 } = await import("../transport");
     const filename = file.name || `image-${Date.now().toString(36)}.png`;
     const mimeType = file.type || "application/octet-stream";
     const uploaded = await api().uploadBlob(bytesToBase64(bytes), filename, mimeType);
+    if (gen !== connRef.connectGeneration) return null;
     const item: StagedAttachment = {
       hash: uploaded.hash,
       filename,
@@ -78,6 +81,7 @@ export async function attachFile(
     notify(`Attached ${filename}`);
     return item;
   } catch (error) {
+    if (gen !== connRef.connectGeneration) return null;
     notify(`Attach failed: ${errorText(error)}`, "error");
     return null;
   }
@@ -126,8 +130,9 @@ export async function sendMessage(
       : {}),
   };
 
+  const gen = connRef.connectGeneration;
   const res = await attempt("Send failed", () => api().sendMessage(owner, trimmed, options));
-  if (res === undefined) return false;
+  if (res === undefined || gen !== connRef.connectGeneration) return false;
   if (staged.length) clearAttachments(owner);
   if (activeReply) ui.set({ replyTo: null });
 
@@ -139,7 +144,7 @@ export async function sendMessage(
       threadMeta: mergeThreadMeta(s.threadMeta, [thread]),
       ...(tag ? { ledgerTags: { ...s.ledgerTags, [tag.ledgerSeq]: tag } } : {}),
     }));
-    void refreshThreads();
+    void refreshThreads(gen);
     scheduleStatusBoardRefresh();
     notify(`Auto-forked "${thread.title}" — Main stays open`);
   } else if (res.action === "concurrent_forked") {
@@ -175,8 +180,9 @@ export async function enqueueMessage(
     ...(reply?.snippet ? { quotedText: reply.snippet } : {}),
     ...(defaultTopicId ? { topicId: defaultTopicId } : {}),
   };
+  const gen = connRef.connectGeneration;
   const out = await attempt("Queue failed", () => api().enqueueMessage(owner, trimmed, options));
-  if (!out) return false;
+  if (!out || gen !== connRef.connectGeneration) return false;
   data.set((s) => ({
     queue: { ...s.queue, [owner]: out.items },
     ...(staged.length ? { attachments: { ...s.attachments, [owner]: [] } } : {}),
@@ -188,8 +194,9 @@ export async function enqueueMessage(
 export async function sendQueuedNow(owner: string, id?: string): Promise<boolean> {
   const targetId = id ?? data.get().queue[owner]?.[0]?.id;
   if (!targetId) return false;
+  const gen = connRef.connectGeneration;
   const out = await attempt("Send failed", () => api().sendQueuedNow(targetId));
-  if (!out) return false;
+  if (!out || gen !== connRef.connectGeneration) return false;
   data.set((s) => ({ queue: { ...s.queue, [owner]: out.items } }));
   return out.dispatched;
 }
@@ -197,22 +204,25 @@ export async function sendQueuedNow(owner: string, id?: string): Promise<boolean
 export async function editQueued(owner: string, id: string, text: string): Promise<boolean> {
   const trimmed = text.trim();
   if (!trimmed) return false;
+  const gen = connRef.connectGeneration;
   const out = await attempt("Edit queue failed", () => api().editQueued(id, trimmed));
-  if (!out) return false;
+  if (!out || gen !== connRef.connectGeneration) return false;
   data.set((s) => ({ queue: { ...s.queue, [owner]: out.items } }));
   return true;
 }
 
 export async function removeQueued(owner: string, id: string): Promise<boolean> {
+  const gen = connRef.connectGeneration;
   const out = await attempt("Remove queued failed", () => api().deleteQueued(id));
-  if (!out) return false;
+  if (!out || gen !== connRef.connectGeneration) return false;
   data.set((s) => ({ queue: { ...s.queue, [owner]: out.items } }));
   return true;
 }
 
 export async function moveQueuedUp(owner: string, id: string): Promise<boolean> {
+  const gen = connRef.connectGeneration;
   const out = await attempt("Reorder queue failed", () => api().moveQueuedUp(id));
-  if (!out) return false;
+  if (!out || gen !== connRef.connectGeneration) return false;
   data.set((s) => ({ queue: { ...s.queue, [owner]: out.items } }));
   return true;
 }
@@ -226,27 +236,38 @@ export async function interruptTurn(turnIds?: readonly string[]): Promise<void> 
 }
 
 export async function switchModel(provider: string, model?: string): Promise<void> {
+  const gen = connRef.connectGeneration;
   const owner = currentOwner();
   const result = await attempt("Switch failed", () => api().switchModel(owner, provider, model));
-  if (result === undefined) return;
+  if (result === undefined || gen !== connRef.connectGeneration) return;
   try {
-    data.set({ status: await api().status() });
+    const nextStatus = await api().status();
+    if (gen !== connRef.connectGeneration) return;
+    data.set({ status: nextStatus });
   } catch {
     // status refresh is best effort
   }
 }
 
 export async function resetSession(): Promise<void> {
+  const gen = connRef.connectGeneration;
   const ok = await attempt("Reset failed", () => api().resetSession(currentOwner()));
-  if (ok !== undefined) notify("Session reset");
+  if (ok !== undefined && gen === connRef.connectGeneration) notify("Session reset");
 }
 
 // ----- branches & workers --------------------------------------------------------------
 
 export async function loadBranch(id: string, gen: number) {
+  const connGen = connRef.connectGeneration;
   try {
     const detail = await api().thread(id, "full", 400);
-    if (gen !== connRef.branchReqGen || data.get().branchId !== id) return;
+    if (
+      connGen !== connRef.connectGeneration ||
+      gen !== connRef.branchReqGen ||
+      data.get().branchId !== id
+    ) {
+      return;
+    }
     data.set((s) => {
       // Merge any live thread_events that arrived while the fetch was in flight.
       const bySeq = new Map<number, ThreadEvent>();
@@ -262,13 +283,14 @@ export async function loadBranch(id: string, gen: number) {
       };
     });
   } catch (error) {
-    if (gen !== connRef.branchReqGen) return;
+    if (connGen !== connRef.connectGeneration || gen !== connRef.branchReqGen) return;
     data.set({ branchLoading: false });
     notify(`Could not open Branch: ${errorText(error)}`, "error");
   }
 }
 
 export async function loadMoreBranchEvents(): Promise<void> {
+  const connGen = connRef.connectGeneration;
   const state = data.get();
   const id = state.branchId;
   if (!id || state.branchLoading) return;
@@ -277,7 +299,14 @@ export async function loadMoreBranchEvents(): Promise<void> {
   const detail = await attempt("Load more branch events failed", () =>
     api().thread(id, "full", 400, lastSeq + 1),
   );
-  if (!detail || gen !== connRef.branchReqGen || data.get().branchId !== id) return;
+  if (
+    !detail ||
+    connGen !== connRef.connectGeneration ||
+    gen !== connRef.branchReqGen ||
+    data.get().branchId !== id
+  ) {
+    return;
+  }
   data.set((s) => {
     const bySeq = new Map<number, ThreadEvent>();
     for (const e of s.branchEvents) bySeq.set(e.seq, e);
@@ -304,6 +333,7 @@ export async function forkBranch(
   title?: string,
   role: "supervisor" | "worker" = "supervisor",
 ): Promise<void> {
+  const gen = connRef.connectGeneration;
   const thread = await attempt("Fork failed", () =>
     api().forkBranch({
       ...(title ? { title } : {}),
@@ -311,7 +341,7 @@ export async function forkBranch(
       role,
     }),
   );
-  if (!thread) return;
+  if (!thread || gen !== connRef.connectGeneration) return;
   data.set((s) => ({
     threads: { ...s.threads, [thread.id]: thread },
     threadMeta: mergeThreadMeta(s.threadMeta, [thread]),
@@ -322,8 +352,9 @@ export async function forkBranch(
 }
 
 export async function closeBranch(id: string): Promise<void> {
+  const gen = connRef.connectGeneration;
   const out = await attempt("Close failed", () => api().closeBranch(id));
-  if (out) {
+  if (out && gen === connRef.connectGeneration) {
     data.set((s) => ({
       threads: { ...s.threads, [id]: out.thread },
       threadMeta: mergeThreadMeta(s.threadMeta, [out.thread]),
@@ -333,8 +364,9 @@ export async function closeBranch(id: string): Promise<void> {
 }
 
 export async function steerWorker(id: string, message: string): Promise<void> {
+  const gen = connRef.connectGeneration;
   const ok = await attempt("Steer failed", () => api().steer(id, message));
-  if (ok !== undefined) notify("Steering sent");
+  if (ok !== undefined && gen === connRef.connectGeneration) notify("Steering sent");
 }
 
 export async function landWorker(
@@ -343,15 +375,17 @@ export async function landWorker(
   merge: MergeMode,
   expectedRevision?: string,
 ): Promise<void> {
+  const gen = connRef.connectGeneration;
   let revision = expectedRevision;
   if (!revision) {
     const review = await api()
       .threadReview(id)
       .catch(() => null);
+    if (gen !== connRef.connectGeneration) return;
     if (review?.revision) revision = review.revision;
   }
   const out = await attempt("Land failed", () => api().land(id, summary, merge, revision));
-  if (out) {
+  if (out && gen === connRef.connectGeneration) {
     data.set((s) => ({
       threads: { ...s.threads, [id]: out.thread },
       threadMeta: mergeThreadMeta(s.threadMeta, [out.thread]),
@@ -365,15 +399,17 @@ export async function discardWorker(
   reason = "Discarded from Desktop",
   expectedRevision?: string,
 ): Promise<void> {
+  const gen = connRef.connectGeneration;
   let revision = expectedRevision;
   if (!revision) {
     const review = await api()
       .threadReview(id)
       .catch(() => null);
+    if (gen !== connRef.connectGeneration) return;
     if (review?.revision) revision = review.revision;
   }
   const out = await attempt("Discard failed", () => api().discard(id, reason, revision));
-  if (out) {
+  if (out && gen === connRef.connectGeneration) {
     data.set((s) => ({
       threads: { ...s.threads, [id]: out.thread },
       threadMeta: mergeThreadMeta(s.threadMeta, [out.thread]),
@@ -389,7 +425,8 @@ export function activeWorkers(threads: Record<string, ThreadRecord>): ThreadReco
 // Mutations update local state from the server response and refresh the queue;
 // SSE attention_* events keep it live between mutations. Secret values are
 // passed straight through and never stored in app state.
-function settleAttention(res: { item: import("../types").AttentionItem }) {
+function settleAttention(res: { item: import("../types").AttentionItem }, gen: number) {
+  if (gen !== connRef.connectGeneration) return;
   connRef.attentionMutationEpoch += 1;
   data.set((s) => ({ attention: s.attention.filter((i) => i.id !== res.item.id) }));
   if (ui.get().attentionDiscuss?.id === res.item.id) {
@@ -399,35 +436,40 @@ function settleAttention(res: { item: import("../types").AttentionItem }) {
 }
 
 export async function answerAttention(id: string, body: { optionId?: string; text?: string }) {
+  const gen = connRef.connectGeneration;
   const res = await attempt("Could not answer", () => api().attentionAnswer(id, body));
-  if (res) settleAttention(res);
-  return res !== undefined;
+  if (res) settleAttention(res, gen);
+  return res !== undefined && gen === connRef.connectGeneration;
 }
 export async function approveAttention(
   id: string,
   decision: "allow" | "allow_session" | "deny",
   reason?: string,
 ) {
+  const gen = connRef.connectGeneration;
   const res = await attempt("Could not approve", () =>
     api().attentionApprove(id, decision, reason),
   );
-  if (res) settleAttention(res);
-  return res !== undefined;
+  if (res) settleAttention(res, gen);
+  return res !== undefined && gen === connRef.connectGeneration;
 }
 export async function ackAttention(id: string) {
+  const gen = connRef.connectGeneration;
   const res = await attempt("Could not acknowledge", () => api().attentionAck(id));
-  if (res) settleAttention(res);
-  return res !== undefined;
+  if (res) settleAttention(res, gen);
+  return res !== undefined && gen === connRef.connectGeneration;
 }
 export async function runAttentionAction(id: string) {
+  const gen = connRef.connectGeneration;
   const res = await attempt("Could not run action", () => api().attentionAction(id));
-  if (res) settleAttention(res);
-  return res !== undefined;
+  if (res) settleAttention(res, gen);
+  return res !== undefined && gen === connRef.connectGeneration;
 }
 export async function submitAttentionSecret(id: string, value: string) {
+  const gen = connRef.connectGeneration;
   const res = await attempt("Could not save secret", () => api().attentionSecret(id, value));
-  if (res) settleAttention(res);
-  return res !== undefined;
+  if (res) settleAttention(res, gen);
+  return res !== undefined && gen === connRef.connectGeneration;
 }
 
 // ----- approvals, wiki --------------------------------------------------------------
@@ -454,7 +496,9 @@ export async function resolveApproval(id: string, response: InteractionResponse)
       [id]: { decisionLabel, settledAt },
     },
   }));
+  const gen = connRef.connectGeneration;
   const ok = await attempt("Could not answer", () => api().resolveApproval(id, response));
+  if (gen !== connRef.connectGeneration) return;
   if (ok === undefined) {
     data.set((s) => {
       const next = { ...s.optimisticApprovals };
@@ -483,8 +527,10 @@ export async function tagLedgerEntry(seq: number, patch: TagLedgerPatch): Promis
   data.set((s) => ({
     ledgerTags: { ...s.ledgerTags, [seq]: optimistic },
   }));
+  const gen = connRef.connectGeneration;
   try {
     const out = await api().tagLedger(seq, patch);
+    if (gen !== connRef.connectGeneration) return false;
     if (out?.tag) {
       data.set((s) => ({
         ledgerTags: { ...s.ledgerTags, [seq]: out.tag as LedgerTag },
@@ -493,6 +539,7 @@ export async function tagLedgerEntry(seq: number, patch: TagLedgerPatch): Promis
     scheduleStatusBoardRefresh();
     return true;
   } catch (error) {
+    if (gen !== connRef.connectGeneration) return false;
     if (isMissingRoute(error)) {
       scheduleStatusBoardRefresh();
       return true;
@@ -513,10 +560,11 @@ export async function decideProposal(
   approve: boolean,
   reason = "Rejected from Desktop",
 ) {
+  const gen = connRef.connectGeneration;
   const ok = await attempt(approve ? "Approve failed" : "Reject failed", () =>
     approve ? api().approveProposal(id) : api().rejectProposal(id, reason),
   );
-  if (ok === undefined) return false;
+  if (ok === undefined || gen !== connRef.connectGeneration) return false;
   data.set((s) => ({ proposals: s.proposals.filter((p) => p.id !== id) }));
   scheduleAttentionRefresh();
   return true;
@@ -550,6 +598,7 @@ export async function dismissStatusItem(
     ...(item.proposalId ? { proposals: s.proposals.filter((p) => p.id !== item.proposalId) } : {}),
   }));
 
+  const gen = connRef.connectGeneration;
   try {
     await api().dismissStatus({
       itemId: item.id,
@@ -560,6 +609,7 @@ export async function dismissStatusItem(
       ...(item.taskId ? { taskId: item.taskId } : {}),
     });
   } catch (error) {
+    if (gen !== connRef.connectGeneration) return false;
     if (!isMissingRoute(error)) {
       data.set({
         ...(prevBoard ? { statusBoard: prevBoard } : {}),
@@ -590,6 +640,7 @@ export async function dismissStatusItem(
       }
       return true;
     });
+    if (gen !== connRef.connectGeneration) return false;
     if (!fallbackOk) {
       data.set({
         ...(prevBoard ? { statusBoard: prevBoard } : {}),
@@ -599,6 +650,7 @@ export async function dismissStatusItem(
       return false;
     }
   }
+  if (gen !== connRef.connectGeneration) return false;
 
   scheduleAttentionRefresh();
   scheduleStatusBoardRefresh();
@@ -628,7 +680,9 @@ export async function markCaughtUp(opts?: { seq?: number; at?: string }): Promis
       },
     });
   }
+  const gen = connRef.connectGeneration;
   const ok = await attempt("Mark caught up failed", () => api().catchUpAttention(opts));
+  if (gen !== connRef.connectGeneration) return false;
   if (ok === undefined) {
     if (prevBoard) {
       data.set({ statusBoard: prevBoard });
@@ -648,21 +702,27 @@ function patchDraft(id: string, patch: Partial<ReviewNote>) {
 }
 
 /** Persists (or re-syncs) one draft on fkd as a `state: "draft"` comment; serialized per draft. */
-function syncDraft(id: string): Promise<void> {
+function syncDraft(id: string, expectedGen = connRef.connectGeneration): Promise<void> {
   const previous = draftSaves.get(id) ?? Promise.resolve();
   const next = previous
     .catch(() => undefined)
     .then(async () => {
+      if (expectedGen !== connRef.connectGeneration) return;
       const draft = ui.get().drafts.find((d) => d.id === id);
       if (!draft || !draft.body.trim()) return;
       if (!draft.commentId) {
         const commentId = await api().persistDraft(draft);
+        if (expectedGen !== connRef.connectGeneration) return;
         patchDraft(id, { commentId, storedBody: draft.body });
         const latest = ui.get().drafts.find((d) => d.id === id);
-        if (latest && latest.body !== draft.body) await syncDraftBody(latest, commentId);
+        if (latest && latest.body !== draft.body) {
+          await syncDraftBody(latest, commentId, expectedGen);
+        }
         return;
       }
-      if (draft.body !== draft.storedBody) await syncDraftBody(draft, draft.commentId);
+      if (draft.body !== draft.storedBody) {
+        await syncDraftBody(draft, draft.commentId, expectedGen);
+      }
     });
   draftSaves.set(id, next);
   void next.finally(() => {
@@ -671,62 +731,78 @@ function syncDraft(id: string): Promise<void> {
   return next;
 }
 
-async function syncDraftBody(draft: ReviewNote, commentId: string) {
+async function syncDraftBody(
+  draft: ReviewNote,
+  commentId: string,
+  expectedGen = connRef.connectGeneration,
+) {
+  if (expectedGen !== connRef.connectGeneration) return;
   if (draft.artifactKind === "page") {
     await api().updatePageComment({ pageId: draft.artifactId, commentId, body: draft.body });
   } else {
     await api().updateDesignComment({ designId: draft.artifactId, commentId, body: draft.body });
   }
+  if (expectedGen !== connRef.connectGeneration) return;
   patchDraft(draft.id, { storedBody: draft.body });
 }
 
 export function addDraft(note: Omit<ReviewNote, "id">): ReviewNote {
+  const gen = connRef.connectGeneration;
   const draft: ReviewNote = {
     ...note,
     id: `d${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`,
   };
   ui.set((s) => ({ drafts: [...s.drafts, draft] }));
-  void syncDraft(draft.id).catch(() => undefined);
+  void syncDraft(draft.id, gen).catch(() => undefined);
   return draft;
 }
 
 let draftBodyTimer: ReturnType<typeof setTimeout> | null = null;
 
 export function updateDraft(id: string, body: string) {
+  const gen = connRef.connectGeneration;
   patchDraft(id, { body });
   if (draftBodyTimer) clearTimeout(draftBodyTimer);
-  draftBodyTimer = setTimeout(() => void syncDraft(id).catch(() => undefined), 500);
+  draftBodyTimer = setTimeout(() => {
+    if (gen !== connRef.connectGeneration) return;
+    void syncDraft(id, gen).catch(() => undefined);
+  }, 500);
 }
 
 export function removeDraft(id: string) {
+  const gen = connRef.connectGeneration;
   const draft = ui.get().drafts.find((d) => d.id === id);
   ui.set((s) => ({ drafts: s.drafts.filter((d) => d.id !== id) }));
   const saving = draftSaves.get(id) ?? Promise.resolve();
   void saving
     .catch(() => undefined)
-    .then(() => {
+    .then(async () => {
+      if (gen !== connRef.connectGeneration) return;
       const commentId = draft?.commentId;
       if (!draft || !commentId) return;
-      return draft.artifactKind === "page"
+      await (draft.artifactKind === "page"
         ? api().deletePageComment({ pageId: draft.artifactId, commentId })
-        : api().deleteDesignComment({ designId: draft.artifactId, commentId });
+        : api().deleteDesignComment({ designId: draft.artifactId, commentId }));
+      if (gen !== connRef.connectGeneration) return;
     })
     .catch(() => undefined);
 }
 
-let sendingDrafts = false;
+let sendingDraftsGen: number | null = null;
 
 export async function sendDrafts(): Promise<void> {
-  if (sendingDrafts) return;
+  const gen = connRef.connectGeneration;
+  if (sendingDraftsGen === gen) return;
   const candidates = ui.get().drafts.filter((d) => d.body.trim());
   if (!candidates.length) return;
   if (draftBodyTimer) {
     clearTimeout(draftBodyTimer);
     draftBodyTimer = null;
   }
-  sendingDrafts = true;
+  sendingDraftsGen = gen;
   try {
-    const syncResults = await Promise.allSettled(candidates.map((d) => syncDraft(d.id)));
+    const syncResults = await Promise.allSettled(candidates.map((d) => syncDraft(d.id, gen)));
+    if (gen !== connRef.connectGeneration) return;
     const failed = syncResults.find(
       (r): r is PromiseRejectedResult => r.status === "rejected" && !isMissingRoute(r.reason),
     );
@@ -743,7 +819,7 @@ export async function sendDrafts(): Promise<void> {
     const out = await attempt("Send review failed", () =>
       api().sendReview(drafts, target, { async: true }),
     );
-    if (!out) return;
+    if (!out || gen !== connRef.connectGeneration) return;
     const acked = new Set(out.sentDraftIds);
     ui.set((s) => ({
       drafts: s.drafts.filter((d) => !(acked.has(d.id) && snapshot.get(d.id) === d.body)),
@@ -760,13 +836,16 @@ export async function sendDrafts(): Promise<void> {
       notify(`Sent ${out.sentCount} review ${out.sentCount === 1 ? "note" : "notes"}${where}`);
     }
   } finally {
-    sendingDrafts = false;
+    if (sendingDraftsGen === gen) {
+      sendingDraftsGen = null;
+    }
   }
 }
 
 export async function setQueuePaused(paused: boolean): Promise<void> {
+  const gen = connRef.connectGeneration;
   const ok = await attempt("Queue update failed", () => api().setQueuePaused(paused));
-  if (ok !== undefined) await refreshTasks();
+  if (ok !== undefined && gen === connRef.connectGeneration) await refreshTasks(gen);
 }
 
 // ----- Five-Concept Navigation & Projects --------------------------------------------------
@@ -780,6 +859,7 @@ export function setMainViewMode(mode: "chat" | "ledger"): void {
 }
 
 export async function markProjectQuietRead(topicId: string): Promise<void> {
+  const gen = connRef.connectGeneration;
   const target = data.get().topics.find((t) => t.id === topicId);
   const prevCount = target?.unreadQuietCount ?? 0;
   if (!target || prevCount <= 0) return;
@@ -789,6 +869,7 @@ export async function markProjectQuietRead(topicId: string): Promise<void> {
   try {
     await api().markTopicQuietRead(topicId);
   } catch (err) {
+    if (gen !== connRef.connectGeneration) return;
     data.set((s) => ({
       topics: s.topics.map((t) => (t.id === topicId ? { ...t, unreadQuietCount: prevCount } : t)),
     }));
@@ -825,6 +906,7 @@ export async function createProject(input: {
 }): Promise<boolean> {
   const title = input.title.trim();
   if (!title) return false;
+  const gen = connRef.connectGeneration;
   const res = await attempt("Could not create project", () =>
     api().createTopic({
       title,
@@ -838,7 +920,7 @@ export async function createProject(input: {
       ownershipMode: input.ownershipMode ?? "pairing",
     }),
   );
-  if (!res) return false;
+  if (!res || gen !== connRef.connectGeneration) return false;
   data.set((s) => ({
     topics: [res.topic, ...s.topics.filter((t) => t.id !== res.topic.id)],
   }));
@@ -861,8 +943,9 @@ export async function updateProject(
     nextAction?: string | null;
   },
 ): Promise<boolean> {
+  const gen = connRef.connectGeneration;
   const res = await attempt("Could not update project", () => api().patchTopic(id, patch));
-  if (!res) return false;
+  if (!res || gen !== connRef.connectGeneration) return false;
   data.set((s) => ({
     topics: s.topics.map((t) => (t.id === id ? { ...t, ...res.topic } : t)),
   }));
@@ -871,10 +954,11 @@ export async function updateProject(
 }
 
 export async function mergeProjects(sourceId: string, targetId: string): Promise<boolean> {
+  const gen = connRef.connectGeneration;
   const res = await attempt("Could not merge projects", () =>
     api().mergeTopics(sourceId, targetId),
   );
-  if (!res) return false;
+  if (!res || gen !== connRef.connectGeneration) return false;
   data.set((s) => ({
     topics: s.topics
       .filter((t) => t.id !== sourceId)
@@ -887,9 +971,10 @@ export async function mergeProjects(sourceId: string, targetId: string): Promise
 }
 
 export async function triggerWikiCullAudit(reason?: string): Promise<boolean> {
+  const gen = connRef.connectGeneration;
   const res = await attempt("Wiki cull audit failed", () => api().triggerWikiCull(reason));
-  if (!res) return false;
-  await refreshWikiCullBatches();
+  if (!res || gen !== connRef.connectGeneration) return false;
+  await refreshWikiCullBatches(gen);
   notify("Started wiki cull audit");
   return true;
 }
@@ -932,10 +1017,12 @@ export function clearPendingWikiCullBatchId(): void {
 }
 
 export async function applyWikiCullBatch(batchId: string): Promise<boolean> {
+  const gen = connRef.connectGeneration;
   const res = await attempt("Apply wiki cull failed", () => api().applyWikiCullBatch(batchId));
-  if (!res) return false;
+  if (!res || gen !== connRef.connectGeneration) return false;
   removeLinkedCullApprovals(batchId, "Applied");
-  await refreshWikiCullBatches();
+  await refreshWikiCullBatches(gen);
+  if (gen !== connRef.connectGeneration) return false;
   scheduleAttentionRefresh();
   const deleted = res.deletedPaths.length;
   if (deleted > 0) {
@@ -947,10 +1034,12 @@ export async function applyWikiCullBatch(batchId: string): Promise<boolean> {
 }
 
 export async function dismissWikiCullBatch(batchId: string): Promise<boolean> {
+  const gen = connRef.connectGeneration;
   const res = await attempt("Dismiss wiki cull failed", () => api().dismissWikiCullBatch(batchId));
-  if (!res) return false;
+  if (!res || gen !== connRef.connectGeneration) return false;
   removeLinkedCullApprovals(batchId, "Dismissed");
-  await refreshWikiCullBatches();
+  await refreshWikiCullBatches(gen);
+  if (gen !== connRef.connectGeneration) return false;
   scheduleAttentionRefresh();
   notify("Dismissed wiki cull batch");
   return true;

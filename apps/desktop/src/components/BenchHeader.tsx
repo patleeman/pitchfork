@@ -7,7 +7,9 @@ import {
   GitBranch,
   Globe,
   LayoutGrid,
+  PanelRight,
   Plus,
+  Puzzle,
   Search,
   Settings,
   X,
@@ -41,6 +43,8 @@ const TAB_META: Record<TabKind, { label: string; icon: typeof FileText }> = {
   file: { label: "File", icon: FileCode2 },
   browser: { label: "Browser", icon: Globe },
   settings: { label: "Settings", icon: Settings },
+  ext_view: { label: "Extension", icon: Puzzle },
+  ext_panel: { label: "Web Panel", icon: PanelRight },
   thread: { label: "Thread", icon: Cpu },
 };
 

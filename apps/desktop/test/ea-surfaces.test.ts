@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import appSource from "../src/App.tsx?raw";
 import benchHeaderSource from "../src/components/BenchHeader.tsx?raw";
+import connectionSettingsSource from "../src/components/ConnectionSettingsSection.tsx?raw";
 import {
   formatHostTooltip,
   hostStatusTone,
@@ -16,7 +17,9 @@ import {
   makePairingConnectionKey,
 } from "../src/components/PairMobileCard";
 import pairMobileSource from "../src/components/PairMobileCard.tsx?raw";
+import serverSwitcherSource from "../src/components/ServerSwitcherPopover.tsx?raw";
 import titlebarSource from "../src/components/Titlebar.tsx?raw";
+import { api, data, resetServerScopedState } from "../src/lib/app";
 import connectionSource from "../src/lib/app/connection.ts?raw";
 import { buildMainTimeline } from "../src/lib/timeline";
 import type { LedgerEntry, LedgerTag, Topic } from "../src/lib/types";
@@ -278,7 +281,7 @@ describe("EA Desktop 1-line seams & state helpers", () => {
     expect(leftRailSource).not.toContain("transition-all");
   });
 
-  it("removes the clipped left-rail host popover and routes clicks to Settings Connection + Pair mobile", () => {
+  it("uses the compact Server Switcher popover in the rail footer and routes management to Settings Connection + Pair mobile", () => {
     expect(hostStatusTone("demo", "open")).toBe("info");
     expect(hostStatusTone("live", "open")).toBe("success");
     expect(hostStatusTone("live", "connecting")).toBe("warning");
@@ -292,7 +295,9 @@ describe("EA Desktop 1-line seams & state helpers", () => {
         latencyMs: 12,
         latestSeq: 420,
       }),
-    ).toBe("Host: atlas · http://127.0.0.1:4790 · 12ms · ledger #420 — Open Connection settings");
+    ).toBe(
+      "Host: atlas · http://127.0.0.1:4790 · 12ms · ledger #420 — Switch server or open Connection settings",
+    );
 
     expect(
       formatHostTooltip({
@@ -302,27 +307,25 @@ describe("EA Desktop 1-line seams & state helpers", () => {
         latencyMs: null,
         latestSeq: 0,
       }),
-    ).toBe("Host: demo · demo · ledger #0 — Open Connection settings");
+    ).toBe("Host: demo · demo · ledger #0 — Switch server or open Connection settings");
 
-    // Left rail has zero host dialog popover, zero QR pairing state, and routes host pill to Settings.
-    expect(leftRailSource).not.toContain('aria-label="Host status"');
-    expect(leftRailSource).not.toContain("host-popover");
+    // Left rail stays sparse with zero QR pairing state and uses ServerSwitcherPopover.
     expect(leftRailSource).not.toContain("PairMobileCard");
-    expect(leftRailSource).not.toContain("setOverlayOpen");
-    expect(leftRailSource).toContain("data-host-status-btn");
-    expect(leftRailSource).toContain('openSettings("connection")');
+    expect(leftRailSource).toContain("ServerSwitcherPopover");
+    expect(serverSwitcherSource).not.toContain("PairMobileCard");
+    expect(serverSwitcherSource).toContain("data-host-status-btn");
+    expect(serverSwitcherSource).toContain("data-server-switcher-popover");
+    expect(serverSwitcherSource).toContain('openSettings("connection")');
 
-    // Settings Connection unifies live status + single expandable Pair mobile flow.
-    const connStart = settingsSource.indexOf('id="settings-connection"');
-    const dictationStart = settingsSource.indexOf('id="settings-dictation-mic"');
-    expect(connStart).toBeGreaterThan(-1);
-    expect(dictationStart).toBeGreaterThan(connStart);
-    const connSection = settingsSource.slice(connStart, dictationStart);
-    expect(connSection).toContain("data-connection-status-strip");
-    expect(connSection).toContain("data-pair-mobile-toggle");
-    expect(connSection).toContain("aria-expanded={pairOpen}");
-    expect(connSection).toContain("PairMobileCard");
-    expect(settingsSource.match(/<PairMobileCard\b/g)).toHaveLength(1);
+    // ConnectionSettingsSection unifies saved servers + live status + single expandable Pair mobile flow.
+    expect(settingsSource).toContain("<ConnectionSettingsSection");
+    expect(connectionSettingsSource).toContain('id="settings-connection"');
+    expect(connectionSettingsSource).toContain("data-connection-status-strip");
+    expect(connectionSettingsSource).toContain("data-saved-servers-list");
+    expect(connectionSettingsSource).toContain("data-pair-mobile-toggle");
+    expect(connectionSettingsSource).toContain("aria-expanded={pairOpen}");
+    expect(connectionSettingsSource).toContain("PairMobileCard");
+    expect(connectionSettingsSource.match(/<PairMobileCard\b/g)).toHaveLength(1);
 
     // PairMobileCard wraps cleanly in narrow docked panes instead of forcing viewport sm:flex-row.
     expect(pairMobileSource).toContain("flex-wrap");
@@ -370,11 +373,23 @@ describe("EA Desktop 1-line seams & state helpers", () => {
     guard.invalidate();
     expect(guard.isCurrent(reqB1)).toBe(false);
 
-    // saveConnection transitions mode to "connecting" atomically with secretsRev,
-    // and PairMobileCard blocks QR rendering/fetching while connecting or errored.
-    expect(connectionSource).toMatch(
-      /secretsRev:\s*s\.secretsRev\s*\+\s*1,\s*mode:\s*"connecting"/,
-    );
+    // Behavioral verification: resetServerScopedState synchronously transitions to
+    // "connecting", bumps secretsRev, and swaps out api() so PairMobileCard blocks QR
+    // rendering/fetching immediately during a host switch.
+    data.set({ mode: "live", connError: "" });
+    const prevSecretsRev = data.get().secretsRev;
+    resetServerScopedState("https://host-b.example:4790");
+    expect(data.get().mode).toBe("connecting");
+    expect(data.get().secretsRev).toBeGreaterThan(prevSecretsRev);
+    expect(api().baseUrl).toBe("https://host-b.example:4790");
+    expect(api().token).toBe("");
+    expect(
+      canRenderPairingCard({
+        mode: data.get().mode,
+        baseUrl: data.get().baseUrl,
+        connError: data.get().connError,
+      }),
+    ).toBe(false);
     expect(connectionSource).toContain(
       'data.set({ mode: "connecting", baseUrl: targetUrl, host: "", connError: "" })',
     );

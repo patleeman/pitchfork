@@ -4,6 +4,7 @@ import { isTauri } from "../transport";
 import type { ServerEvent, StatusSnapshot } from "../types";
 import { handleDesktopBundleUpdated } from "../ui-bundle";
 import {
+  refreshExtensions,
   refreshMonologueNotices,
   refreshTasks,
   refreshThreads,
@@ -475,6 +476,7 @@ export function handleEvent(event: ServerEvent): void {
       }));
       break;
     case "extension_updated":
+      void refreshExtensions();
       if (event.extensionId === "tasks") {
         void refreshTasks().then(() => scheduleStatusBoardRefresh());
       }

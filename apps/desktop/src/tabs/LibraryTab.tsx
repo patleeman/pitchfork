@@ -1,4 +1,4 @@
-import { FileText, LayoutGrid, Plus, Search } from "lucide-react";
+import { FileText, LayoutGrid, PanelRight, Plus, Puzzle, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { DesignThumbnail } from "../components/DesignThumbnail";
 import {
@@ -6,6 +6,8 @@ import {
   attempt,
   data,
   openArtifact,
+  openExtensionPanel,
+  openExtensionView,
   setCachedDesigns,
   setCachedPages,
   setOverlayOpen,
@@ -26,7 +28,7 @@ import {
   UnderlineTabs,
 } from "../ui";
 
-type LibraryKindFilter = "all" | "page" | "design";
+type LibraryKindFilter = "all" | "page" | "design" | "extension";
 type LibraryViewMode = "list" | "grid";
 
 const PAGE_LIMIT_STEP = 100;
@@ -169,6 +171,7 @@ const KIND_TABS = [
   { id: "all", label: "All" },
   { id: "page", label: "Pages" },
   { id: "design", label: "Designs" },
+  { id: "extension", label: "Extensions" },
 ] as const;
 
 const VIEW_MODE_OPTIONS = [
@@ -178,6 +181,7 @@ const VIEW_MODE_OPTIONS = [
 
 export function LibraryView({ initialQuery = "" }: { initialQuery?: string }) {
   const topics = useStore(data, (s) => s.topics);
+  const extensions = useStore(data, (s) => s.extensions);
   const artifactsRev = useStore(data, (s) => s.artifactsRev);
   const [pages, setPages] = useState<PageSummary[]>([]);
   const [designs, setDesigns] = useState<DesignSummary[]>([]);
@@ -271,6 +275,51 @@ export function LibraryView({ initialQuery = "" }: { initialQuery?: string }) {
 
   const activeProjects = useMemo(() => topics.filter((t) => t.status !== "dropped"), [topics]);
 
+  const extensionLaunchItems = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const out: {
+      key: string;
+      kind: "view" | "panel";
+      extId: string;
+      extName: string;
+      targetId: string;
+      title: string;
+      description: string;
+    }[] = [];
+    for (const ext of extensions) {
+      if (ext.source !== "user" || ext.loaded === false || ext.enabled === false) continue;
+      for (const view of ext.views ?? []) {
+        out.push({
+          key: `view:${ext.id}/${view.id}`,
+          kind: "view",
+          extId: ext.id,
+          extName: ext.name,
+          targetId: view.id,
+          title: view.title,
+          description: view.description || ext.description,
+        });
+      }
+      for (const panel of ext.panels ?? []) {
+        out.push({
+          key: `panel:${ext.id}/${panel.id}`,
+          kind: "panel",
+          extId: ext.id,
+          extName: ext.name,
+          targetId: panel.id,
+          title: panel.title,
+          description: panel.description || ext.description,
+        });
+      }
+    }
+    if (!q) return out;
+    return out.filter(
+      (i) =>
+        i.title.toLowerCase().includes(q) ||
+        i.extName.toLowerCase().includes(q) ||
+        i.description.toLowerCase().includes(q),
+    );
+  }, [extensions, query]);
+
   const handleNewPage = async () => {
     setNewOpen(false);
     const created = await attempt("Create page failed", () =>
@@ -309,7 +358,9 @@ export function LibraryView({ initialQuery = "" }: { initialQuery?: string }) {
               Library
             </Text>
             <Text variant="micro" tone="subtle" tabular>
-              {filtered.length} {filtered.length === 1 ? "item" : "items"}
+              {kindFilter === "extension"
+                ? `${extensionLaunchItems.length} ${extensionLaunchItems.length === 1 ? "item" : "items"}`
+                : `${filtered.length} ${filtered.length === 1 ? "item" : "items"}`}
             </Text>
           </Row>
 
@@ -412,7 +463,81 @@ export function LibraryView({ initialQuery = "" }: { initialQuery?: string }) {
 
       <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
         <div className="mx-auto max-w-[960px]">
-          {loading ? (
+          {kindFilter === "extension" ? (
+            extensionLaunchItems.length === 0 ? (
+              <Text variant="muted" tone="subtle" className="block py-10 text-center">
+                No enabled extension views or panels yet.
+              </Text>
+            ) : (
+              <div className="border-t border-border-seam/70" data-library-extensions="">
+                {extensionLaunchItems.map((item) => (
+                  <ListRow
+                    key={item.key}
+                    role="button"
+                    tabIndex={0}
+                    data-ext-open-panel={
+                      item.kind === "panel" ? `${item.extId}/${item.targetId}` : undefined
+                    }
+                    data-ext-open-view={
+                      item.kind === "view" ? `${item.extId}/${item.targetId}` : undefined
+                    }
+                    onClick={() => {
+                      if (ui.get().bench === "closed") ui.set({ bench: "docked" });
+                      if (item.kind === "panel") {
+                        openExtensionPanel(item.extId, item.targetId, item.title);
+                      } else {
+                        openExtensionView(item.extId, item.targetId, item.title);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        if (ui.get().bench === "closed") ui.set({ bench: "docked" });
+                        if (item.kind === "panel") {
+                          openExtensionPanel(item.extId, item.targetId, item.title);
+                        } else {
+                          openExtensionView(item.extId, item.targetId, item.title);
+                        }
+                      }
+                    }}
+                  >
+                    <Surface
+                      level="recessed"
+                      bordered="all"
+                      radius="sm"
+                      className="flex h-10 w-14 shrink-0 items-center justify-center"
+                    >
+                      {item.kind === "panel" ? (
+                        <PanelRight className="size-4 text-subtle-foreground" strokeWidth={1.6} />
+                      ) : (
+                        <Puzzle className="size-4 text-subtle-foreground" strokeWidth={1.6} />
+                      )}
+                    </Surface>
+                    <Stack gap="none" className="min-w-0 flex-1">
+                      <Text variant="body" tone="heading" truncate className="font-medium">
+                        {item.title}
+                      </Text>
+                      <Text variant="muted" tone="subtle" truncate>
+                        {item.description}
+                      </Text>
+                    </Stack>
+                    <Row gap="lg" className="shrink-0">
+                      <Text
+                        variant="micro"
+                        tone="subtle"
+                        className="hidden w-28 text-right sm:block"
+                      >
+                        {item.extName}
+                      </Text>
+                      <Text variant="micro" tone="subtle" className="w-16 text-right">
+                        {item.kind === "panel" ? "Web Panel" : "View"}
+                      </Text>
+                    </Row>
+                  </ListRow>
+                ))}
+              </div>
+            )
+          ) : loading ? (
             <Text variant="muted" tone="subtle" className="block py-10 text-center">
               Loading library…
             </Text>

@@ -1624,10 +1624,100 @@ Select any sentence in this document to trigger the **floating selection bubble 
 
   const extensions: ExtensionManifest[] = [
     {
+      id: "ops-status-view",
+      name: "Ops Status View",
+      version: "1.0.0",
+      description: "Declarative Tier-A status view with attention notices and service checks.",
+      source: "user",
+      loaded: true,
+      enabled: true,
+      approved: true,
+      capabilities: ["attention:write", "settings:own"],
+      approvedCapabilities: ["attention:write", "settings:own"],
+      escalatedCapabilities: [],
+      status: "loaded",
+      views: [
+        {
+          id: "status",
+          title: "Ops Status",
+          description: "Live service summary and latency checks.",
+          kind: "kv",
+        },
+        {
+          id: "checks",
+          title: "Health Checks",
+          description: "Recent daemon and worker checks.",
+          kind: "table",
+        },
+      ],
+      commands: [{ name: "ops-status", description: "Show ops status and raise a notice." }],
+      tools: [],
+      panels: [],
+    },
+    {
+      id: "metrics-panel",
+      name: "Metrics Panel",
+      version: "1.0.0",
+      description: "Tier-B sandboxed Web Panel displaying local throughput and queue metrics.",
+      source: "user",
+      loaded: true,
+      enabled: true,
+      approved: true,
+      capabilities: ["ui:web-panel"],
+      approvedCapabilities: ["ui:web-panel"],
+      escalatedCapabilities: [],
+      status: "loaded",
+      views: [
+        {
+          id: "summary",
+          title: "Metrics Summary",
+          description: "Tier-A fallback metrics summary.",
+          kind: "kv",
+        },
+      ],
+      commands: [],
+      tools: [],
+      panels: [
+        {
+          id: "metrics",
+          title: "Metrics",
+          description: "Sandboxed local metrics panel.",
+          asset: "panel.html",
+          fallbackViewId: "summary",
+        },
+      ],
+    },
+    {
+      id: "release-notes-bot",
+      name: "Release Notes",
+      version: "0.4.0",
+      description:
+        "Drafts changelog summaries after branch merges. Update requests new permissions.",
+      source: "user",
+      loaded: false,
+      enabled: true,
+      approved: false,
+      capabilities: ["tools:mcp", "services:background", "network:outbound"],
+      approvedCapabilities: ["tools:mcp"],
+      escalatedCapabilities: ["services:background", "network:outbound"],
+      status: "escalation",
+      views: [],
+      commands: [{ name: "release-notes", description: "Generate changelog draft" }],
+      tools: [
+        { name: "release_notes_draft", description: "Draft release notes", supervisorOnly: true },
+      ],
+      panels: [],
+    },
+    {
       id: "pages",
       name: "Pages",
       version: "1.0.0",
       description: "Git-backed Markdown pages with inline draft comments and revisions.",
+      source: "builtin",
+      loaded: true,
+      enabled: true,
+      approved: true,
+      status: "loaded",
       views: [
         {
           id: "library",
@@ -2826,7 +2916,182 @@ Select any sentence in this document to trigger the **floating selection bubble 
         });
       }
 
-      if (p === "/api/v1/extensions") return json({ extensions });
+      if (p === "/api/v1/extensions") {
+        return json({ extensions, registryOk: true });
+      }
+
+      if (p === "/api/v1/extensions/reload" && req.method === "POST") {
+        emit({ type: "extension_updated", extensionId: "*" });
+        return json({
+          loaded: extensions.filter((e) => e.source === "user" && e.loaded).map((e) => e.id),
+          unloaded: [],
+          skipped: [],
+          errors: [],
+        });
+      }
+
+      const extEnableMatch = /^\/api\/v1\/extensions\/([^/]+)\/enable$/.exec(p);
+      if (extEnableMatch && req.method === "POST") {
+        const extId = decodeURIComponent(extEnableMatch[1]!);
+        const idx = extensions.findIndex((e) => e.id === extId);
+        if (idx < 0) return json({ error: `Extension not found: ${extId}` }, 404);
+        const target = extensions[idx]!;
+        if (target.approved === false || (target.escalatedCapabilities?.length ?? 0) > 0) {
+          extensions[idx] = { ...target, enabled: true };
+          emit({ type: "extension_updated", extensionId: extId });
+          return json(
+            {
+              ok: false,
+              id: extId,
+              enabled: true,
+              approved: false,
+              loaded: false,
+              reason: "unapproved",
+            },
+            409,
+          );
+        }
+        extensions[idx] = { ...target, enabled: true, loaded: true, status: "loaded" };
+        emit({ type: "extension_updated", extensionId: extId });
+        return json({ ok: true, id: extId, enabled: true, approved: true, loaded: true });
+      }
+
+      const extDisableMatch = /^\/api\/v1\/extensions\/([^/]+)\/disable$/.exec(p);
+      if (extDisableMatch && req.method === "POST") {
+        const extId = decodeURIComponent(extDisableMatch[1]!);
+        const idx = extensions.findIndex((e) => e.id === extId);
+        if (idx < 0) return json({ error: `Extension not found: ${extId}` }, 404);
+        const target = extensions[idx]!;
+        extensions[idx] = { ...target, enabled: false, loaded: false, status: "disabled" };
+        emit({ type: "extension_updated", extensionId: extId });
+        return json({
+          ok: true,
+          id: extId,
+          enabled: false,
+          approved: target.approved === true,
+          unloaded: true,
+        });
+      }
+
+      const extApproveMatch = /^\/api\/v1\/extensions\/([^/]+)\/approve$/.exec(p);
+      if (extApproveMatch && req.method === "POST") {
+        const extId = decodeURIComponent(extApproveMatch[1]!);
+        const idx = extensions.findIndex((e) => e.id === extId);
+        if (idx < 0) return json({ error: `Extension not found: ${extId}` }, 404);
+        const target = extensions[idx]!;
+        const caps = Array.isArray(body.capabilities)
+          ? (body.capabilities as string[])
+          : (target.capabilities ?? []);
+        extensions[idx] = {
+          ...target,
+          enabled: true,
+          approved: true,
+          loaded: true,
+          approvedCapabilities: caps,
+          escalatedCapabilities: [],
+          status: "loaded",
+        };
+        emit({ type: "extension_updated", extensionId: extId });
+        return json({
+          ok: true,
+          id: extId,
+          enabled: true,
+          approved: true,
+          approvedCapabilities: caps,
+          escalatedCapabilities: [],
+          loaded: true,
+        });
+      }
+
+      const extPanelMatch = /^\/api\/v1\/extensions\/([^/]+)\/panels\/([^/]+)$/.exec(p);
+      if (extPanelMatch && req.method === "GET") {
+        const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Metrics</title>
+<style>
+  body { margin: 0; padding: 20px; background: var(--orbit-bg, #111); color: var(--orbit-text, #eee); font-family: system-ui, -apple-system, sans-serif; }
+  h1 { font-size: 14px; font-weight: 600; margin: 0 0 4px; }
+  p { font-size: 12px; color: var(--orbit-muted, #999); margin: 0 0 16px; }
+  .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
+  .stat { border: 1px solid var(--orbit-border, #2e2e2e); background: var(--orbit-surface, #1a1a1a); border-radius: 8px; padding: 12px; }
+  .label { font-size: 11px; color: var(--orbit-muted, #999); }
+  .val { font-size: 20px; font-weight: 600; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  table { border-collapse: collapse; width: 100%; border: 1px solid var(--orbit-border, #2e2e2e); border-radius: 8px; overflow: hidden; }
+  th, td { border-bottom: 1px solid var(--orbit-border, #2e2e2e); padding: 9px 12px; text-align: left; font-size: 12px; }
+  th { color: var(--orbit-muted, #999); font-weight: 500; background: var(--orbit-surface, #1a1a1a); }
+  tr:last-child td { border-bottom: 0; }
+  th:last-child, td:last-child { text-align: right; }
+  td:last-child { font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+  <h1>Local Daemon Metrics</h1>
+  <p>Rendered inside a strict opaque-origin sandbox with zero network access.</p>
+  <div class="grid">
+    <div class="stat"><div class="label">Loaded Extensions</div><div class="val">6</div></div>
+    <div class="stat"><div class="label">Median Latency</div><div class="val">4ms</div></div>
+    <div class="stat"><div class="label">Queue Depth</div><div class="val">2</div></div>
+  </div>
+  <table>
+    <thead><tr><th>Metric</th><th>Window</th><th>Value</th></tr></thead>
+    <tbody>
+      <tr><td>Turn dispatch overhead</td><td>15m p50</td><td>18ms</td></tr>
+      <tr><td>Wiki hint lookup</td><td>15m p95</td><td>94ms</td></tr>
+      <tr><td>Sandbox CSP violations</td><td>24h</td><td>0</td></tr>
+    </tbody>
+  </table>
+</body>
+</html>`;
+        return {
+          status: 200,
+          body: html,
+          contentType: "text/html; charset=utf-8",
+        };
+      }
+
+      const extViewMatch = /^\/api\/v1\/ext\/([^/]+)\/views\/([^/]+)$/.exec(p);
+      if (extViewMatch && req.method === "GET") {
+        const extId = decodeURIComponent(extViewMatch[1]!);
+        const viewId = decodeURIComponent(extViewMatch[2]!);
+        if (extId === "ops-status-view" && viewId === "checks") {
+          return json({
+            kind: "table",
+            title: "Health Checks",
+            summary: "Latest checks reported by ops-status-view.",
+            columns: ["Check", "Status", "Latency", "Updated"],
+            rows: [
+              ["Daemon HTTP", "Healthy", "4ms", "Just now"],
+              ["Ledger store", "Healthy", "2ms", "1m ago"],
+              ["Attention queue", "Healthy", "3ms", "1m ago"],
+            ],
+            globalActions: [{ id: "run_checks", label: "Re-run checks", style: "primary" }],
+          });
+        }
+        return json({
+          kind: "kv",
+          title: extId === "metrics-panel" ? "Metrics Summary" : "Ops Status",
+          summary: "Live declarative Tier-A status snapshot.",
+          entries: [
+            { key: "extension", value: extId },
+            { key: "view", value: viewId },
+            { key: "open notices", value: "0" },
+            { key: "mode", value: "local" },
+            { key: "median latency", value: "4ms" },
+          ],
+          globalActions: [{ id: "refresh_notice", label: "Ping check" }],
+        });
+      }
+
+      const extActionMatch = /^\/api\/v1\/ext\/([^/]+)\/actions\/([^/]+)$/.exec(p);
+      if (extActionMatch && req.method === "POST") {
+        return json({
+          ok: true,
+          message: `Ran ${decodeURIComponent(extActionMatch[2]!)}`,
+          refresh: true,
+        });
+      }
 
       if (p === "/api/v1/main/message") {
         const text = String(body.text ?? "").trim();

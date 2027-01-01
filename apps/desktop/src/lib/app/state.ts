@@ -12,6 +12,7 @@ import type {
   ApprovalRecord,
   AttentionItem,
   AttentionKind,
+  ExtensionManifest,
   InboxSnapshot,
   InstalledSkill,
   LedgerEntry,
@@ -99,6 +100,8 @@ export interface DataState {
   autoAdvance: boolean;
   topics: Topic[];
   installedSkills: InstalledSkill[];
+  extensions: ExtensionManifest[];
+  extensionsRegistryError: string;
   wikiCullBatches: WikiCullBatch[];
   pendingWikiCullBatchId: string | null;
   dismissedNoticeIds: Record<string, boolean>;
@@ -124,7 +127,17 @@ export interface TurnsState {
 }
 
 export type TabKind =
-  "newtab" | "library" | "page" | "design" | "wiki" | "file" | "browser" | "settings" | "thread";
+  | "newtab"
+  | "library"
+  | "page"
+  | "design"
+  | "wiki"
+  | "file"
+  | "browser"
+  | "settings"
+  | "thread"
+  | "ext_view"
+  | "ext_panel";
 
 export interface Tab {
   id: string;
@@ -227,6 +240,8 @@ export const data = createStore<DataState>({
   autoAdvance: true,
   topics: [],
   installedSkills: [],
+  extensions: [],
+  extensionsRegistryError: "",
   wikiCullBatches: [],
   pendingWikiCullBatchId: null,
   dismissedNoticeIds: {},
@@ -312,6 +327,8 @@ export const connRef = {
   branchReqGen: 0,
   attentionReqGen: 0,
   attentionMutationEpoch: 0,
+  extensionsReqGen: 0,
+  extensionsAbort: null as AbortController | null,
   noticeId: 0,
 };
 
@@ -355,11 +372,13 @@ export function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Runs an action, surfacing failures as a quiet notice instead of throwing into React. */
+/** Runs an action, surfacing failures as a quiet notice only if still on the same server connection. */
 export async function attempt<T>(label: string, run: () => Promise<T>): Promise<T | undefined> {
+  const gen = connRef.connectGeneration;
   try {
     return await run();
   } catch (error) {
+    if (gen !== connRef.connectGeneration) return undefined;
     notify(`${label}: ${errorText(error)}`, "error");
     return undefined;
   }

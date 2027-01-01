@@ -5,9 +5,19 @@
 import { isEmbedRequest } from "./embed";
 import { secretDeleteToken, secretGetToken, secretSetToken } from "./native";
 import { DEFAULT_REACTIONS_PREFS, normalizeReactionsPrefs, type ReactionsPrefs } from "./reactions";
+import {
+  LOCAL_SERVER_ID,
+  loadServerToken,
+  migrateBrowserLegacyToken,
+  migrateSavedServers,
+  normalizeServerUrl,
+  type SavedServerProfile,
+  type SecretBridge,
+  saveServerToken,
+} from "./servers";
 import { isTauri } from "./transport";
 
-export type { ReactionsPrefs };
+export type { ReactionsPrefs, SavedServerProfile, SecretBridge };
 
 export type SolidThemeId = "mineral" | "mist" | "cobalt" | "spruce" | "alabaster";
 export type SceneThemeId =
@@ -42,6 +52,8 @@ export interface Prefs {
   appearance?: AppearancePrefs;
   serverUrl: string;
   token: string;
+  savedServers: SavedServerProfile[];
+  activeServerId: string;
   benchSide: BenchSide;
   defaultProvider: string;
   defaultModel: string;
@@ -64,6 +76,8 @@ export const DEFAULT_PREFS: Prefs = {
   theme: "mineral",
   serverUrl: DEFAULT_URL,
   token: "",
+  savedServers: [{ id: LOCAL_SERVER_ID, name: "Local", url: DEFAULT_URL }],
+  activeServerId: LOCAL_SERVER_ID,
   benchSide: "right",
   defaultProvider: "",
   defaultModel: "",
@@ -77,25 +91,7 @@ export const DEFAULT_PREFS: Prefs = {
  * Strips whitespace, trailing slashes, query/fragment, and any accidental userinfo.
  */
 export function normalizeDaemonUrl(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return LOOPBACK_URL;
-  try {
-    const parsed = new URL(trimmed);
-    parsed.username = "";
-    parsed.password = "";
-    parsed.search = "";
-    parsed.hash = "";
-    const path = parsed.pathname.replace(/\/+$/, "");
-    return `${parsed.protocol.toLowerCase()}//${parsed.host.toLowerCase()}${path}`;
-  } catch {
-    return (trimmed.split(/[?#]/)[0] ?? trimmed).replace(/\/+$/, "").toLowerCase();
-  }
-}
-
-export interface SecretBridge {
-  get(account: string): Promise<string | null>;
-  set(account: string, token: string): Promise<void>;
-  delete(account: string): Promise<void>;
+  return normalizeServerUrl(raw);
 }
 
 const defaultSecretBridge: SecretBridge = {
@@ -115,15 +111,34 @@ function readRawPrefs(): Partial<Prefs> {
 
 export function loadPrefs(tauriRuntime = isTauri()): Prefs {
   if (isEmbedRequest()) {
-    return { ...DEFAULT_PREFS, reactions: { ...DEFAULT_REACTIONS_PREFS } };
+    return {
+      ...DEFAULT_PREFS,
+      savedServers: [{ id: LOCAL_SERVER_ID, name: "Local", url: DEFAULT_URL }],
+      activeServerId: LOCAL_SERVER_ID,
+      reactions: { ...DEFAULT_REACTIONS_PREFS },
+    };
   }
   const raw = readRawPrefs();
   const recentHosts = Array.isArray(raw.recentHosts)
     ? raw.recentHosts.filter((u): u is string => typeof u === "string" && u.trim().length > 0)
     : [];
+  const { savedServers, activeServerId } = migrateSavedServers(
+    {
+      savedServers: raw.savedServers,
+      activeServerId: raw.activeServerId,
+      serverUrl: raw.serverUrl,
+      recentHosts,
+      lastSeenSeq: raw.lastSeenSeq,
+    },
+    DEFAULT_URL,
+  );
+  const activeProfile = savedServers.find((p) => p.id === activeServerId) ?? savedServers[0]!;
   const merged: Prefs = {
     ...DEFAULT_PREFS,
     ...raw,
+    savedServers,
+    activeServerId,
+    serverUrl: activeProfile.url,
     recentHosts,
     reactions: normalizeReactionsPrefs(raw.reactions),
   };
@@ -132,7 +147,13 @@ export function loadPrefs(tauriRuntime = isTauri()): Prefs {
   if (tauriRuntime) {
     return { ...merged, token: "" };
   }
-  return merged;
+  // In browser mode, migrate any legacy single token into the isolated per-server map
+  // and immediately scrub the duplicate plaintext copy from `pitchfork.desktop.prefs`.
+  if (typeof raw.token === "string" && raw.token.trim().length > 0) {
+    migrateBrowserLegacyToken(activeServerId, raw.token);
+    savePrefs({ ...merged, token: "" }, false);
+  }
+  return { ...merged, token: "" };
 }
 
 export function addRecentHost(recentHosts: readonly string[], rawUrl: string): string[] {
@@ -144,10 +165,15 @@ export function addRecentHost(recentHosts: readonly string[], rawUrl: string): s
   );
 }
 
-export function savePrefs(prefs: Prefs, tauriRuntime = isTauri()): void {
+/**
+ * Persists desktop preferences. Bearer tokens are NEVER stored inside
+ * `pitchfork.desktop.prefs` — they live strictly in macOS Keychain (Tauri)
+ * or the isolated per-profile `pitchfork.desktop.serverTokens` map (browser).
+ */
+export function savePrefs(prefs: Prefs, _tauriRuntime = isTauri()): void {
   if (isEmbedRequest()) return;
   try {
-    const toStore: Prefs = tauriRuntime ? { ...prefs, token: "" } : prefs;
+    const toStore: Prefs = { ...prefs, token: "" };
     localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(toStore));
   } catch {
     // Storage can be unavailable in private contexts; prefs then last for the session.
@@ -157,14 +183,25 @@ export function savePrefs(prefs: Prefs, tauriRuntime = isTauri()): void {
 /**
  * Loads the bearer token for `serverUrl`. Inside Tauri, migrates any legacy plaintext
  * `token` from `localStorage` into macOS Keychain and scrubs it from `localStorage`.
+ * In browser mode, reads strictly from the isolated per-profile token map.
  */
 export async function hydratePrefsToken(
   prefs: Prefs,
   options: { tauriRuntime?: boolean; bridge?: SecretBridge } = {},
 ): Promise<string> {
   const tauriRuntime = options.tauriRuntime ?? isTauri();
-  if (isEmbedRequest()) return prefs.token;
-  if (!tauriRuntime) return prefs.token;
+  if (isEmbedRequest()) return "";
+  if (!tauriRuntime) {
+    const raw = readRawPrefs();
+    const legacyToken = typeof raw.token === "string" ? raw.token.trim() : "";
+    if (legacyToken) {
+      migrateBrowserLegacyToken(prefs.activeServerId, legacyToken);
+      savePrefs({ ...prefs, token: "" }, false);
+    }
+    return loadServerToken(prefs.activeServerId, prefs.serverUrl, {
+      tauriRuntime: false,
+    });
+  }
 
   const bridge = options.bridge ?? defaultSecretBridge;
   const account = normalizeDaemonUrl(prefs.serverUrl);
@@ -203,16 +240,18 @@ export async function hydratePrefsToken(
 /**
  * Persists a bearer token for `serverUrl`. Inside Tauri, writes to macOS Keychain
  * (or deletes when empty) and guarantees no token is written to `localStorage`.
+ * In browser mode, writes strictly to the isolated per-server token map keyed by profile ID.
  */
 export async function saveConnectionSecrets(
   prefs: Prefs,
   serverUrl: string,
   token: string,
-  options: { tauriRuntime?: boolean; bridge?: SecretBridge } = {},
+  options: { tauriRuntime?: boolean; bridge?: SecretBridge; profileId?: string } = {},
 ): Promise<Prefs> {
   const tauriRuntime = options.tauriRuntime ?? isTauri();
   const nextUrl = serverUrl.trim() || LOOPBACK_URL;
   const nextToken = token.trim();
+  const profileId = options.profileId ?? prefs.activeServerId;
   const nextPrefs: Prefs = { ...prefs, serverUrl: nextUrl, token: nextToken };
 
   if (tauriRuntime) {
@@ -227,6 +266,7 @@ export async function saveConnectionSecrets(
     return nextPrefs;
   }
 
-  savePrefs(nextPrefs, false);
+  await saveServerToken(profileId, nextUrl, nextToken, { tauriRuntime: false });
+  savePrefs({ ...nextPrefs, token: "" }, false);
   return nextPrefs;
 }
