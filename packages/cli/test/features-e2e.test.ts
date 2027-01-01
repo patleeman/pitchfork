@@ -106,8 +106,46 @@ describe("Hot reload, live multi-host fk-runner, human wiki/blobs, and WAL-safe 
   it("hot-reloads user extensions cleanly across versions without restarting fkd or losing built-ins", async () => {
     const dir = makeTempDir();
     const extDir = path.join(dir, "extensions");
-    fs.mkdirSync(extDir, { recursive: true });
-    const extFile = path.join(extDir, "demo.mjs");
+    const demoDir = path.join(extDir, "demo");
+    fs.mkdirSync(demoDir, { recursive: true });
+    const extFile = path.join(demoDir, "index.mjs");
+    const demoCapabilities = ["sqlite:local", "tools:mcp", "ui:slots"];
+
+    fs.writeFileSync(
+      path.join(demoDir, "pitchfork.json"),
+      JSON.stringify(
+        {
+          id: "demo",
+          name: "Demo",
+          version: "1.0.0",
+          description: "v1",
+          entry: "index.mjs",
+          capabilities: demoCapabilities,
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(extDir, "registry.json"),
+      JSON.stringify(
+        {
+          extensions: [
+            {
+              id: "demo",
+              version: "1.0.0",
+              enabled: true,
+              approved: true,
+              approvedCapabilities: demoCapabilities,
+            },
+          ],
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
 
     fs.writeFileSync(
       extFile,

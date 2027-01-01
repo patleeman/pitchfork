@@ -615,11 +615,25 @@ describe("Wave 2 Backend APIs", () => {
                 {
                   message: {
                     content: JSON.stringify({
-                      ta: "none",
-                      r: nextRouting,
-                      ft: "Benchmark runner",
-                      c: 0.94,
-                      why: nextReason,
+                      answers: {
+                        project: {
+                          type: "choice",
+                          choice: "none",
+                          confidence: 0.94,
+                          probabilities: { none: 0.94 },
+                        },
+                        routing: {
+                          type: "choice",
+                          choice: nextRouting,
+                          confidence: 0.94,
+                          probabilities: {
+                            stay_main: nextRouting === "stay_main" ? 0.94 : 0.06,
+                            auto_fork: nextRouting === "auto_fork" ? 0.94 : 0.06,
+                          },
+                        },
+                      },
+                      forkTitle: "Benchmark runner",
+                      reason: nextReason,
                     }),
                   },
                 },
@@ -761,8 +775,8 @@ describe("Wave 2 Backend APIs", () => {
         expect(queueList.recentAutoForks.some((f) => f.threadId === r3.thread.id)).toBe(true);
 
         ws.close();
-        releaseBusy!();
       } finally {
+        releaseBusy?.();
         await cleanup();
         await new Promise<void>((resolve) => triageServer.close(() => resolve()));
       }

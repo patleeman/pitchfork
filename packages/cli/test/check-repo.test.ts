@@ -22,7 +22,7 @@ test("repo guard checks the index independently of working tree edits", () => {
     for (const file of ["tsconfig.json", "pnpm-workspace.yaml"]) {
       copyFileSync(path.join(root, file), path.join(cwd, file));
     }
-    for (const name of ["core", "providers", "wiki", "store", "runtime", "cli"]) {
+    for (const name of ["core", "providers", "wiki", "store", "sdk", "runtime", "cli"]) {
       const dir = `packages/${name}`;
       mkdirSync(path.join(cwd, dir), { recursive: true });
       for (const file of ["package.json", "tsconfig.json"]) {

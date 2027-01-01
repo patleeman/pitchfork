@@ -196,7 +196,21 @@ describe("Multi-client /api/ws streaming and server-owned queue REST routes", ()
         const finished = events.filter((e) => e["type"] === "turn_finished");
         return finished.length >= 2;
       };
-      await waitFor(() => hasAllTurnEvents(c2.events) && hasAllTurnEvents(c3.events));
+      const hasDrainedQueueEvent = (events: Record<string, unknown>[]) =>
+        events.some(
+          (e) =>
+            e["type"] === "queue_updated" &&
+            e["ownerId"] === "main" &&
+            Array.isArray(e["items"]) &&
+            e["items"].length === 0,
+        );
+      await waitFor(
+        () =>
+          hasAllTurnEvents(c2.events) &&
+          hasAllTurnEvents(c3.events) &&
+          hasDrainedQueueEvent(c2.events) &&
+          hasDrainedQueueEvent(c3.events),
+      );
 
       // Verify auto-drain preserved text, reasoningLevel, attachmentBlobs, and quotedText on turn #2.
       expect(seenMainInputs).toHaveLength(2);

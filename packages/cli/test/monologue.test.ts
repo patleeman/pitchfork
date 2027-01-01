@@ -4795,4 +4795,157 @@ describe("monologue_escalate_to_main R2 regression coverage", () => {
       await daemon.close();
     }
   });
+
+  it("advances linked topic lastReconciledAt when reconcileMonologueJobs settles jobs", async () => {
+    const dataDir = makeTmpDir("pf-mono-reconcile-topic-");
+    const t0 = Date.parse("2027-01-01T10:00:00.000Z");
+    const t1 = Date.parse("2027-01-01T11:30:00.000Z");
+    const daemon = await startTestDaemon({
+      dataDir,
+      extensions: [createTopicsExtension(), createMonologueExtension({ checkIntervalMs: 60_000 })],
+    });
+    try {
+      const topics = topicsStoreFor(daemon.runtime)!;
+      const mono = monologueControllerFor(daemon.runtime)!;
+      const ledger = daemon.runtime.store.ledger;
+      const mainCaller = {
+        ownerId: "main",
+        role: "supervisor" as const,
+        ownedWikiScopes: ["/"],
+      };
+
+      // Case 1: landed (ok) job advances lastReconciledAt on its linked topic.
+      const landedTopic = topics.upsertTopic({
+        title: "Landed Delegated",
+        ownershipMode: "delegated",
+        status: "active",
+      });
+      topics.markTopicReconciled(landedTopic.id, new Date(t0).toISOString());
+      const landedThread = await daemon.runtime.forkThread(mainCaller, {
+        title: "Landed worker",
+        goal: "Complete check",
+        role: "worker",
+        origin: "monologue_job",
+        prompt: "noop",
+        wikiPaths: [],
+      });
+      topics.linkThread(landedTopic.id, landedThread.id);
+      ledger.upsertMonologueJob({
+        jobKey: "reconcile-landed",
+        lastDispatchedAt: new Date(t0).toISOString(),
+        lastCompletedAt: null,
+        lastOutcome: null,
+        consecutiveFailures: 0,
+        activeThreadId: landedThread.id,
+        backoffUntil: null,
+        lastSummary: null,
+        updatedAt: new Date(t0).toISOString(),
+      });
+      // Still running/ready: reconcile must NOT advance lastReconciledAt yet.
+      mono.reconcileJobs(t1);
+      expect(topics.getTopic(landedTopic.id)?.lastReconciledAt).toBe(new Date(t0).toISOString());
+
+      ledger.updateThread(landedThread.id, { status: "landed", landSummary: "All green." });
+      mono.reconcileJobs(t1);
+      expect(topics.getTopic(landedTopic.id)?.lastReconciledAt).toBe(new Date(t1).toISOString());
+
+      // Case 2: landed review-failure job advances lastReconciledAt.
+      const reviewFailTopic = topics.upsertTopic({
+        title: "Review Fail Delegated",
+        ownershipMode: "delegated",
+        status: "active",
+      });
+      topics.markTopicReconciled(reviewFailTopic.id, new Date(t0).toISOString());
+      const reviewFailThread = await daemon.runtime.forkThread(mainCaller, {
+        title: "Review fail worker",
+        goal: "Review PR",
+        role: "worker",
+        origin: "monologue_job",
+        prompt: "noop",
+        wikiPaths: [],
+      });
+      topics.linkThread(reviewFailTopic.id, reviewFailThread.id);
+      ledger.upsertMonologueJob({
+        jobKey: "demo-review",
+        lastDispatchedAt: new Date(t0).toISOString(),
+        lastCompletedAt: null,
+        lastOutcome: null,
+        consecutiveFailures: 0,
+        activeThreadId: reviewFailThread.id,
+        backoffUntil: null,
+        lastSummary: null,
+        updatedAt: new Date(t0).toISOString(),
+      });
+      ledger.updateThread(reviewFailThread.id, {
+        status: "landed",
+        landSummary: "Verdict: FAIL",
+      });
+      mono.reconcileJobs(t1 + 1_000);
+      expect(topics.getTopic(reviewFailTopic.id)?.lastReconciledAt).toBe(
+        new Date(t1 + 1_000).toISOString(),
+      );
+
+      // Case 3: discarded/failed/interrupted job advances lastReconciledAt.
+      const discardedTopic = topics.upsertTopic({
+        title: "Discarded Delegated",
+        ownershipMode: "delegated",
+        status: "active",
+      });
+      topics.markTopicReconciled(discardedTopic.id, new Date(t0).toISOString());
+      const discardedThread = await daemon.runtime.forkThread(mainCaller, {
+        title: "Discarded worker",
+        goal: "Check",
+        role: "worker",
+        origin: "monologue_job",
+        prompt: "noop",
+        wikiPaths: [],
+      });
+      topics.linkThread(discardedTopic.id, discardedThread.id);
+      ledger.upsertMonologueJob({
+        jobKey: "reconcile-discarded",
+        lastDispatchedAt: new Date(t0).toISOString(),
+        lastCompletedAt: null,
+        lastOutcome: null,
+        consecutiveFailures: 0,
+        activeThreadId: discardedThread.id,
+        backoffUntil: null,
+        lastSummary: null,
+        updatedAt: new Date(t0).toISOString(),
+      });
+      ledger.updateThread(discardedThread.id, {
+        status: "discarded",
+        landSummary: "Aborted.",
+      });
+      mono.reconcileJobs(t1 + 2_000);
+      expect(topics.getTopic(discardedTopic.id)?.lastReconciledAt).toBe(
+        new Date(t1 + 2_000).toISOString(),
+      );
+
+      // Case 4: missing thread advances lastReconciledAt when linked to a topic.
+      const missingTopic = topics.upsertTopic({
+        title: "Missing Thread Delegated",
+        ownershipMode: "delegated",
+        status: "active",
+      });
+      topics.markTopicReconciled(missingTopic.id, new Date(t0).toISOString());
+      topics.linkThread(missingTopic.id, "thr_missing_reconcile_test");
+      ledger.upsertMonologueJob({
+        jobKey: "reconcile-missing",
+        lastDispatchedAt: new Date(t0).toISOString(),
+        lastCompletedAt: null,
+        lastOutcome: null,
+        consecutiveFailures: 0,
+        activeThreadId: "thr_missing_reconcile_test",
+        backoffUntil: null,
+        lastSummary: null,
+        updatedAt: new Date(t0).toISOString(),
+      });
+      mono.reconcileJobs(t1 + 3_000);
+      expect(topics.getTopic(missingTopic.id)?.lastReconciledAt).toBe(
+        new Date(t1 + 3_000).toISOString(),
+      );
+    } finally {
+      await daemon.close();
+    }
+  });
 });

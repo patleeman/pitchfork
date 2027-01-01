@@ -26,7 +26,7 @@ import type {
   PitchforkRuntime,
   RuntimeEvent,
 } from "@pitchfork/runtime";
-import { ProviderRegistry } from "@pitchfork/runtime";
+import { DecisionProviderRegistry, ProviderRegistry } from "@pitchfork/runtime";
 import { MockProviderAdapter } from "@pitchfork/runtime/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { closeDesigns, designsStoreFor } from "../src/extensions/designs.js";
@@ -109,6 +109,7 @@ function createHarnessApi(opts: {
   const hooks = new Map<string, (ctx: Record<string, unknown>) => unknown>();
   const services: ExtensionService[] = [];
   const listeners: Array<(ev: RuntimeEvent) => void> = [];
+  const decisionProviders = new DecisionProviderRegistry();
   const storeSettings: Record<string, unknown> = { ...(opts.settings ?? {}) };
   const entries = opts.ledgerEntries ?? [];
   const monologueJobs = new Map<string, Record<string, unknown>>();
@@ -223,6 +224,9 @@ function createHarnessApi(opts: {
     registerView: () => {},
     registerCommand: () => {},
     registerRoute: () => {},
+    decisionProviders,
+    registerDecisionProvider: (provider: Parameters<DecisionProviderRegistry["register"]>[0]) =>
+      decisionProviders.register(provider),
     registerInboxProvider: () => {},
     onEvent(handler: (ev: RuntimeEvent) => void) {
       listeners.push(handler);
@@ -374,12 +378,22 @@ describe("CLI extensions tech-debt regressions", () => {
             {
               message: {
                 content: JSON.stringify({
-                  ta: "match",
-                  tid: "top_1",
-                  r: "auto_fork",
-                  ft: "Parallel task",
-                  c: 0.99,
-                  why: "independent",
+                  answers: {
+                    project: {
+                      type: "choice",
+                      choice: "top_1",
+                      confidence: 0.99,
+                      probabilities: { top_1: 0.99, none: 0.01 },
+                    },
+                    routing: {
+                      type: "choice",
+                      choice: "auto_fork",
+                      confidence: 0.99,
+                      probabilities: { stay_main: 0.01, auto_fork: 0.99 },
+                    },
+                  },
+                  forkTitle: "Parallel task",
+                  reason: "independent",
                 }),
               },
             },
@@ -392,6 +406,7 @@ describe("CLI extensions tech-debt regressions", () => {
     const port = typeof addr === "object" && addr ? addr.port : 0;
 
     const deferredFork = createDeferred<ThreadRecord>();
+    const forkStarted = createDeferred<void>();
     const harness = createHarnessApi({
       dataDir,
       settings: {
@@ -402,7 +417,10 @@ describe("CLI extensions tech-debt regressions", () => {
         model: "mock-decider",
         minConfidence: 0.7,
       },
-      forkThread: () => deferredFork.promise,
+      forkThread: () => {
+        forkStarted.resolve();
+        return deferredFork.promise;
+      },
     });
 
     const linkThread = vi.fn();
@@ -434,7 +452,7 @@ describe("CLI extensions tech-debt regressions", () => {
         text: "Run a completely independent background task right now please",
         forceBusy: true,
       });
-      await new Promise((r) => setTimeout(r, 40));
+      await forkStarted.promise;
 
       const stopPromise = (async () => {
         for (const s of harness.services) await s.stop?.();

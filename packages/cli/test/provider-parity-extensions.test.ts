@@ -120,6 +120,12 @@ describe("Phase 1 extensions: prefix-cache hygiene, managed skills, and perModel
         expect(toolNames).not.toContain(retired);
       }
 
+      const skipRes = await fetch(`${daemon.baseUrl}/ext/onboarding/guided/skip`, {
+        method: "POST",
+        headers: { Authorization: "Bearer cache-tok" },
+      });
+      expect(skipRes.status).toBe(200);
+
       await client.sendMain("First turn before queue");
       const beforeQueue = seenMainConfigs[0]!;
       expect(beforeQueue.systemInstructions).not.toContain("# Global Task Queue");

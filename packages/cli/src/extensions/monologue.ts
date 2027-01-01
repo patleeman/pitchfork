@@ -2668,6 +2668,16 @@ export function createMonologueExtension(
         }> = [];
         let changed = false;
 
+        const reconcileLinkedTopic = (threadId: string): TopicRecord | null => {
+          if (threadId.startsWith("pending:")) return null;
+          const topicsStore = topicsStoreFor(api.runtime);
+          if (!topicsStore) return null;
+          const linked = topicsStore.findTopicForThread(threadId);
+          if (!linked) return null;
+          topicsStore.markTopicReconciled(linked.id, nowIso);
+          return linked;
+        };
+
         for (const row of currentRows) {
           const canonicalKey = normalizeMonologueLoopKey(row.loopKey ?? row.jobKey);
           if (!row.activeThreadId) {
@@ -2774,6 +2784,7 @@ export function createMonologueExtension(
             });
             if (next) {
               changed = true;
+              reconcileLinkedTopic(row.activeThreadId);
               updatedRows.push(next);
               if (shouldHalt) {
                 haltedLoopKeys.add(canonicalKey);
@@ -2831,10 +2842,10 @@ export function createMonologueExtension(
               });
               if (next) {
                 changed = true;
+                const linkedTopic = reconcileLinkedTopic(thr.id);
                 updatedRows.push(next);
                 if (shouldHalt) {
                   haltedLoopKeys.add(canonicalKey);
-                  const linkedTopic = topicsStoreFor(api.runtime)?.findTopicForThread(thr.id);
                   pendingHalts.push({
                     canonicalKey,
                     jobKey: row.jobKey,
@@ -2898,6 +2909,7 @@ export function createMonologueExtension(
             });
             if (next) {
               changed = true;
+              reconcileLinkedTopic(thr.id);
               if (genuineCompletion && prevLoopRounds > 0) {
                 for (const sib of getLoopGroupRows(canonicalKey)) {
                   if (sib.jobKey === row.jobKey || sib.activeThreadId || sib.haltedAt) continue;
@@ -2966,10 +2978,10 @@ export function createMonologueExtension(
             });
             if (next) {
               changed = true;
+              const linkedTopic = reconcileLinkedTopic(thr.id);
               updatedRows.push(next);
               if (shouldHalt) {
                 haltedLoopKeys.add(canonicalKey);
-                const linkedTopic = topicsStoreFor(api.runtime)?.findTopicForThread(thr.id);
                 pendingHalts.push({
                   canonicalKey,
                   jobKey: row.jobKey,
