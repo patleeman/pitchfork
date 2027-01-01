@@ -100,5 +100,13 @@ jobs:
           fi
           for spec in "${specs[@]}"; do
             "${quint[@]}" typecheck "$spec"
-            "${quint[@]}" run --max-steps=40 "$spec"
+            if grep -qE '^[[:space:]]*val[[:space:]]+allInvariants([[:space:]]*:[^=]+)?[[:space:]]*=' "$spec"; then
+              invariant="allInvariants"
+            elif grep -qE '^[[:space:]]*val[[:space:]]+invAll([[:space:]]*:[^=]+)?[[:space:]]*=' "$spec"; then
+              invariant="invAll"
+            else
+              echo "Missing top-level invariant (allInvariants or invAll) in $spec" >&2
+              exit 1
+            fi
+            "${quint[@]}" run --max-steps=40 --invariant="$invariant" "$spec"
           done
