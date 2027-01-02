@@ -14,12 +14,12 @@
 #
 # symbol<TAB>dir<TAB>cap
 css_hex_color	apps/desktop/src/styles/theme.css	8	# theme tokens only
-empty_catch	packages/cli/src	14
+empty_catch	packages/cli/src	13
 empty_catch	packages/providers/src	1
-empty_catch	packages/runtime/src	8
+empty_catch	packages/runtime/src	6
 empty_catch_block	apps/desktop/src	32
-empty_catch_block	packages/cli/src	109
+empty_catch_block	packages/cli/src	106
 empty_catch_block	packages/providers/src	16
-empty_catch_block	packages/runtime/src	28
+empty_catch_block	packages/runtime/src	26
 empty_catch_block	packages/store/src	4
 empty_catch_block	packages/wiki/src	1
