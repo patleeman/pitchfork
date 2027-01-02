@@ -4198,11 +4198,16 @@ impl App {
                 self.state.attention_error = None;
                 self.attention_open = false;
             }
-            // ack only for non-blocking notices
+            // ack for non-blocking notices; cancel/dismiss for secret and decision prompts.
+            // Approvals remain fail-closed (explicit allow/session/deny only).
             KeyCode::Char('x')
                 if plain
                     && items.get(sel).is_some_and(|i| {
-                        i.kind == pf_core::AttentionKind::Notice && !i.blocking
+                        (i.kind == pf_core::AttentionKind::Notice && !i.blocking)
+                            || matches!(
+                                i.kind,
+                                pf_core::AttentionKind::Secret | pf_core::AttentionKind::Decision
+                            )
                     }) =>
             {
                 let it = items[sel].clone();
@@ -4210,12 +4215,31 @@ impl App {
                     return;
                 }
                 self.state.attention_error = None;
+                let use_cancel = matches!(
+                    it.kind,
+                    pf_core::AttentionKind::Secret | pf_core::AttentionKind::Decision
+                );
                 if let Some(client) = self.client.clone() {
                     self.state.mark_attention_pending(&it.id);
                     let generation = client.current_generation();
                     let tx = self.action_tx.clone();
                     tokio::spawn(async move {
-                        match client.dismiss_attention(&it.id).await {
+                        let result = if use_cancel {
+                            client.cancel_attention(&it.id, None).await.and_then(|item| {
+                                if item.id != it.id
+                                    || item.status != pf_core::AttentionStatus::Cancelled
+                                {
+                                    return Err(pf_client::ClientError::Invalid(format!(
+                                        "unexpected cancel response for {}: got id={}, status={:?}",
+                                        it.id, item.id, item.status
+                                    )));
+                                }
+                                Ok(item)
+                            })
+                        } else {
+                            client.dismiss_attention(&it.id).await
+                        };
+                        match result {
                             Ok(item) => {
                                 let _ = tx.send(AsyncAction::AttentionResolved {
                                     generation,
@@ -4233,7 +4257,12 @@ impl App {
                     });
                 } else {
                     self.state.notify(
-                        "Offline: connect to a daemon to dismiss notices.".to_string(),
+                        if use_cancel {
+                            "Offline: connect to a daemon to cancel attention items."
+                        } else {
+                            "Offline: connect to a daemon to dismiss notices."
+                        }
+                        .to_string(),
                         ToastLevel::Info,
                     );
                 }
@@ -5162,5 +5191,247 @@ mod attention_tests {
         assert_eq!(captured[0].1, "/api/v1/attention/att_retry_1/action");
         assert_eq!(captured[0].2, "{}");
         assert!(app.state.open_attention_items().is_empty());
+    }
+
+    #[tokio::test]
+    async fn x_cancels_secret_and_blocking_decision_via_cancel_endpoint_and_ignores_approval() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let reqs = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let req_log = reqs.clone();
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let log = req_log.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let Ok(n) = sock.read(&mut buf).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let mut parts = raw.lines().next().unwrap_or("").split_whitespace();
+                    let method = parts.next().unwrap_or("").to_string();
+                    let path = parts.next().unwrap_or("").to_string();
+                    let body = raw
+                        .split_once("\r\n\r\n")
+                        .map(|(_, b)| b.to_string())
+                        .unwrap_or_default();
+                    log.lock().await.push((method, path.clone(), body));
+
+                    let resp_body = match path.as_str() {
+                        "/api/v1/attention/att_cancel_sec/cancel" => serde_json::json!({
+                            "item": {
+                                "id": "att_cancel_sec",
+                                "kind": "secret",
+                                "title": "Optional key",
+                                "status": "cancelled",
+                                "createdAt": "2026-01-01T00:01:00Z"
+                            }
+                        }),
+                        "/api/v1/attention/att_cancel_dec/cancel" => serde_json::json!({
+                            "item": {
+                                "id": "att_cancel_dec",
+                                "kind": "decision",
+                                "title": "Blocking pick",
+                                "status": "cancelled",
+                                "createdAt": "2026-01-01T00:02:00Z"
+                            }
+                        }),
+                        "/api/v1/attention/att_mismatch_id/cancel" => serde_json::json!({
+                            "item": {
+                                "id": "att_other_item",
+                                "kind": "decision",
+                                "title": "Wrong item",
+                                "status": "cancelled",
+                                "createdAt": "2026-01-01T00:03:00Z"
+                            }
+                        }),
+                        "/api/v1/attention/att_mismatch_status/cancel" => serde_json::json!({
+                            "item": {
+                                "id": "att_mismatch_status",
+                                "kind": "secret",
+                                "title": "Still open",
+                                "status": "open",
+                                "createdAt": "2026-01-01T00:04:00Z"
+                            }
+                        }),
+                        _ => serde_json::json!({ "error": "unexpected path" }),
+                    }
+                    .to_string();
+
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        resp_body.len(),
+                        resp_body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+
+        let mut app = demo();
+        app.client = Some(FkdClient::new(format!("http://{addr}"), None).expect("client"));
+        app.state.set_attention_snapshot(vec![
+            pf_core::AttentionItem {
+                id: "att_cancel_apr".into(),
+                kind: pf_core::AttentionKind::Approval,
+                title: "Approve deploy".into(),
+                blocking: true,
+                created_at: "2026-01-01T00:00:00Z".into(),
+                ..Default::default()
+            },
+            pf_core::AttentionItem {
+                id: "att_cancel_sec".into(),
+                kind: pf_core::AttentionKind::Secret,
+                title: "Optional key".into(),
+                created_at: "2026-01-01T00:01:00Z".into(),
+                ..Default::default()
+            },
+            pf_core::AttentionItem {
+                id: "att_cancel_dec".into(),
+                kind: pf_core::AttentionKind::Decision,
+                title: "Blocking pick".into(),
+                blocking: true,
+                created_at: "2026-01-01T00:02:00Z".into(),
+                ..Default::default()
+            },
+            pf_core::AttentionItem {
+                id: "att_mismatch_id".into(),
+                kind: pf_core::AttentionKind::Decision,
+                title: "Wrong id response".into(),
+                blocking: true,
+                created_at: "2026-01-01T00:03:00Z".into(),
+                ..Default::default()
+            },
+            pf_core::AttentionItem {
+                id: "att_mismatch_status".into(),
+                kind: pf_core::AttentionKind::Secret,
+                title: "Wrong status response".into(),
+                created_at: "2026-01-01T00:04:00Z".into(),
+                ..Default::default()
+            },
+        ]);
+        app.attention_open = true;
+
+        // Approval must ignore 'x'
+        let apr_idx = app
+            .state
+            .open_attention_items()
+            .iter()
+            .position(|i| i.id == "att_cancel_apr")
+            .expect("approval open");
+        app.attention_selected = apr_idx;
+        app.handle_attention_key(key(KeyCode::Char('x'), KeyModifiers::NONE));
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(reqs.lock().await.is_empty());
+
+        // Secret calls POST /api/v1/attention/att_cancel_sec/cancel
+        let sec_idx = app
+            .state
+            .open_attention_items()
+            .iter()
+            .position(|i| i.id == "att_cancel_sec")
+            .expect("secret open");
+        app.attention_selected = sec_idx;
+        app.handle_attention_key(key(KeyCode::Char('x'), KeyModifiers::NONE));
+        drain_one_action(&mut app).await;
+        {
+            let captured = reqs.lock().await;
+            assert_eq!(captured.len(), 1);
+            assert_eq!(captured[0].0, "POST");
+            assert_eq!(captured[0].1, "/api/v1/attention/att_cancel_sec/cancel");
+            assert_eq!(captured[0].2, "{}");
+        }
+        assert!(
+            app.state
+                .open_attention_items()
+                .iter()
+                .all(|i| i.id != "att_cancel_sec")
+        );
+        assert!(!app.state.attention_pending.contains("att_cancel_sec"));
+
+        // Blocking decision also calls /cancel
+        let dec_idx = app
+            .state
+            .open_attention_items()
+            .iter()
+            .position(|i| i.id == "att_cancel_dec")
+            .expect("decision still open");
+        app.attention_selected = dec_idx;
+        app.handle_attention_key(key(KeyCode::Char('x'), KeyModifiers::NONE));
+        drain_one_action(&mut app).await;
+        {
+            let captured = reqs.lock().await;
+            assert_eq!(captured.len(), 2);
+            assert_eq!(captured[1].1, "/api/v1/attention/att_cancel_dec/cancel");
+        }
+        assert!(
+            app.state
+                .open_attention_items()
+                .iter()
+                .all(|i| i.id != "att_cancel_dec")
+        );
+        assert!(!app.state.attention_pending.contains("att_cancel_dec"));
+
+        // Mismatched id response must fail closed and preserve local queue item
+        let mis_id_idx = app
+            .state
+            .open_attention_items()
+            .iter()
+            .position(|i| i.id == "att_mismatch_id")
+            .expect("mismatch_id open");
+        app.attention_selected = mis_id_idx;
+        app.handle_attention_key(key(KeyCode::Char('x'), KeyModifiers::NONE));
+        drain_one_action(&mut app).await;
+        assert!(
+            app.state
+                .open_attention_items()
+                .iter()
+                .any(|i| i.id == "att_mismatch_id")
+        );
+        assert!(!app.state.attention_pending.contains("att_mismatch_id"));
+        assert!(app.state.attention_error.is_some());
+
+        // Mismatched status response must fail closed and preserve local queue item
+        let mis_status_idx = app
+            .state
+            .open_attention_items()
+            .iter()
+            .position(|i| i.id == "att_mismatch_status")
+            .expect("mismatch_status open");
+        app.attention_selected = mis_status_idx;
+        app.handle_attention_key(key(KeyCode::Char('x'), KeyModifiers::NONE));
+        drain_one_action(&mut app).await;
+        assert!(
+            app.state
+                .open_attention_items()
+                .iter()
+                .any(|i| i.id == "att_mismatch_status")
+        );
+        assert!(!app.state.attention_pending.contains("att_mismatch_status"));
+        assert!(app.state.attention_error.is_some());
+
+        // Final queue retains approval + both rejected items; pending set is empty.
+        let remaining_ids: Vec<String> = app
+            .state
+            .open_attention_items()
+            .into_iter()
+            .map(|i| i.id)
+            .collect();
+        assert_eq!(remaining_ids.len(), 3);
+        assert!(remaining_ids.contains(&"att_cancel_apr".to_string()));
+        assert!(remaining_ids.contains(&"att_mismatch_id".to_string()));
+        assert!(remaining_ids.contains(&"att_mismatch_status".to_string()));
+        assert!(app.state.attention_pending.is_empty());
     }
 }

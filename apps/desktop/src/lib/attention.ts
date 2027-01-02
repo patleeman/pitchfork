@@ -23,6 +23,11 @@ export function canAck(item: Pick<AttentionItem, "kind" | "blocking">): boolean 
   return item.kind === "notice" || (item.kind === "decision" && !item.blocking);
 }
 
+/** `Cancel`/`Dismiss` is allowed for secret and decision prompts (approvals stay fail-closed). */
+export function canCancel(item: Pick<AttentionItem, "kind">): boolean {
+  return item.kind === "secret" || item.kind === "decision";
+}
+
 /** Discuss tether keeps approval/secret open; it resolves decision/notice. */
 export function discussResolves(item: Pick<AttentionItem, "kind">): boolean {
   return item.kind === "decision" || item.kind === "notice";

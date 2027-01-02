@@ -3168,6 +3168,49 @@ public final class PitchforkStore {
         }
     }
 
+    /// Cancels/dismisses an open `secret` or `decision` prompt via `/api/v1/attention/:id/cancel`.
+    /// Keeps `approval` gates fail-closed and never discards live or waiting threads.
+    @discardableResult
+    public func cancelAttention(id: String, reason: String? = nil) async -> Bool {
+        guard let item = attentionItems.first(where: { $0.id == id && $0.isOpen }),
+              item.allowsCancel else { return false }
+        let expectedGeneration = connectionGeneration
+        let expectedClient = client
+        busyAttentionIds.insert(id)
+        defer {
+            if isCurrentConnection(generation: expectedGeneration, client: expectedClient) {
+                busyAttentionIds.remove(id)
+            }
+        }
+        PitchforkHaptics.light()
+
+        let toast = item.kind == .secret ? "Cancelled" : "Dismissed"
+        if settings.demoMode {
+            let resolved = item.withResolved(
+                status: .cancelled,
+                resolution: AttentionResolution(reason: reason, actor: "human", method: "cancel")
+            )
+            removeOrResolveAttentionLocally(resolved, counts: nil)
+            showToast(toast)
+            return true
+        }
+        guard let client else {
+            showToast("Connect a daemon in Settings first")
+            return false
+        }
+        do {
+            let res = try await client.cancelAttention(id: id, reason: reason)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
+            removeOrResolveAttentionLocally(res.item, counts: res.counts)
+            showToast(toast)
+            return true
+        } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
+            showToast("\(item.kind == .secret ? "Cancel" : "Dismiss") failed: \(error.localizedDescription)")
+            return false
+        }
+    }
+
     @discardableResult
     public func triggerAttentionAction(id: String) async -> Bool {
         await performAttentionAction(id: id).ok

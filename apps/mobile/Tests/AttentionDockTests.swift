@@ -428,4 +428,53 @@ final class AttentionDockTests: XCTestCase {
         XCTAssertTrue(urlResult.ok)
         XCTAssertEqual(urlResult.effect, .openURL(URL(string: "https://example.com/docs")!))
     }
+
+    @MainActor
+    func testCancelAttentionSupportsSecretAndDecisionsAndKeepsApprovalsFailClosed() async {
+        let suite = "pitchfork.tests.attention-cancel.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = PitchforkStore(settings: AppSettings(defaults: defaults))
+        store.activateDemoMode(showBanner: false)
+
+        let secret = store.attentionItems.first { $0.kind == .secret }!
+        let decision = store.attentionItems.first { $0.kind == .decision }!
+        let approval = store.attentionItems.first { $0.kind == .approval }!
+        let notice = store.attentionItems.first { $0.kind == .notice }!
+
+        XCTAssertTrue(secret.allowsCancel)
+        XCTAssertTrue(decision.allowsCancel)
+        XCTAssertFalse(approval.allowsCancel)
+        XCTAssertFalse(notice.allowsCancel)
+
+        let blockingDecision = AttentionItem(
+            id: "att_dec_blocking",
+            kind: .decision,
+            title: "Blocking decision",
+            options: [AttentionOption(id: "yes", label: "Yes")],
+            blocking: true
+        )
+        XCTAssertTrue(blockingDecision.allowsCancel)
+        store.attentionItems.append(blockingDecision)
+
+        // Approval stays fail-closed
+        let aprCancelled = await store.cancelAttention(id: approval.id)
+        XCTAssertFalse(aprCancelled)
+        XCTAssertTrue(store.attentionItems.contains { $0.id == approval.id && $0.isOpen })
+
+        // Secret cancels cleanly
+        let secCancelled = await store.cancelAttention(id: secret.id, reason: "Not secret")
+        XCTAssertTrue(secCancelled)
+        XCTAssertFalse(store.attentionItems.contains { $0.id == secret.id })
+
+        // Non-blocking decision with options cancels cleanly
+        let decCancelled = await store.cancelAttention(id: decision.id)
+        XCTAssertTrue(decCancelled)
+        XCTAssertFalse(store.attentionItems.contains { $0.id == decision.id })
+
+        // Blocking decision with options cancels cleanly
+        let blockCancelled = await store.cancelAttention(id: blockingDecision.id)
+        XCTAssertTrue(blockCancelled)
+        XCTAssertFalse(store.attentionItems.contains { $0.id == blockingDecision.id })
+    }
 }

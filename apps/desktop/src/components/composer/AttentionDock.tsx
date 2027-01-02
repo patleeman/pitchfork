@@ -3,6 +3,7 @@ import { memo, useEffect, useState } from "react";
 import {
   attentionKindLabel,
   canAck,
+  canCancel,
   pruneSecretDrafts,
   resolveActiveAttentionIndex,
   sortAttentionItems,
@@ -18,6 +19,7 @@ export interface AttentionDockCallbacks {
     decision: "allow" | "allow_session" | "deny",
   ) => Promise<boolean> | boolean;
   onAck: (id: string) => Promise<boolean> | boolean;
+  onCancel: (id: string) => Promise<boolean> | boolean;
   onAction: (id: string) => Promise<boolean> | boolean;
   onSecret: (id: string, value: string) => Promise<boolean> | boolean;
   onDiscuss: (item: AttentionItem) => void;
@@ -50,7 +52,7 @@ export const AttentionDock = memo(function AttentionDock({
   // or new urgent arrivals never shift focus onto a different request mid-typing.
   const [activeId, setActiveId] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
   // Secret drafts keyed by stable item.id — never by array index, never in global store.
   const [secretDrafts, setSecretDrafts] = useState<Record<string, string>>({});
 
@@ -75,12 +77,29 @@ export const AttentionDock = memo(function AttentionDock({
     if (nextItem) setActiveId(nextItem.id);
   };
   const run = async (id: string, fn: () => Promise<boolean> | boolean) => {
-    setBusyId(id);
+    setBusyIds((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
     try {
       await fn();
     } finally {
-      setBusyId(null);
+      setBusyIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
     }
+  };
+  const clearSecretDraft = (targetId: string) => {
+    setSecretDrafts((d) => {
+      if (!(targetId in d)) return d;
+      const next = { ...d };
+      delete next[targetId];
+      return next;
+    });
   };
   const submitSecret = async () => {
     const targetId = current.id;
@@ -88,13 +107,14 @@ export const AttentionDock = memo(function AttentionDock({
     if (!value) return;
     // Clear the secret draft synchronously before awaiting so it is never held in memory
     // while the network request is in flight.
-    setSecretDrafts((d) => {
-      if (!(targetId in d)) return d;
-      const next = { ...d };
-      delete next[targetId];
-      return next;
-    });
+    clearSecretDraft(targetId);
     await run(targetId, () => cb.onSecret(targetId, value));
+  };
+  const cancelSecret = async () => {
+    const targetId = current.id;
+    // Clear any in-progress secret draft synchronously before cancelling.
+    clearSecretDraft(targetId);
+    await run(targetId, () => cb.onCancel(targetId));
   };
 
   return (
@@ -203,7 +223,7 @@ export const AttentionDock = memo(function AttentionDock({
               <button
                 key={`${current.id}:${opt.id}`}
                 type="button"
-                disabled={busyId === current.id}
+                disabled={busyIds.has(current.id)}
                 onClick={() =>
                   void run(current.id, () => cb.onAnswer(current.id, { optionId: opt.id }))
                 }
@@ -216,7 +236,7 @@ export const AttentionDock = memo(function AttentionDock({
             <>
               <button
                 type="button"
-                disabled={busyId === current.id}
+                disabled={busyIds.has(current.id)}
                 onClick={() => void run(current.id, () => cb.onApprove(current.id, "allow"))}
                 className={PRIMARY_BTN}
               >
@@ -224,7 +244,7 @@ export const AttentionDock = memo(function AttentionDock({
               </button>
               <button
                 type="button"
-                disabled={busyId === current.id}
+                disabled={busyIds.has(current.id)}
                 onClick={() =>
                   void run(current.id, () => cb.onApprove(current.id, "allow_session"))
                 }
@@ -234,7 +254,7 @@ export const AttentionDock = memo(function AttentionDock({
               </button>
               <button
                 type="button"
-                disabled={busyId === current.id}
+                disabled={busyIds.has(current.id)}
                 onClick={() => void run(current.id, () => cb.onApprove(current.id, "deny"))}
                 className={MUTED_BTN}
               >
@@ -276,7 +296,7 @@ export const AttentionDock = memo(function AttentionDock({
               />
               <button
                 type="submit"
-                disabled={busyId === current.id || !(secretDrafts[current.id] ?? "")}
+                disabled={busyIds.has(current.id) || !(secretDrafts[current.id] ?? "")}
                 className={PRIMARY_BTN}
               >
                 Save secret
@@ -286,28 +306,44 @@ export const AttentionDock = memo(function AttentionDock({
           {current.action && (
             <button
               type="button"
-              disabled={busyId === current.id}
+              disabled={busyIds.has(current.id)}
               onClick={() => void run(current.id, () => cb.onAction(current.id))}
               className={PRIMARY_BTN}
             >
               {current.action.label}
             </button>
           )}
-          {!hideDiscuss && (
-            <button type="button" onClick={() => cb.onDiscuss(current)} className={MUTED_BTN}>
-              <MessageSquare className="size-3.5" /> Discuss
-            </button>
-          )}
-          {canAck(current) && (
-            <button
-              type="button"
-              disabled={busyId === current.id}
-              onClick={() => void run(current.id, () => cb.onAck(current.id))}
-              className={QUIET_BTN}
-            >
-              Got it
-            </button>
-          )}
+          <div className="flex shrink-0 items-center gap-1.5">
+            {!hideDiscuss && (
+              <button type="button" onClick={() => cb.onDiscuss(current)} className={MUTED_BTN}>
+                <MessageSquare className="size-3.5" /> Discuss
+              </button>
+            )}
+            {canCancel(current) && (
+              <button
+                type="button"
+                disabled={busyIds.has(current.id)}
+                onClick={() =>
+                  void (current.kind === "secret"
+                    ? cancelSecret()
+                    : run(current.id, () => cb.onCancel(current.id)))
+                }
+                className={QUIET_BTN}
+              >
+                {current.kind === "secret" ? "Cancel" : "Dismiss"}
+              </button>
+            )}
+            {current.kind === "notice" && canAck(current) && (
+              <button
+                type="button"
+                disabled={busyIds.has(current.id)}
+                onClick={() => void run(current.id, () => cb.onAck(current.id))}
+                className={QUIET_BTN}
+              >
+                Got it
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </section>

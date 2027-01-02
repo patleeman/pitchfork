@@ -62,12 +62,16 @@ pub fn drawer_hints(item: &AttentionItem, is_pending: bool, in_secret_entry: boo
         ],
         AttentionKind::Decision => {
             if item.options.as_ref().is_some_and(|o| !o.is_empty()) {
-                vec!["1-4 choose".into(), "d discuss".into()]
+                vec!["1-4 choose".into(), "x dismiss".into(), "d discuss".into()]
             } else {
-                vec!["d discuss".into()]
+                vec!["x dismiss".into(), "d discuss".into()]
             }
         }
-        AttentionKind::Secret => vec!["s enter secret".into(), "d discuss".into()],
+        AttentionKind::Secret => vec![
+            "s enter secret".into(),
+            "x cancel".into(),
+            "d discuss".into(),
+        ],
         AttentionKind::Notice => {
             let mut v = Vec::new();
             if can_trigger_action(item) {
@@ -461,12 +465,12 @@ mod tests {
         }]);
         assert_eq!(
             drawer_hints(&decision, false, false),
-            "1-4 choose · d discuss"
+            "1-4 choose · x dismiss · d discuss"
         );
         let secret = mk("s", AttentionKind::Secret, "API key");
         assert_eq!(
             drawer_hints(&secret, false, false),
-            "s enter secret · d discuss"
+            "s enter secret · x cancel · d discuss"
         );
         let mut notice = mk("n", AttentionKind::Notice, "Retry");
         notice.action = Some(serde_json::json!({

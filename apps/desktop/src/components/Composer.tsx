@@ -25,6 +25,7 @@ import {
   api,
   approveAttention,
   attachFile,
+  cancelAttention,
   clearAttachments,
   clearAttentionDiscuss,
   clearReplyTo,
@@ -1966,6 +1967,7 @@ function InteractiveComposer() {
             onAnswer={(id, body) => answerAttention(id, body)}
             onApprove={(id, decision) => approveAttention(id, decision)}
             onAck={(id) => ackAttention(id)}
+            onCancel={(id) => cancelAttention(id)}
             onAction={(id) => runAttentionAction(id)}
             onSecret={(id, value) => submitAttentionSecret(id, value)}
             onDiscuss={handleDiscuss}

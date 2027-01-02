@@ -1377,7 +1377,7 @@ fn attention_drawer_shows_notice_custom_action_and_kind_hints() {
     app.attention_selected = 0; // Secret sorts first
     let mut term = Terminal::new(TestBackend::new(80, 24)).expect("term");
     app.draw(&mut term).expect("draw secret");
-    assert!(buffer_text(&term).contains("s enter secret · d discuss"));
+    assert!(buffer_text(&term).contains("s enter secret · x cancel · d discuss"));
 
     app.attention_selected = 1; // Notice with action
     let mut term2 = Terminal::new(TestBackend::new(80, 24)).expect("term2");

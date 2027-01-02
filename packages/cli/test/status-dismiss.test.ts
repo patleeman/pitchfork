@@ -243,4 +243,130 @@ describe("POST /api/v1/status/dismiss and enhanced inbox dismiss", () => {
       fs.rmSync(dataDir, { recursive: true, force: true });
     }
   });
+
+  it("supports POST /api/v1/attention/:id/cancel for secret and decision, rejects approval with 409, and leaves live threads running", async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pitchfork-att-cancel-"));
+    const apiToken = "cancel-secret";
+    const providers = new ProviderRegistry();
+    providers.register(new MockAdapter());
+
+    const daemon = await startPitchforkDaemon({
+      config: loadDaemonConfig({
+        dataDir,
+        host: "127.0.0.1",
+        port: 0,
+        apiToken,
+        defaultProvider: "mock",
+      }),
+      providers,
+    });
+    const headers = {
+      Authorization: `Bearer ${apiToken}`,
+      "Content-Type": "application/json",
+    };
+
+    try {
+      const runtime = daemon.runtime;
+      const store = runtime.store;
+
+      const liveThread = store.ledger.createThread({
+        parentId: "main",
+        rootAncestorId: "main",
+        depth: 1,
+        forkRef: "ent_cancel_http",
+        role: "worker",
+        title: "Active worker",
+        goal: "Must not be discarded on attention cancel",
+        status: "active",
+        host: "local",
+        wikiCommit: runtime.wiki.getHeadCommit(),
+        wikiPaths: ["/root.md"],
+        involvement: "check-in",
+        logPath: path.join(dataDir, "threads", "thr_cancel_http.jsonl"),
+        createdAt: new Date().toISOString(),
+      });
+
+      const secret = runtime.createAttention({
+        kind: "secret",
+        source: "ask_human",
+        threadId: liveThread.id,
+        title: "Phone number",
+        secretMeta: { name: "BETA_PHONE", injectThreads: false },
+        blocking: false,
+      }).item;
+
+      const decision = runtime.createAttention({
+        kind: "decision",
+        source: "ask_human",
+        threadId: liveThread.id,
+        title: "Pick target branch",
+        options: [{ id: "main", label: "main" }],
+        blocking: true,
+      }).item;
+
+      const approval = runtime.createAttention({
+        kind: "approval",
+        source: "ask_human",
+        threadId: liveThread.id,
+        title: "Force push?",
+        blocking: true,
+      }).item;
+
+      const secRes = await fetch(
+        `${daemon.baseUrl}/api/v1/attention/${encodeURIComponent(secret.id)}/cancel`,
+        { method: "POST", headers, body: JSON.stringify({ reason: "Not secret" }) },
+      );
+      expect(secRes.status).toBe(200);
+      const secJson = (await secRes.json()) as {
+        item: { status: string; resolution: { actor: string; method: string; reason?: string } };
+      };
+      expect(secJson.item.status).toBe("cancelled");
+      expect(secJson.item.resolution).toMatchObject({
+        actor: "human",
+        method: "cancel",
+        reason: "Not secret",
+      });
+
+      const decRes = await fetch(
+        `${daemon.baseUrl}/api/v1/attention/${encodeURIComponent(decision.id)}/cancel`,
+        { method: "POST", headers, body: JSON.stringify({}) },
+      );
+      expect(decRes.status).toBe(200);
+      expect(((await decRes.json()) as { item: { status: string } }).item.status).toBe("cancelled");
+
+      const aprRes = await fetch(
+        `${daemon.baseUrl}/api/v1/attention/${encodeURIComponent(approval.id)}/cancel`,
+        { method: "POST", headers, body: JSON.stringify({}) },
+      );
+      expect(aprRes.status).toBe(409);
+      expect(store.ledger.getAttentionItem(approval.id)?.status).toBe("open");
+      expect(store.ledger.getThread(liveThread.id)?.status).toBe("active");
+
+      // Validation: reject non-string and oversized (>500 char) reason with HTTP 400 without resolving.
+      const extraDecision = runtime.createAttention({
+        kind: "decision",
+        source: "ask_human",
+        threadId: liveThread.id,
+        title: "Keep open on bad reason",
+        blocking: false,
+      }).item;
+
+      const badTypeRes = await fetch(
+        `${daemon.baseUrl}/api/v1/attention/${encodeURIComponent(extraDecision.id)}/cancel`,
+        { method: "POST", headers, body: JSON.stringify({ reason: 123 }) },
+      );
+      expect(badTypeRes.status).toBe(400);
+      expect(store.ledger.getAttentionItem(extraDecision.id)?.status).toBe("open");
+
+      const tooLongRes = await fetch(
+        `${daemon.baseUrl}/api/v1/attention/${encodeURIComponent(extraDecision.id)}/cancel`,
+        { method: "POST", headers, body: JSON.stringify({ reason: "x".repeat(501) }) },
+      );
+      expect(tooLongRes.status).toBe(400);
+      expect(store.ledger.getAttentionItem(extraDecision.id)?.status).toBe("open");
+    } finally {
+      await daemon.close();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
 });

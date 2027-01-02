@@ -5017,7 +5017,11 @@ export class PitchforkRuntime {
         if (apr.request["kind"] === "user_question") {
           const answerText =
             this.#formatAttentionAnswerText(existing, resolution) ||
-            (status === "acknowledged" ? "Acknowledged" : "Dismissed");
+            (status === "acknowledged"
+              ? "Acknowledged"
+              : status === "cancelled" && resolution?.reason
+                ? `Cancelled: ${resolution.reason}`
+                : "Dismissed");
           response = {
             kind: "user_question",
             answers: [answerText],
@@ -5144,6 +5148,38 @@ export class PitchforkRuntime {
     return this.resolveAttention(id, "acknowledged", {
       actor: input?.actor ?? "human",
       method: input?.method ?? "ack",
+    });
+  }
+
+  /**
+   * Cancels/dismisses an open `secret`, `decision` (blocking or non-blocking), or `notice` item.
+   * Keeps `approval` gates fail-closed (throws AttentionConflictError / 409) and never discards
+   * live or waiting threads.
+   */
+  async cancelAttention(
+    id: string,
+    input?: { readonly reason?: string; readonly actor?: string; readonly method?: string },
+  ): Promise<AttentionItem> {
+    if (input?.reason !== undefined) {
+      if (typeof input.reason !== "string") {
+        throw new Error("reason must be a string");
+      }
+      if (input.reason.length > 500) {
+        throw new Error("reason must be at most 500 characters");
+      }
+    }
+    const existing = this.store.ledger.getAttentionItem(id);
+    if (!existing) throw new Error(`Attention item not found: ${id}`);
+    if (existing.kind === "approval") {
+      throw new AttentionConflictError(
+        "Cannot cancel an approval item; explicit allow, allow_session, or deny is required.",
+      );
+    }
+    const reason = input?.reason?.trim();
+    return this.resolveAttention(id, "cancelled", {
+      ...(reason ? { reason } : {}),
+      actor: input?.actor ?? "human",
+      method: input?.method ?? "cancel",
     });
   }
 

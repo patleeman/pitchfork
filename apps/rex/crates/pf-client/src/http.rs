@@ -552,6 +552,25 @@ impl FkdClient {
             .await?;
         serde_json::from_value(v.get("item").cloned().unwrap_or(v)).map_err(ClientError::Json)
     }
+    /// Cancel/dismiss an open `secret` or `decision` (or `notice`) via `/cancel`.
+    /// Approvals stay fail-closed (daemon returns HTTP 409).
+    pub async fn cancel_attention(
+        &self,
+        id: &str,
+        reason: Option<&str>,
+    ) -> Result<AttentionItem, ClientError> {
+        let body = match reason.map(str::trim).filter(|r| !r.is_empty()) {
+            Some(r) => serde_json::json!({ "reason": r }),
+            None => serde_json::json!({}),
+        };
+        let v: serde_json::Value = self
+            .post_json(
+                &format!("/api/v1/attention/{}/cancel", encode_segment(id)),
+                &body,
+            )
+            .await?;
+        serde_json::from_value(v.get("item").cloned().unwrap_or(v)).map_err(ClientError::Json)
+    }
 
     pub async fn approvals(&self, status: Option<&str>) -> Result<ApprovalsResponse, ClientError> {
         let qs = status

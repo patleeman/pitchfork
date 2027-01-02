@@ -217,6 +217,7 @@ describe("mobile narrow viewport layout helpers", () => {
         onAnswer: () => true,
         onApprove: () => true,
         onAck: () => true,
+        onCancel: () => true,
         onAction: () => true,
         onSecret: () => true,
         onDiscuss: () => {},

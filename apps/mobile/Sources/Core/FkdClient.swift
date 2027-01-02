@@ -700,6 +700,18 @@ public final class FkdClient: Sendable {
         return try decoder.decode(AttentionMutationResponse.self, from: data)
     }
 
+    /// Cancels/dismisses an open `secret`, `decision`, or `notice` via `/api/v1/attention/:id/cancel`.
+    /// Approvals stay fail-closed on the daemon (HTTP 409).
+    public func cancelAttention(id: String, reason: String? = nil) async throws -> AttentionMutationResponse {
+        let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        var body: [String: Any] = [:]
+        if let reason = reason?.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty {
+            body["reason"] = reason
+        }
+        let data = try await postRaw("/api/v1/attention/\(enc)/cancel", body: body)
+        return try decoder.decode(AttentionMutationResponse.self, from: data)
+    }
+
     public func triggerAttentionAction(id: String) async throws -> AttentionMutationResponse {
         let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
         let data = try await postRaw("/api/v1/attention/\(enc)/action", body: [:])

@@ -624,4 +624,129 @@ describe("Attention reply & legacy user_question wakeups", () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("cancels secret, blocking decision, non-blocking decision, and notice cleanly; rejects approvals (409) and never discards live threads", async () => {
+    const dir = makeTempDir();
+    const { runtime, store, calls } = makeRuntime(dir);
+    try {
+      // 1. Secret item cancels with status 'cancelled', actor 'human', method 'cancel'
+      const secretRes = await runtime.askHuman(mainClaims, {
+        kind: "secret",
+        title: "Optional phone number",
+        secret: { name: "CONTACT_PHONE", injectThreads: false },
+      });
+      const cancelledSecret = await runtime.cancelAttention(secretRes.attention!.id, {
+        reason: "Not a secret",
+      });
+      expect(cancelledSecret.status).toBe("cancelled");
+      expect(cancelledSecret.resolution).toMatchObject({
+        actor: "human",
+        method: "cancel",
+        reason: "Not a secret",
+      });
+
+      // 2. Blocking decision with live waiter unblocks cleanly without discarding thread
+      const workerThread = store.ledger.createThread({
+        parentId: "main",
+        rootAncestorId: "main",
+        depth: 1,
+        forkRef: "ent_cancel_test",
+        role: "worker",
+        title: "Live worker waiting on decision",
+        goal: "Test cancel invariant",
+        status: "active",
+        host: "local",
+        wikiCommit: runtime.wiki.getHeadCommit(),
+        wikiPaths: ["/root.md"],
+        involvement: "check-in",
+        logPath: path.join(dir, "threads", "thr_cancel_test.jsonl"),
+        createdAt: new Date().toISOString(),
+      });
+      const blockingPromise = runtime.askHuman(
+        { ownerId: workerThread.id, role: "supervisor", ownedWikiScopes: ["/"] },
+        {
+          kind: "decision",
+          title: "Choose deploy window?",
+          options: [
+            { id: "now", label: "Now" },
+            { id: "later", label: "Later" },
+          ],
+          blocking: true,
+        },
+      );
+      await Promise.resolve();
+      const blockingItem = store.ledger
+        .listAttentionItems({ status: "open" })
+        .find((i) => i.title === "Choose deploy window?")!;
+      expect(blockingItem.blocking).toBe(true);
+      const cancelledBlocking = await runtime.cancelAttention(blockingItem.id);
+      expect(cancelledBlocking.status).toBe("cancelled");
+      expect(cancelledBlocking.resolution).toMatchObject({ actor: "human", method: "cancel" });
+
+      const unblocked = await blockingPromise;
+      expect(unblocked.response).toEqual({
+        kind: "user_question",
+        answers: ["Dismissed"],
+        freeText: "Dismissed",
+      });
+      expect(store.ledger.getThread(workerThread.id)?.status).not.toBe("discarded");
+
+      // 3. Non-blocking decision and notice cancel cleanly without waking Main
+      const nonBlocking = runtime.createAttention({
+        kind: "decision",
+        source: "ask_directive",
+        threadId: "main",
+        title: "Optional refactor?",
+        blocking: false,
+      }).item;
+      expect((await runtime.cancelAttention(nonBlocking.id)).status).toBe("cancelled");
+
+      const notice = runtime.createAttention({
+        kind: "notice",
+        source: "monologue",
+        threadId: "main",
+        title: "Sweep paused",
+        blocking: false,
+      }).item;
+      expect((await runtime.cancelAttention(notice.id)).status).toBe("cancelled");
+
+      // 4. Approval gates remain strictly fail-closed
+      const approval = runtime.createAttention({
+        kind: "approval",
+        source: "ask_human",
+        threadId: "main",
+        title: "Approve destructive push?",
+        blocking: true,
+      }).item;
+      await expect(runtime.cancelAttention(approval.id)).rejects.toMatchObject({
+        name: "AttentionConflictError",
+        status: 409,
+      });
+      expect(store.ledger.getAttentionItem(approval.id)?.status).toBe("open");
+
+      // 5. Invalid reason (non-string or >500 chars) rejects before mutating state
+      const guarded = runtime.createAttention({
+        kind: "decision",
+        source: "ask_human",
+        threadId: "main",
+        title: "Validation target",
+        blocking: false,
+      }).item;
+      await expect(
+        runtime.cancelAttention(guarded.id, { reason: 42 as unknown as string }),
+      ).rejects.toThrow(/reason must be a string/i);
+      expect(store.ledger.getAttentionItem(guarded.id)?.status).toBe("open");
+      await expect(
+        runtime.cancelAttention(guarded.id, { reason: "a".repeat(501) }),
+      ).rejects.toThrow(/at most 500/i);
+      expect(store.ledger.getAttentionItem(guarded.id)?.status).toBe("open");
+
+      await new Promise((r) => setTimeout(r, 40));
+      expect(calls).toHaveLength(0);
+    } finally {
+      await runtime.shutdown();
+      store.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

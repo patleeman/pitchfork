@@ -17,6 +17,7 @@ import { handleEvent } from "../src/lib/app/turns-deltas";
 import {
   applyAttentionEvent,
   canAck,
+  canCancel,
   pruneSecretDrafts,
   resolveActiveAttentionIndex,
   sortAttentionItems,
@@ -60,6 +61,7 @@ const cbs = {
   onAnswer: vi.fn(async () => true),
   onApprove: vi.fn(async () => true),
   onAck: vi.fn(async () => true),
+  onCancel: vi.fn(async () => true),
   onAction: vi.fn(async () => true),
   onSecret: vi.fn(async () => true),
   onDiscuss: vi.fn(),
@@ -108,7 +110,23 @@ describe("AttentionDock", () => {
     );
     expect(decision).toContain("Ship it");
     expect(decision).toContain("bg-foreground");
-    expect(decision).toContain("Got it");
+    expect(decision).toContain("Dismiss");
+    expect(decision).not.toContain("Got it");
+    const blockingDecision = renderToStaticMarkup(
+      createElement(AttentionDock, {
+        items: [
+          item({
+            kind: "decision",
+            title: "Blocking pick",
+            blocking: true,
+            options: [{ id: "yes", label: "Yes" }],
+          }),
+        ],
+        ...cbs,
+      }),
+    );
+    expect(blockingDecision).toContain("Dismiss");
+    expect(blockingDecision).not.toContain("Got it");
     const approval = renderToStaticMarkup(
       createElement(AttentionDock, {
         items: [item({ kind: "approval", title: "Gate", blocking: true })],
@@ -120,6 +138,8 @@ describe("AttentionDock", () => {
     expect(approval).toContain("Deny");
     expect(approval).toContain("bg-foreground");
     expect(approval).not.toContain("Got it");
+    expect(approval).not.toContain("Dismiss");
+    expect(approval).not.toContain("Cancel");
     expect(approval).not.toContain("rounded-full");
     const notice = renderToStaticMarkup(
       createElement(AttentionDock, {
@@ -134,8 +154,15 @@ describe("AttentionDock", () => {
       }),
     );
     expect(notice).toContain("Resume");
+    expect(notice).toContain("Got it");
+    expect(notice).not.toContain("Dismiss");
     expect(canAck(item({ kind: "decision", blocking: true }))).toBe(false);
     expect(canAck(item({ kind: "notice" }))).toBe(true);
+    expect(canCancel(item({ kind: "secret" }))).toBe(true);
+    expect(canCancel(item({ kind: "decision", blocking: true }))).toBe(true);
+    expect(canCancel(item({ kind: "decision", blocking: false }))).toBe(true);
+    expect(canCancel(item({ kind: "approval" }))).toBe(false);
+    expect(canCancel(item({ kind: "notice" }))).toBe(false);
   });
 
   it("pins masked secret input by stable item id with min-w floor and prunes closed drafts", () => {
@@ -156,6 +183,7 @@ describe("AttentionDock", () => {
     expect(html).toContain('type="password"');
     expect(html).toContain("min-w-[160px]");
     expect(html).toContain("Save secret");
+    expect(html).toContain("Cancel");
 
     // Reordering / new urgent item arriving mid-secret-typing keeps activeId pinned.
     const before = sortAttentionItems([
@@ -316,6 +344,228 @@ describe("AttentionDock", () => {
 
     await runScenario("focus");
     await runScenario("change");
+  });
+
+  it("clears secretDrafts synchronously before awaiting onCancel", async () => {
+    type AnyProps = Record<string, unknown> & { children?: ReactNode };
+    const findNode = (
+      node: ReactNode,
+      pred: (el: ReactElement<AnyProps>) => boolean,
+    ): ReactElement<AnyProps> | null => {
+      if (Array.isArray(node)) {
+        for (const child of node) {
+          const hit = findNode(child, pred);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      if (!node || typeof node !== "object" || !("props" in node)) return null;
+      const el = node as ReactElement<AnyProps>;
+      if (pred(el)) return el;
+      return findNode(el.props.children, pred);
+    };
+
+    const states: unknown[] = [];
+    let hookIdx = 0;
+    const mockUseState = (initial: unknown) => {
+      const idx = hookIdx++;
+      if (!(idx in states)) states[idx] = typeof initial === "function" ? initial() : initial;
+      const setState = (next: unknown) => {
+        states[idx] =
+          typeof next === "function" ? (next as (prev: unknown) => unknown)(states[idx]) : next;
+      };
+      return [states[idx], setState] as const;
+    };
+
+    let draftSnapshotAtCancel: unknown = "unset";
+    let resolveCancel!: (v: boolean) => void;
+    const onCancel = vi.fn(() => {
+      draftSnapshotAtCancel = states[3];
+      return new Promise<boolean>((r) => {
+        resolveCancel = r;
+      });
+    });
+
+    vi.resetModules();
+    vi.doMock("react", async () => {
+      const actual = await vi.importActual<typeof import("react")>("react");
+      return {
+        ...actual,
+        memo: (fn: unknown) => fn,
+        useState: mockUseState,
+        useEffect: () => {},
+      };
+    });
+
+    try {
+      const mod = await import("../src/components/composer/AttentionDock");
+      const DockFn = mod.AttentionDock as unknown as (
+        props: Parameters<typeof AttentionDock>[0],
+      ) => ReactElement<AnyProps>;
+      const render = (items: AttentionItem[]) => {
+        hookIdx = 0;
+        return DockFn({ items, ...cbs, onCancel });
+      };
+      const secretItem = item({
+        id: "att_sec_cancel",
+        kind: "secret",
+        title: "Phone",
+        secretMeta: { name: "CONTACT_PHONE", injectThreads: false },
+      });
+
+      const tree1 = render([secretItem]);
+      const input = findNode(tree1, (el) => el.props["data-secret-input"] === "att_sec_cancel")!;
+      (input.props.onChange as (e: { target: { value: string } }) => void)({
+        target: { value: "super-sensitive-draft" },
+      });
+      expect(states[3]).toEqual({ att_sec_cancel: "super-sensitive-draft" });
+
+      const tree2 = render([secretItem]);
+      const cancelBtn = findNode(
+        tree2,
+        (el) => el.type === "button" && el.props.children === "Cancel",
+      )!;
+      (cancelBtn.props.onClick as () => void)();
+      expect(onCancel).toHaveBeenCalledWith("att_sec_cancel");
+      expect(draftSnapshotAtCancel).toEqual({});
+      expect(states[3]).toEqual({});
+      // Even if onCancel fails (returns false), the cleared secret draft stays empty.
+      resolveCancel(false);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(states[3]).toEqual({});
+    } finally {
+      vi.doUnmock("react");
+      vi.resetModules();
+    }
+  });
+
+  it("tracks busy state per item id so overlapping actions on two cards never clobber each other", async () => {
+    type AnyProps = Record<string, unknown> & { children?: ReactNode };
+    const findNode = (
+      node: ReactNode,
+      pred: (el: ReactElement<AnyProps>) => boolean,
+    ): ReactElement<AnyProps> | null => {
+      if (Array.isArray(node)) {
+        for (const child of node) {
+          const hit = findNode(child, pred);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      if (!node || typeof node !== "object" || !("props" in node)) return null;
+      const el = node as ReactElement<AnyProps>;
+      if (pred(el)) return el;
+      return findNode(el.props.children, pred);
+    };
+
+    const states: unknown[] = [];
+    let hookIdx = 0;
+    const mockUseState = (initial: unknown) => {
+      const idx = hookIdx++;
+      if (!(idx in states)) states[idx] = typeof initial === "function" ? initial() : initial;
+      const setState = (next: unknown) => {
+        states[idx] =
+          typeof next === "function" ? (next as (prev: unknown) => unknown)(states[idx]) : next;
+      };
+      return [states[idx], setState] as const;
+    };
+
+    const resolvers = new Map<string, (v: boolean) => void>();
+    const onCancel = vi.fn(
+      (id: string) =>
+        new Promise<boolean>((resolve) => {
+          resolvers.set(id, resolve);
+        }),
+    );
+
+    vi.resetModules();
+    vi.doMock("react", async () => {
+      const actual = await vi.importActual<typeof import("react")>("react");
+      return {
+        ...actual,
+        memo: (fn: unknown) => fn,
+        useState: mockUseState,
+        useEffect: () => {},
+      };
+    });
+
+    try {
+      const mod = await import("../src/components/composer/AttentionDock");
+      const DockFn = mod.AttentionDock as unknown as (
+        props: Parameters<typeof AttentionDock>[0],
+      ) => ReactElement<AnyProps>;
+      const render = (items: AttentionItem[]) => {
+        hookIdx = 0;
+        return DockFn({ items, ...cbs, onCancel });
+      };
+
+      const cardA = item({
+        id: "att_busy_a",
+        kind: "decision",
+        title: "First card",
+        createdAt: "2027-01-01T09:00:00.000Z",
+      });
+      const cardB = item({
+        id: "att_busy_b",
+        kind: "decision",
+        title: "Second card",
+        createdAt: "2027-01-01T10:00:00.000Z",
+      });
+
+      // Start Dismiss on card A.
+      const treeA1 = render([cardA, cardB]);
+      expect(treeA1.props["data-active-attention-id"]).toBe("att_busy_a");
+      const dismissA = findNode(
+        treeA1,
+        (el) => el.type === "button" && el.props.children === "Dismiss",
+      )!;
+      (dismissA.props.onClick as () => void)();
+      expect([...(states[2] as ReadonlySet<string>)]).toEqual(["att_busy_a"]);
+
+      // Step to card B and start Dismiss on card B while A is still pending.
+      const nextBtn = findNode(treeA1, (el) => el.props["aria-label"] === "Next item")!;
+      (nextBtn.props.onClick as () => void)();
+      const treeB1 = render([cardA, cardB]);
+      expect(treeB1.props["data-active-attention-id"]).toBe("att_busy_b");
+      const dismissB = findNode(
+        treeB1,
+        (el) => el.type === "button" && el.props.children === "Dismiss",
+      )!;
+      expect(dismissB.props.disabled).toBe(false);
+      (dismissB.props.onClick as () => void)();
+      expect(states[2]).toEqual(new Set(["att_busy_a", "att_busy_b"]));
+
+      // Resolve card B first: card A must stay busy!
+      resolvers.get("att_busy_b")!(true);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(states[2]).toEqual(new Set(["att_busy_a"]));
+
+      const treeB2 = render([cardA, cardB]);
+      expect(
+        findNode(treeB2, (el) => el.type === "button" && el.props.children === "Dismiss")!.props
+          .disabled,
+      ).toBe(false);
+
+      // Step back to card A: still disabled until A resolves.
+      const prevBtn = findNode(treeB2, (el) => el.props["aria-label"] === "Previous item")!;
+      (prevBtn.props.onClick as () => void)();
+      const treeA2 = render([cardA, cardB]);
+      expect(
+        findNode(treeA2, (el) => el.type === "button" && el.props.children === "Dismiss")!.props
+          .disabled,
+      ).toBe(true);
+
+      // Resolve card A: busy set becomes empty.
+      resolvers.get("att_busy_a")!(true);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect((states[2] as ReadonlySet<string>).size).toBe(0);
+    } finally {
+      vi.doUnmock("react");
+      vi.resetModules();
+    }
   });
 
   it("prevents stale reconnect snapshots from resurrecting resolutions even after >500 SSE events", async () => {
@@ -528,6 +778,7 @@ describe("demo attention backend", () => {
     await expect(client.attentionSecret(notice.id, "nope")).rejects.toThrow();
     await expect(client.attentionAck(approval.id)).rejects.toThrow();
     await expect(client.attentionAck(secret.id)).rejects.toThrow();
+    await expect(client.attentionCancel(approval.id)).rejects.toThrow();
 
     // Seeded anchor exists in ledger matching att_demo_approval
     const ledgerRes = await client.ledger({ limit: 500 });
@@ -588,5 +839,29 @@ describe("demo attention backend", () => {
       headers: [],
     });
     expect(legacyDismiss.status).toBe(404);
+  });
+
+  it("cancels secret and decision items cleanly in demo mode while rejecting approval cancellation", async () => {
+    const client = new FkdClient({
+      baseUrl: "http://demo",
+      transport: createDemoBackend().transport,
+    });
+    const snap = await client.attention();
+    const secret = snap.items.find((i) => i.kind === "secret")!;
+    const decision = snap.items.find((i) => i.kind === "decision")!;
+    const approval = snap.items.find((i) => i.kind === "approval")!;
+
+    const cancelledSecret = await client.attentionCancel(secret.id, "Not needed");
+    expect(cancelledSecret.item.status).toBe("cancelled");
+    expect(cancelledSecret.item.resolution).toMatchObject({
+      actor: "human",
+      method: "cancel",
+      reason: "Not needed",
+    });
+
+    const cancelledDecision = await client.attentionCancel(decision.id);
+    expect(cancelledDecision.item.status).toBe("cancelled");
+    await expect(client.attentionCancel(approval.id)).rejects.toThrow();
+    expect((await client.attention()).items.some((i) => i.id === approval.id)).toBe(true);
   });
 });

@@ -581,6 +581,12 @@ export class FkdClient {
       {},
     );
   }
+  attentionCancel(id: string, reason?: string) {
+    return this.post<AttentionMutationResult>(
+      `/api/v1/attention/${encodeURIComponent(id)}/cancel`,
+      reason ? { reason } : {},
+    );
+  }
   attentionAction(id: string) {
     return this.post<AttentionMutationResult>(
       `/api/v1/attention/${encodeURIComponent(id)}/action`,

@@ -463,6 +463,12 @@ export async function ackAttention(id: string) {
   if (res) settleAttention(res, gen);
   return res !== undefined && gen === connRef.connectGeneration;
 }
+export async function cancelAttention(id: string, reason?: string) {
+  const gen = connRef.connectGeneration;
+  const res = await attempt("Could not dismiss", () => api().attentionCancel(id, reason));
+  if (res) settleAttention(res, gen);
+  return res !== undefined && gen === connRef.connectGeneration;
+}
 export async function runAttentionAction(id: string) {
   const gen = connRef.connectGeneration;
   const res = await attempt("Could not run action", () => api().attentionAction(id));

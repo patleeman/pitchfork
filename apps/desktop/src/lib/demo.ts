@@ -3015,7 +3015,7 @@ Select any sentence in this document to trigger the **floating selection bubble 
       }
 
       const demoAttMatch =
-        /^\/api\/v1\/attention\/([^/]+)\/(answer|approve|ack|action|secret)$/.exec(p);
+        /^\/api\/v1\/attention\/([^/]+)\/(answer|approve|ack|action|secret|cancel)$/.exec(p);
       if (demoAttMatch && req.method === "POST") {
         const id = decodeURIComponent(demoAttMatch[1] ?? "");
         const op = demoAttMatch[2] ?? "";
@@ -3037,6 +3037,9 @@ Select any sentence in this document to trigger the **floating selection bubble 
         if (op === "ack" && !canAck(target)) {
           return json({ error: "cannot ack" }, 409);
         }
+        if (op === "cancel" && target.kind === "approval") {
+          return json({ error: "cannot cancel approval" }, 409);
+        }
         if ((op === "secret" && typeof body.value !== "string") || (op === "secret" && !body.value))
           return json({ error: "value is required" }, 400);
         const statusMap: Record<string, AttentionItem["status"]> = {
@@ -3045,10 +3048,24 @@ Select any sentence in this document to trigger the **floating selection bubble 
           ack: "acknowledged",
           action: "acknowledged",
           secret: "fulfilled",
+          cancel: "cancelled",
         };
+        const cancelReason =
+          op === "cancel" && typeof body.reason === "string" && body.reason.trim()
+            ? body.reason.trim()
+            : undefined;
         const resolved: AttentionItem = {
           ...target,
           status: statusMap[op] ?? "acknowledged",
+          ...(op === "cancel"
+            ? {
+                resolution: {
+                  actor: "human",
+                  method: "cancel",
+                  ...(cancelReason ? { reason: cancelReason } : {}),
+                },
+              }
+            : {}),
           resolvedAt: nowIso(0),
           updatedAt: nowIso(0),
         };

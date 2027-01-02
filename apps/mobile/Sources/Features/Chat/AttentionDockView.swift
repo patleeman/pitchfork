@@ -270,12 +270,13 @@ public struct AttentionDockView: View {
     @ViewBuilder
     private func dockActionRow(item: AttentionItem) -> some View {
         let isBusy = store.busyAttentionIds.contains(item.id)
+        let isFolded = posture == .folded
 
         switch item.kind {
         case .secret:
-            HStack(spacing: 6) {
+            HStack(spacing: isFolded ? 5 : 6) {
                 SecureField(
-                    "Paste secret value…",
+                    isFolded ? "Secret value…" : "Paste secret value…",
                     text: secretBinding(for: item.id)
                 )
                 .id(item.id)
@@ -284,8 +285,8 @@ public struct AttentionDockView: View {
                 .autocorrectionDisabled()
                 .font(.caption)
                 .foregroundStyle(palette.ink)
-                .padding(.horizontal, 10)
-                .frame(minHeight: 40)
+                .padding(.horizontal, isFolded ? 8 : 10)
+                .frame(minWidth: isFolded ? 104 : 140, minHeight: 40)
                 .background(palette.surface, in: RoundedRectangle(cornerRadius: PitchforkMetrics.radiusXS, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: PitchforkMetrics.radiusXS, style: .continuous)
@@ -298,18 +299,40 @@ public struct AttentionDockView: View {
                     label: "Save",
                     style: .primary,
                     disabled: isBusy || (secretDrafts[item.id] ?? "").isEmpty,
-                    accessibilityId: "attention-secret-save"
+                    accessibilityId: "attention-secret-save",
+                    horizontalPadding: isFolded ? 9 : 12
                 ) {
                     submitSecret(for: item.id)
                 }
 
+                if isFolded {
+                    dockIconButton(
+                        systemImage: "bubble.left",
+                        accessibilityLabel: "Discuss",
+                        disabled: isBusy,
+                        accessibilityId: "attention-discuss"
+                    ) {
+                        onDiscuss(item)
+                    }
+                } else {
+                    dockButton(
+                        label: "Discuss",
+                        style: .subtle,
+                        disabled: isBusy,
+                        accessibilityId: "attention-discuss"
+                    ) {
+                        onDiscuss(item)
+                    }
+                }
+
                 dockButton(
-                    label: "Discuss",
+                    label: "Cancel",
                     style: .subtle,
                     disabled: isBusy,
-                    accessibilityId: "attention-discuss"
+                    accessibilityId: "attention-cancel",
+                    horizontalPadding: isFolded ? 8 : 10
                 ) {
-                    onDiscuss(item)
+                    cancelSecret(for: item.id)
                 }
             }
             .frame(minHeight: 44)
@@ -334,7 +357,6 @@ public struct AttentionDockView: View {
             .frame(minHeight: 44)
 
         case .decision:
-            let hasOptions = !(item.options?.isEmpty ?? true)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     if let options = item.options, !options.isEmpty {
@@ -348,10 +370,8 @@ public struct AttentionDockView: View {
                     dockButton(label: "Discuss", style: .subtle, disabled: isBusy, accessibilityId: "attention-discuss") {
                         onDiscuss(item)
                     }
-                    if item.allowsAck && !hasOptions {
-                        dockButton(label: "Got it", style: .subtle, disabled: isBusy, accessibilityId: "attention-ack") {
-                            Task { await store.ackAttention(id: item.id) }
-                        }
+                    dockButton(label: "Dismiss", style: .subtle, disabled: isBusy, accessibilityId: "attention-cancel") {
+                        Task { _ = await store.cancelAttention(id: item.id) }
                     }
                 }
             }
@@ -389,6 +409,12 @@ public struct AttentionDockView: View {
             get: { secretDrafts[itemId] ?? "" },
             set: { secretDrafts[itemId] = $0 }
         )
+    }
+
+    private func cancelSecret(for itemId: String) {
+        // Clear any in-progress draft immediately before sending the cancel request.
+        secretDrafts.removeValue(forKey: itemId)
+        Task { _ = await store.cancelAttention(id: itemId) }
     }
 
     private func submitSecret(for itemId: String) {
@@ -429,6 +455,7 @@ public struct AttentionDockView: View {
         style: DockButtonStyle,
         disabled: Bool,
         accessibilityId: String,
+        horizontalPadding: CGFloat? = nil,
         action: @escaping () -> Void
     ) -> some View {
         let bg: Color = {
@@ -458,6 +485,7 @@ public struct AttentionDockView: View {
             case .subtle: return palette.line
             }
         }()
+        let padX = horizontalPadding ?? (style == .subtle ? 10 : 12)
 
         return Button {
             guard !disabled else { return }
@@ -467,7 +495,7 @@ public struct AttentionDockView: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(fg)
                 .lineLimit(1)
-                .padding(.horizontal, style == .subtle ? 10 : 12)
+                .padding(.horizontal, padX)
                 .frame(minWidth: 44, minHeight: 36)
                 .background(bg, in: RoundedRectangle(cornerRadius: PitchforkMetrics.radiusXS, style: .continuous))
                 .overlay(
@@ -478,6 +506,35 @@ public struct AttentionDockView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier(accessibilityId)
+        .accessibilityValue(disabled ? "Disabled" : "")
+    }
+
+    private func dockIconButton(
+        systemImage: String,
+        accessibilityLabel: String,
+        disabled: Bool,
+        accessibilityId: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            guard !disabled else { return }
+            action()
+        } label: {
+            Image(systemName: systemImage)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(palette.inkSecondary)
+                .frame(minWidth: 40, minHeight: 36)
+                .background(Color.clear, in: RoundedRectangle(cornerRadius: PitchforkMetrics.radiusXS, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: PitchforkMetrics.radiusXS, style: .continuous)
+                        .strokeBorder(palette.line, lineWidth: 0.75)
+                )
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel)
         .accessibilityIdentifier(accessibilityId)
         .accessibilityValue(disabled ? "Disabled" : "")
     }
@@ -577,7 +634,6 @@ struct AttentionQueueSheet: View {
 
     private func expandedCard(_ item: AttentionItem) -> some View {
         let isBusy = store.busyAttentionIds.contains(item.id)
-        let hasOptions = !(item.options?.isEmpty ?? true)
         let saveDisabled = isBusy || (secretDrafts[item.id] ?? "").isEmpty
 
         return VStack(alignment: .leading, spacing: 10) {
@@ -695,7 +751,16 @@ struct AttentionQueueSheet: View {
                     onDiscuss(item)
                 }
 
-                if item.allowsAck && (item.kind != .decision || !hasOptions) {
+                if item.kind == .secret {
+                    sheetActionButton("Cancel", disabled: isBusy) {
+                        secretDrafts.removeValue(forKey: item.id)
+                        Task { _ = await store.cancelAttention(id: item.id) }
+                    }
+                } else if item.kind == .decision {
+                    sheetActionButton("Dismiss", disabled: isBusy) {
+                        Task { _ = await store.cancelAttention(id: item.id) }
+                    }
+                } else if item.kind == .notice && item.allowsAck {
                     sheetActionButton("Got it", disabled: isBusy) {
                         Task { _ = await store.ackAttention(id: item.id) }
                     }

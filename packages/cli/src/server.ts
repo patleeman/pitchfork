@@ -2072,7 +2072,7 @@ export async function startPitchforkDaemon(
     }
 
     const attActionMatch =
-      /^\/api\/v1\/attention\/([^/]+)\/(answer|approve|ack|action|secret)$/.exec(pathname);
+      /^\/api\/v1\/attention\/([^/]+)\/(answer|approve|ack|action|secret|cancel)$/.exec(pathname);
     if (method === "POST" && attActionMatch) {
       const id = decodeURIComponent(attActionMatch[1]!);
       if (!isAttentionId(id)) {
@@ -2120,6 +2120,24 @@ export async function startPitchforkDaemon(
         }
         if (op === "ack") {
           const item = await runtime.ackAttention(id);
+          sendJson(res, 200, { item, counts: store.ledger.countOpenAttentionByTopic() });
+          return;
+        }
+        if (op === "cancel") {
+          const rawReason = body["reason"];
+          if (rawReason !== undefined) {
+            if (typeof rawReason !== "string") {
+              throw new HttpApiError(400, "reason must be a string");
+            }
+            if (rawReason.length > 500) {
+              throw new HttpApiError(400, "reason must be at most 500 characters");
+            }
+          }
+          const reason =
+            typeof rawReason === "string" && rawReason.trim() ? rawReason.trim() : undefined;
+          const item = await runtime.cancelAttention(id, {
+            ...(reason ? { reason } : {}),
+          });
           sendJson(res, 200, { item, counts: store.ledger.countOpenAttentionByTopic() });
           return;
         }

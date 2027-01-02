@@ -210,6 +210,12 @@ public struct AttentionItem: Codable, Sendable, Identifiable, Equatable {
         }
     }
 
+    /// Secrets and decisions (blocking or non-blocking) can be cancelled/dismissed via `/cancel`.
+    /// Approvals stay fail-closed and require Allow / Allow session / Deny.
+    public var allowsCancel: Bool {
+        kind == .secret || kind == .decision
+    }
+
     /// Sending a `Discuss` tethered reply resolves `decision`/`notice`, keeping `approval`/`secret` open.
     public var discussResolvesItem: Bool {
         kind == .decision || kind == .notice
