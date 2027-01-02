@@ -84,14 +84,22 @@ export function createAccountPoolExtension(): PitchforkExtension {
           if (fd !== undefined) {
             try {
               fs.closeSync(fd);
-            } catch {
-              // ignore
+            } catch (closeErr) {
+              if ((closeErr as NodeJS.ErrnoException)?.code !== "EBADF") {
+                console.warn(
+                  `[account-pool] Failed closing temp vault fd for ${envVaultPath}: ${closeErr instanceof Error ? closeErr.message : String(closeErr)}`,
+                );
+              }
             }
           }
           try {
-            fs.unlinkSync(tmpPath);
-          } catch {
-            // ignore
+            fs.rmSync(tmpPath, { force: true });
+          } catch (unlinkErr) {
+            if ((unlinkErr as NodeJS.ErrnoException)?.code !== "ENOENT") {
+              console.warn(
+                `[account-pool] Failed removing temp vault ${tmpPath}: ${unlinkErr instanceof Error ? unlinkErr.message : String(unlinkErr)}`,
+              );
+            }
           }
           throw err;
         }

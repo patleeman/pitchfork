@@ -84,14 +84,22 @@ function writeAtomicSecureFile(
     if (fd !== undefined) {
       try {
         fs.closeSync(fd);
-      } catch {
-        // ignore
+      } catch (closeErr) {
+        if ((closeErr as NodeJS.ErrnoException)?.code !== "EBADF") {
+          console.warn(
+            `[secrets] Failed closing temp file fd for ${label}: ${closeErr instanceof Error ? closeErr.message : String(closeErr)}`,
+          );
+        }
       }
     }
     try {
-      fs.unlinkSync(tmpPath);
-    } catch {
-      // ignore
+      fs.rmSync(tmpPath, { force: true });
+    } catch (unlinkErr) {
+      if ((unlinkErr as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        console.warn(
+          `[secrets] Failed removing temp file ${tmpPath}: ${unlinkErr instanceof Error ? unlinkErr.message : String(unlinkErr)}`,
+        );
+      }
     }
     throw err;
   }
@@ -113,8 +121,12 @@ export function assertSafeRealDestination(candidatePath: string, originalLabel: 
     let realHome = home;
     try {
       realHome = fs.realpathSync(home);
-    } catch {
-      // fallback to raw home
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        console.warn(
+          `[secrets] Failed resolving real home directory '${home}': ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
     }
     for (const name of FORBIDDEN_HOME_SECRET_NAMES) {
       const blocked = path.join(realHome, name);

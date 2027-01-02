@@ -414,14 +414,22 @@ export function createPushNotificationsExtension(
           if (fd !== undefined) {
             try {
               fs.closeSync(fd);
-            } catch {
-              // ignore
+            } catch (closeErr) {
+              if ((closeErr as NodeJS.ErrnoException)?.code !== "EBADF") {
+                console.warn(
+                  `[push-notifications] Failed closing temp vault fd for ${apnsVaultPath}: ${closeErr instanceof Error ? closeErr.message : String(closeErr)}`,
+                );
+              }
             }
           }
           try {
-            fs.unlinkSync(tmpPath);
-          } catch {
-            // ignore
+            fs.rmSync(tmpPath, { force: true });
+          } catch (unlinkErr) {
+            if ((unlinkErr as NodeJS.ErrnoException)?.code !== "ENOENT") {
+              console.warn(
+                `[push-notifications] Failed removing temp vault ${tmpPath}: ${unlinkErr instanceof Error ? unlinkErr.message : String(unlinkErr)}`,
+              );
+            }
           }
           throw err;
         }

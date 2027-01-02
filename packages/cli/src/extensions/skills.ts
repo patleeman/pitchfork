@@ -90,8 +90,12 @@ export function assertSafeSkillSourcePath(
     let realHome = home;
     try {
       realHome = fs.realpathSync(home);
-    } catch {
-      // fallback to raw home
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        console.warn(
+          `[skills] Failed resolving real home directory '${home}': ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
     }
     const homeSensitivePrefixes = [
       path.join(realHome, ".ssh"),
@@ -117,8 +121,12 @@ export function assertSafeSkillSourcePath(
     let realDataDir = resolvedDataDir;
     try {
       realDataDir = fs.realpathSync(resolvedDataDir);
-    } catch {
-      // ignore
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        console.warn(
+          `[skills] Failed resolving real data directory '${resolvedDataDir}': ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
     }
     const blockedDataPaths = [
       path.join(realDataDir, "settings.json"),
