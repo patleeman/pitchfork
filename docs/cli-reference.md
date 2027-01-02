@@ -135,7 +135,7 @@ itself. See [Configuration](configuration.md) and
 ## Manage extensions
 
 ```sh
-fk ext|extensions list | install <dir> [--approve] | enable <id> | disable <id> | approve <id> | uninstall <id> | doctor | init <id> [--dir <path>] | view | action | run | reload
+fk ext|extensions list | new <name> [--dir <path>] [--template tool|view|provider|full] [--force] | install <dir> [--approve] | enable <id> | disable <id> | approve <id> | uninstall <id> | doctor | init <id> [--dir <path>] | view | action | run | reload
 ```
 
 `ext` (alias: `extensions`) manages installed extensions. `install` adds one from a
@@ -146,7 +146,7 @@ the extension setup. See [Extensions](extensions.md) and
 ## Run commands on remote hosts
 
 ```sh
-fk host list | exec <host> [--cwd <dir>] [--timeout <ms>] [--script <file|->] [-- <command...>]
+fk host list | exec <host> [--cwd <dir>] [--timeout <ms>|--timeout-ms <ms>] [--json] [--script <file|->] [-- <command...>]
 fk host sync <host> <localDir> <remoteDir> [--exclude <pattern>]... [--timeout <ms>]
 fk terminal run --host <host> [--cwd <dir>] [--timeout <ms>] [--script <file|->] [-- <command...>]
 ```
@@ -176,7 +176,7 @@ These names run built-in extensions:
 
 ```sh
 fk accounts | automations | backup | comms | concurrency | git | hosts | keep-awake
-fk mcp-servers | notify | onboard | pact | retries | routing | scheduled | secrets | skills
+fk mcp-servers | notify | onboard | pact | providers | retries | routing | scheduled | secrets | skills
 fk tailscale | tasks | topics | usage | workspaces
 ```
 

@@ -69,7 +69,7 @@ For a persistent default, edit `<dataDir>/settings.json`:
 }
 ```
 
-The Settings enum exposes `codex`, `antigravity`, `pi`, and `opencode` as persistent default choices. Use `--provider claude-code` or `--provider acp` for those registered adapters. The provider map itself accepts any non-empty provider ID. `enabled: false` removes that provider from automatic fallback; a remote `host:<provider>` ID also inherits a disabled base provider setting.
+The persistent `defaultProvider` enum comes from `BUILTIN_DEFAULT_PROVIDERS` (`packages/cli/src/settings.ts`): `claude-code`, `codex`, `antigravity`, `pi`, `opencode`, `acp`, and every built-in `KNOWN_ACP_AGENTS` id. The provider map itself accepts any non-empty provider ID. `enabled: false` removes that provider from automatic fallback; a remote `host:<provider>` ID also inherits a disabled base provider setting.
 
 ### What each setting does
 
@@ -126,7 +126,7 @@ It accepts Pi message records and generic role/text records, skips malformed JSO
 
 ## Remote providers
 
-`fk-runner` can host a real local adapter on another machine. Pitchfork's NDJSON frame protocol carries unary requests, streamed events, stream end markers, and disconnects over stdio, an SSH pipe, or a WebSocket. The same native adapter runs on the remote host; Pitchfork does not forward a reduced prompt through a replacement model.
+`fk-runner` can host supported local adapters on another machine (`pi`, `codex`, `antigravity`, and `opencode`). Pitchfork's NDJSON frame protocol carries unary requests, streamed events, stream end markers, and disconnects over stdio, an SSH pipe, or a WebSocket. The native adapter runs on the remote host without forwarding a reduced prompt through a replacement model; `claude-code` and ACP adapters must run locally on the daemon host.
 
 Configure an SSH host in `settings.json` with `sshTarget`, a provider list, and optional `runnerBin`:
 
@@ -224,7 +224,7 @@ fk routing delete <id>
 
 A rule can match role (`any`, `supervisor`, `worker`, or `reviewer`), a Wiki path prefix, and a title/goal pattern. A slash-delimited pattern is a case-insensitive regular expression; another pattern is a lowercase substring. Interactive forks bypass the hook.
 
-Explicit request values win. A provider rule is skipped if a different provider was explicitly requested or if that provider is disabled. A model is applied only when none was explicitly requested and the provider conditions pass. A host is applied only when no host was requested. The first matching rule supplies the overrides; rules do not stack.
+Explicit request values win. If a different provider was explicitly requested or the rule's provider is disabled, rule evaluation stops without overriding the request. A model is applied only when none was explicitly requested and the provider conditions pass. A host is applied only when no host was requested. The first matching rule supplies the overrides; rules do not stack.
 
 The supervisor-only MCP tools are `routing_list`, `routing_set`, and `routing_delete`.
 

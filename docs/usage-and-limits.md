@@ -75,6 +75,10 @@ Check `fk retries status` for the recent retry history. If retries
 repeat the same error, fix the cause first. Do not raise `max`
 until you confirm the error is transient.
 
+In `settings.json`, per-extension overrides live under
+`extensions.<id>.*` (for example `retryRateLimits`, `retryTransient`,
+`globalLimit`, `perHostLimit`, `perProviderLimit`, and `perModelLimits`).
+
 ## Concurrency limits
 
 The `concurrency-limit` extension caps how many Workers run at once.

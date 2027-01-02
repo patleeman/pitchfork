@@ -76,7 +76,8 @@ Verify every backup you plan to restore with `fk backup verify`.
    history, search, and Wiki contents.
 
 The archive omits `search.db` because it rebuilds from `ledger.db`
-and `threads/`. Rebuild it after restore:
+and `threads/`. Run this from a Pitchfork source checkout to rebuild it
+after restore:
 
 ```sh
 node --input-type=module - "${RESTORED:?set restored directory}" <<'JS'

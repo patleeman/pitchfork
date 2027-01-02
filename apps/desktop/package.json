@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "lint:ui": "node scripts/check-ui-primitives.mjs",
-    "check": "npm run lint:ui && npm run typecheck && npm run test",
+    "check": "pnpm run lint:ui && pnpm run typecheck && pnpm run test",
     "qa:visual": "node scripts/visual-qa.mjs",
     "test": "vitest run",
     "tauri": "tauri",

@@ -156,7 +156,7 @@ The notification translator handles thread start, turn start, text deltas, reaso
 | Stop                     | Closes the active event stream, attempts an interrupt, then terminates the app-server process group. |
 | Foreign or late response | Pending requests are resolved or rejected when the process exits; stale state is removed.            |
 
-An unexpected process exit before turn completion emits an error and a failed completion. It does not pretend that a closed pipe was a successful turn.
+An unexpected process exit before turn completion emits an error and a failed completion. It does not pretend that a closed pipe was a successful turn. On `item/completed`, a nonzero exit code other than `1` without `status: "failed"` is currently treated as `ok: true`.
 
 ## Provider-specific troubleshooting
 

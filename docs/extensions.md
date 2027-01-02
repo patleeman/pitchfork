@@ -96,6 +96,8 @@ In `setup(api)`, an extension can use:
 - `api.ai.register({ id, displayName, complete?, transcribe?, status? })` for helper AI services (`ai:register`, 5s text/status and 10s transcribe timeouts).
 - `api.net.fetch(url, init?)` for outbound HTTP(S) through Pitchfork's SSRF-checked proxy (`network:outbound`): blocks private, loopback, link-local, metadata IPv4/IPv6 ranges, pins DNS IPs against rebinding, validates redirects manually (max 5), and caps timeouts (30s) and response size (10 MiB).
 - `api.registerService` with `start()` and `stop()`.
+- `api.unregisterTool(name)`, `api.recheckHook("turn.before_dispatch")`, `api.onEvent(listener)`, and `api.emitUpdate(viewId?: string)` for dynamic lifecycle and live client updates.
+- `api.extensionId` and `api.dataDir` expose the extension's validated ID and isolated data directory.
 - `api.onHook(hook, handler, options?)` (`turn.before_dispatch`, `turn.after_finish`, `thread.before_fork`, `thread.before_land`, `thread.after_seal`, `hydration.extend`, `tool.before_call`). Trusted built-in policy hooks default to `failPolicy: "closed"`. External extensions default to `failPolicy: "open"` with per-hook timeouts and a per-extension circuit breaker (trips after 5 consecutive failures, routes an operational alert through Main first with a plain-English Attention Dock fallback if Main is unavailable or retries are exhausted, and resets on reload or re-enable).
 
 Manifest assets validated strictly before `import()`:
@@ -151,7 +153,7 @@ The daemon loads 32 built-in registrations in `packages/cli/src/extensions/built
 
 ## Automations
 
-Scripts receive `PITCHFORK_MCP_URL` and a scoped `PITCHFORK_MCP_TOKEN` revoked after the run. Agent runs use `batched`, `urgent`, or `silent` wake tiers. A silent Worker lands quietly only when its trimmed final message is exactly `[PASS]`. Check `fk automations runs <name>` for history. See [Automations](automations.md).
+Scripts receive `PITCHFORK_MCP_URL`, a scoped `PITCHFORK_MCP_TOKEN` (revoked after the run), `PITCHFORK_STATE_FILE`, and `PITCHFORK_SOCKET` when a Unix socket is active. Agent runs use `batched`, `urgent`, or `silent` wake tiers. A silent Worker lands quietly only when its trimmed final message is exactly `[PASS]`. Check `fk automations runs <name>` for history. See [Automations](automations.md).
 
 ## Next steps
 

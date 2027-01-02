@@ -12,7 +12,7 @@ Try the interactive demo and read the docs at **[pitchfork.work](https://pitchfo
 
 ## Quick start
 
-Requires Node.js `>= 24` and Git on macOS or Linux (`x86_64`).
+Requires Node.js `>= 24` and Git on macOS (`arm64`, `x86_64`) or Linux (`x86_64`, `arm64` for CLI and `fk-rex`; Desktop bundles ship for macOS `arm64` and Linux `x86_64`).
 
 ### Install a release
 

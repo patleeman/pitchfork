@@ -47,7 +47,7 @@ Follow these steps in order to install and verify Pitchfork on the user's machin
      `fk daemon start`
    - (Optional persistent background service: `fk daemon install`)
    - Verify the installation and running daemon:
-     `fk status`
+     `fk daemon status`
 
 5. Optional clients:
    - macOS Desktop app (direct `.dmg` download): https://pitchfork.work/download/macos

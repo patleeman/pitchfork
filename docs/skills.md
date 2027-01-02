@@ -63,8 +63,8 @@ bundle hash so providers pick up edits cleanly.
 Onboarding can scan local harnesses and import existing skills. The
 scan finds instruction files, skill files, and memory files on the
 machine. It shows what it found before importing anything. Import
-with `onboard_import_skill` or `fk onboard import <id>` after
-reviewing the list.
+with `onboard_import_skill`, `fk onboard import <id>`, or directly
+with `fk skills import <path> [slug]` after reviewing the list.
 
 Imported skills land as Wiki pages under `/skills/<slug>.md` for
 review. Vetting checks a local `SKILL.md` file for suspicious

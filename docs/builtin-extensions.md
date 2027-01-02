@@ -1,10 +1,14 @@
 # Built-in extensions
 
-The daemon loads 31 built-in extensions from `packages/cli/src/extensions/builtins.ts` before any local extension. They are always available and cannot be uninstalled. This page catalogs every built-in by group, with its verified `id`, purpose, MCP tools, CLI commands, and key runtime surfaces.
+The daemon loads 32 built-in extensions from `packages/cli/src/extensions/builtins.ts` before any local extension (31 unconditional plus conditional `createBuiltinProvidersExtension`). They are always available and cannot be uninstalled. This page catalogs every built-in by group, with its verified `id`, purpose, MCP tools, CLI commands, and key runtime surfaces.
 
 Registration order matters in two places: `account-pool` registers before `provider-retry` so account failover runs before backoff retry, and `hosts` registers last with its host tracker. File names differ from ids where noted: `git` is `git-tools.ts`, `mcp` is `mcp-bridge.ts`, `settings` is `settings-ext.ts`.
 
-## Providers and routing (4)
+## Providers and routing (5)
+
+- **`providers`** — Built-in coding harness adapters, ACP Registry browser, and managed CLI updater (registered conditionally when daemon provider deps are wired).
+  - **MCP:** None · **CLI:** `fk providers` (`list`, `browse`, `install`, `update`)
+  - **Surfaces:** Registers native and detected ACP provider adapters via `api.registerProvider`; provider catalog view.
 
 - **`account-pool`** — Pool multiple provider accounts and rotate automatically on rate limits.
   - **MCP:** `accounts_list` (supervisor only) · **CLI:** `fk accounts`

@@ -9,7 +9,8 @@ and verify backups before you restore.
 
 The POSIX `sh` installer downloads the release tarball for your OS and
 architecture, requires Node.js 24 or newer, and supports macOS
-(`arm64` / `x86_64`) and Linux (`x86_64`):
+(`arm64` / `x86_64`) and Linux (`x86_64` / `arm64` for CLI and `fk-rex`;
+Desktop bundles ship for macOS `arm64` and Linux `x86_64`):
 
 ```sh
 curl -fsSL https://github.com/patleeman/pitchfork/releases/latest/download/install.sh | sh
@@ -188,8 +189,9 @@ setting untouched. See [Wiki and Monologue](wiki-and-monologue.md).
 3. If present, clone the committed Wiki history with
    `git clone "$RESTORED/wiki.bundle" "$RESTORED/wiki"`. Restore
    external credentials separately.
-4. The archive omits `search.db`. Rebuild the FTS5 index offline, then
-   start `fkd` and verify history, search, and Wiki contents:
+4. The archive omits `search.db`. Rebuild the FTS5 index offline from
+   a Pitchfork source checkout, then start `fkd` and verify history,
+   search, and Wiki contents:
 
 ```sh
 node --input-type=module - "${RESTORED:?set restored directory}" <<'JS'

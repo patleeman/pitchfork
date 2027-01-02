@@ -41,7 +41,7 @@ install, setup, and verification commands.
 
 ## Install on macOS or Linux with the script
 
-Supported platforms: macOS (`arm64`, `x86_64`) and Linux (`x86_64`, `arm64`).
+Supported platforms: macOS (`arm64`, `x86_64`) and Linux (`x86_64`, `arm64` for CLI and `fk-rex`). Desktop bundles are published for macOS `arm64` and Linux `x86_64` only.
 
 If Node.js `>= 24` is already on your `PATH`, the script uses it. If Node
 is missing or older than 24, the script automatically downloads an

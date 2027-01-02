@@ -104,15 +104,15 @@ accept the risk, and only on a trusted network. See
 The `attention` section shapes the Inbox. Defaults come from
 the built-in set, so partial values merge with them.
 
-| Key                   | Default  | Meaning                                  |
-| --------------------- | -------- | ---------------------------------------- |
-| `maxPriority`         | `10`     | Highest priority shown in the Inbox      |
-| `pushGraceMs`         | `30000`  | Wait before pushing a notification       |
-| `rePresentCooldownMs` | `900000` | Delay before showing the same item again |
-| `idleDebounceMs`      | `4000`   | Delay before an idle item surfaces       |
-| `typingGraceMs`       | `8000`   | Grace period while you type              |
-| `maxBundleSize`       | `5`      | Max items bundled into one notice        |
-| `awayGapMs`           | none     | Gap that marks you as away               |
+| Key                   | Default  | Meaning                                                                                                             |
+| --------------------- | -------- | ------------------------------------------------------------------------------------------------------------------- |
+| `maxPriority`         | `10`     | Highest priority shown in the Inbox                                                                                 |
+| `pushGraceMs`         | `30000`  | Wait before pushing a notification                                                                                  |
+| `rePresentCooldownMs` | `900000` | Delay before showing the same item again                                                                            |
+| `idleDebounceMs`      | `4000`   | Delay before an idle item surfaces                                                                                  |
+| `typingGraceMs`       | `8000`   | Grace period while you type                                                                                         |
+| `maxBundleSize`       | `5`      | Max items bundled into one notice                                                                                   |
+| `awayGapMs`           | none     | Gap that marks you as away (accepted by runtime config; currently omitted from `settings.json` schema sanitization) |
 
 ## Triage settings
 

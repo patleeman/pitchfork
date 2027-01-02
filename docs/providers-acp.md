@@ -40,7 +40,7 @@ Use the generic provider explicitly:
 fk -p "Review the current change" --provider acp
 ```
 
-The persistent default-provider Settings enum does not include `acp`; use an explicit `--provider` for that adapter. To expose a custom or catalog agent as its own ID, register a dedicated adapter through an extension as shown above.
+The persistent `defaultProvider` Settings enum includes `acp` and every built-in `KNOWN_ACP_AGENTS` id (`packages/cli/src/settings.ts`). To expose a custom or uncurated catalog agent as its own ID, register a dedicated adapter through an extension as shown above.
 
 | Symptom                                | Check                                                                                | Action                                                                                                                       |
 | -------------------------------------- | ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
@@ -65,7 +65,7 @@ The persistent default-provider Settings enum does not include `acp`; use an exp
 | Initialize          | `initialize` with read/write filesystem client capabilities disabled and terminal disabled  |
 | New conversation    | `session/new` with cwd and MCP servers                                                      |
 | Resume              | `session/load` with the stored session ID                                                   |
-| Prompt              | `session/prompt` with one or more content blocks                                            |
+| Prompt              | `session/prompt` with one text content block                                                |
 | Interrupt           | `session/cancel` notification                                                               |
 | Updates             | `session/update` notifications translated to canonical events                               |
 | Stop                | Kill the managed process group after rejecting pending requests and cancelling interactions |

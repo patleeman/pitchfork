@@ -132,12 +132,12 @@ The file is written with mode `0600`, its temporary directory with mode `0700`, 
 
 The translator handles text deltas, thinking deltas, tool uses, tool results, usage, errors, and completion. Usage records input, output, cache-read, and cache-creation values. A resumed session ID is never overwritten by a foreign stream ID.
 
-| Operation | Behavior                                                                                                                                  |
-| --------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| Steer     | Queue-style `sendTurn`; no in-place injection into a running CLI turn.                                                                    |
-| Interrupt | Send `SIGINT` with a two-second grace period.                                                                                             |
-| Resume    | Require a native session ID matching an alphanumeric, underscore, or hyphen pattern and at most 128 characters after the first character. |
-| Stop      | Send `SIGINT` for an interrupt intent or `SIGTERM` for release, close the stream, and remove temporary state.                             |
+| Operation | Behavior                                                                                                           |
+| --------- | ------------------------------------------------------------------------------------------------------------------ |
+| Steer     | Queue-style `sendTurn`; no in-place injection into a running CLI turn.                                             |
+| Interrupt | Send `SIGINT` with a two-second grace period.                                                                      |
+| Resume    | Require a native session ID matching an alphanumeric, underscore, or hyphen pattern, 128 characters total maximum. |
+| Stop      | Send `SIGINT` for an interrupt intent or `SIGTERM` for release, close the stream, and remove temporary state.      |
 
 Malformed JSON lines are ignored with a warning. Error messages can produce auth, rate-limit, or stale-session recovery hints. Retryable transport errors are marked separately from permanent configuration errors.
 

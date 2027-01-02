@@ -16,10 +16,11 @@ fk automations run <name>
 ```
 
 Use `automation_create` from an agent when a task should repeat.
-Script automations receive `PITCHFORK_MCP_URL` and
-`PITCHFORK_MCP_TOKEN` in their environment. The token is short-lived
-and scoped to the run. Scripts call `fk mcp call` to trigger agents
-or read state. Agent automations wake an agent directly.
+Script automations receive `PITCHFORK_MCP_URL`, a short-lived scoped
+`PITCHFORK_MCP_TOKEN`, `PITCHFORK_STATE_FILE`, and `PITCHFORK_SOCKET`
+(when a Unix socket is active) in their environment. Scripts call
+`fk mcp call` to trigger agents or read state. Agent automations wake
+an agent directly.
 
 ## Wake tiers
 

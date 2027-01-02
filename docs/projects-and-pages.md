@@ -32,12 +32,13 @@ Ask for a Page when you want a record you can reopen:
 Agents use `pages_create` and `pages_edit` for this work. A Page is
 not a task list. It stores knowledge, not a queue of work.
 
-## Topics
+## Projects (Topics)
 
-A Topic ties a thread, Page, or Design to one goal. Topics keep
-related work together when Main delegates. Use a Topic when a Worker
-needs context from a Page or an earlier thread, and when you want
-results grouped by goal rather than by time.
+Projects and Topics are the same entity in Pitchfork (`TopicRecord`
+in the `topics` extension store, managed through `topics_*` tools and
+`fk topics`). A Project links related threads, Pages, Designs, a
+standing bar, and an ownership mode (`pairing` or `delegated`). Use
+Projects to keep related work grouped by goal rather than by time.
 
 ## Work with Pages
 
