@@ -26,7 +26,7 @@ import type {
   SettingsBackend,
   TasksSummary,
 } from "@pitchfork/core";
-import { normalizeAttentionOptions } from "@pitchfork/core";
+import { assertValidProviderAdapter, normalizeAttentionOptions } from "@pitchfork/core";
 import { DecisionProviderRegistry } from "./decision-providers.js";
 import type { PitchforkRuntime, RuntimeEventListener } from "./engine.js";
 import {
@@ -172,6 +172,7 @@ export interface ExtensionApi {
   registerService(service: ExtensionServiceHandle): void;
   registerRoute(route: ExtensionRouteRegistration): void;
   registerProvider(adapter: ProviderAdapter): void;
+  unregisterProvider(id: string): void;
   readonly decisionProviders: DecisionProviderRegistry;
   registerDecisionProvider(provider: DecisionModelProvider): { dispose: () => void };
   registerTasksSummaryProvider?(provider: ExtensionTasksSummaryProvider): void;
@@ -855,8 +856,21 @@ export class ExtensionHost {
         registerProvider: (adapter: ProviderAdapter) => {
           assertActive();
           requireCapability("providers", "registerProvider");
+          assertValidProviderAdapter(adapter, `extension '${extId}'`);
           this.#runtime.providers.register(adapter);
           rec.providerAdapters.push(adapter);
+        },
+        unregisterProvider: (id: string) => {
+          assertActive();
+          requireCapability("providers", "unregisterProvider");
+          const idx = rec.providerAdapters.findIndex((a) => a.id() === id);
+          if (idx < 0) {
+            throw new Error(`Provider '${id}' is not owned by extension '${extId}'`);
+          }
+          const [adapter] = rec.providerAdapters.splice(idx, 1);
+          if (adapter) {
+            this.#runtime.providers.unregisterInstance(adapter);
+          }
         },
         registerDecisionProvider: (provider: DecisionModelProvider) => {
           assertActive();
@@ -1188,6 +1202,7 @@ export class ExtensionHost {
             Array.from(rec.commands.values(), (c) => cloneAndFreezeValue(c.descriptor)),
           ),
           tools: Object.freeze(rec.tools.map((t) => cloneAndFreezeValue(t))),
+          providers: Object.freeze(rec.providerAdapters.map((a) => a.id())),
           decisionProviders: Object.freeze([...rec.decisionProviders]),
           routes: Object.freeze(
             rec.routes.map((r) =>

@@ -1,4 +1,5 @@
 import {
+  ArrowUpCircle,
   BookOpen,
   Check,
   ChevronDown,
@@ -9,6 +10,7 @@ import {
   Lock,
   Mic,
   Plug,
+  Plus,
   Puzzle,
   QrCode,
   RefreshCw,
@@ -20,6 +22,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ConnectionSettingsSection } from "../components/ConnectionSettingsSection";
 import { ExtensionsSettingsSection } from "../components/ExtensionsSettingsSection";
+import { ProviderCatalogSection } from "../components/ProviderCatalogSection";
 import { ThemeSettingsPanel } from "../components/ThemeSettingsPanel";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
@@ -34,7 +37,9 @@ import {
   loadModels,
   notify,
   openWiki,
+  refreshProviderCatalog,
   refreshProviders,
+  refreshProviderUpdates,
   refreshStatusBoard,
   saveConnection,
   setBenchSide,
@@ -900,6 +905,10 @@ export function SettingsTab(_props: TabProps) {
   const [savingRaw, setSavingRaw] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const [openLoginId, setOpenLoginId] = useState<string | null>(null);
+  const [catalogOpen, setCatalogOpen] = useState(false);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updatingProviderId, setUpdatingProviderId] = useState<string | null>(null);
+  const [providerUpdateErrors, setProviderUpdateErrors] = useState<Record<string, string>>({});
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const scrollContentRef = useRef<HTMLDivElement>(null);
@@ -924,6 +933,9 @@ export function SettingsTab(_props: TabProps) {
   const side = useStore(ui, (s) => s.side);
   const settingsSection = useStore(ui, (s) => s.settingsSection);
   const providers = useStore(data, (s) => s.providers);
+  const providerUpdates = useStore(data, (s) => s.providerUpdates);
+  const providerUpdateCount = useStore(data, (s) => s.providerUpdateCount);
+  const providerUpdatesError = useStore(data, (s) => s.providerUpdatesError);
   const models = useStore(data, (s) => s.models);
   const status = useStore(data, (s) => s.status);
   const settings = useStore(data, (s) => s.settings);
@@ -954,6 +966,81 @@ export function SettingsTab(_props: TabProps) {
   const providersConfig = useMemo(
     () => (settings?.providers as Record<string, Record<string, unknown>> | undefined) ?? {},
     [settings],
+  );
+  const updatesByProviderId = useMemo(() => {
+    const map: Record<
+      string,
+      {
+        latestVersion: string;
+        updateAvailable: boolean;
+        updateCommand: string;
+        agentPrompt: string;
+      }
+    > = {};
+    for (const u of providerUpdates) {
+      map[u.providerId] = {
+        latestVersion: u.latestVersion,
+        updateAvailable: u.updateAvailable,
+        updateCommand: u.updateCommand,
+        agentPrompt: u.agentPrompt,
+      };
+    }
+    return map;
+  }, [providerUpdates]);
+
+  const handleCheckProviderUpdates = useCallback(async () => {
+    setCheckingUpdates(true);
+    try {
+      await refreshProviders();
+      const res = await refreshProviderUpdates({ refresh: true, wait: true });
+      if (!res.ok) {
+        notify(res.error || "Could not check provider updates", "error");
+        return;
+      }
+      const count = data.get().providerUpdateCount;
+      notify(
+        count > 0
+          ? `${count} provider ${count === 1 ? "update" : "updates"} available`
+          : "All providers are up to date",
+        "info",
+      );
+    } finally {
+      setCheckingUpdates(false);
+    }
+  }, []);
+
+  const handleUpdateProvider = useCallback(
+    async (providerId: string) => {
+      if (updatingProviderId) return;
+      setUpdatingProviderId(providerId);
+      setProviderUpdateErrors((prev) => {
+        if (!(providerId in prev)) return prev;
+        const next = { ...prev };
+        delete next[providerId];
+        return next;
+      });
+      try {
+        const res = await api().updateProvider(providerId);
+        if (res.ok) {
+          notify(res.message, "info");
+          await Promise.all([
+            refreshProviders(),
+            refreshProviderUpdates({ refresh: true, wait: true }),
+            refreshProviderCatalog({ refresh: false }),
+          ]);
+        } else {
+          setProviderUpdateErrors((prev) => ({ ...prev, [providerId]: res.message }));
+          notify(res.message, "error");
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Update failed";
+        setProviderUpdateErrors((prev) => ({ ...prev, [providerId]: msg }));
+        notify(msg, "error");
+      } finally {
+        setUpdatingProviderId(null);
+      }
+    },
+    [updatingProviderId],
   );
 
   const initialTriageMode: TriageMode = useStore(data, (s) => {
@@ -2435,18 +2522,51 @@ export function SettingsTab(_props: TabProps) {
           {/* 4. Providers */}
           <div ref={providersRef} className="scroll-mt-4">
             <Surface level="raised" bordered="all" radius="lg" padding="md">
-              <div className="mb-3 flex items-center justify-between gap-2">
-                <h3 className="text-sm font-medium text-foreground">Providers</h3>
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => void refreshProviders()}
-                  title="Refresh provider status"
-                >
-                  <RefreshCw className="size-3" />
-                  <span>Refresh</span>
-                </Button>
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <h3 className="text-sm font-medium text-foreground">Providers</h3>
+                  {providerUpdateCount > 0 && (
+                    <span
+                      data-providers-update-summary=""
+                      className="text-[11px] font-medium text-[var(--sem-info)] tabular-nums"
+                    >
+                      {providerUpdateCount} {providerUpdateCount === 1 ? "update" : "updates"}{" "}
+                      available
+                    </span>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    disabled={checkingUpdates}
+                    onClick={() => void handleCheckProviderUpdates()}
+                    title="Refresh providers and check installed CLI versions for updates"
+                  >
+                    <RefreshCw className={cn("size-3", checkingUpdates && "animate-spin")} />
+                    <span>{checkingUpdates ? "Checking…" : "Check updates"}</span>
+                  </Button>
+                  <Button
+                    variant={catalogOpen ? "outline" : "ghost"}
+                    size="xs"
+                    data-add-provider-btn=""
+                    onClick={() => setCatalogOpen((cur) => !cur)}
+                    title="Browse native CLIs and ACP Registry"
+                  >
+                    <Plus className="size-3" />
+                    <span>Add provider</span>
+                  </Button>
+                </div>
               </div>
+
+              {providerUpdatesError && (
+                <div
+                  data-providers-update-error=""
+                  className="mb-2.5 rounded-md border border-border-seam bg-surface-recessed px-2.5 py-1.5 text-[11px] text-destructive-foreground"
+                >
+                  Could not check provider updates: {providerUpdatesError}
+                </div>
+              )}
 
               <div className="flex flex-col gap-2">
                 {providers.map((p) => {
@@ -2463,10 +2583,16 @@ export function SettingsTab(_props: TabProps) {
                   const isNotInstalled = badge.label === "Not installed";
                   const showLogin = openLoginId === p.id || badge.label === "Needs login";
                   const providerLabel = formatProviderLabel(p.id, p.displayName);
+                  const upd = updatesByProviderId[p.id];
+                  const hasUpdate = Boolean(p.updateAvailable || upd?.updateAvailable);
+                  const latestVer = p.latestVersion ?? upd?.latestVersion;
+                  const isUpdating = updatingProviderId === p.id;
+                  const updateError = providerUpdateErrors[p.id];
 
                   return (
                     <div
                       key={p.id}
+                      data-provider-row={p.id}
                       className="rounded-md border border-border-seam bg-background p-3"
                     >
                       <div className="flex flex-wrap items-center gap-2">
@@ -2475,12 +2601,32 @@ export function SettingsTab(_props: TabProps) {
                         </span>
                         <Badge variant={badge.variant}>{badge.label}</Badge>
                         {p.health.version && (
-                          <span className="font-mono text-[11px] text-subtle-foreground">
+                          <span className="font-mono text-[11px] text-subtle-foreground tabular-nums">
                             v{p.health.version}
+                            {hasUpdate && latestVer ? (
+                              <span className="ml-1 text-[var(--sem-info)]">→ v{latestVer}</span>
+                            ) : null}
                           </span>
                         )}
 
                         <div className="ml-auto flex items-center gap-2">
+                          {!isNotInstalled && hasUpdate && (
+                            <Button
+                              variant="default"
+                              size="xs"
+                              data-update-provider-btn={p.id}
+                              disabled={Boolean(updatingProviderId)}
+                              onClick={() => void handleUpdateProvider(p.id)}
+                            >
+                              {isUpdating ? (
+                                <RefreshCw className="size-3 animate-spin" />
+                              ) : (
+                                <ArrowUpCircle className="size-3" />
+                              )}
+                              <span>{isUpdating ? "Updating…" : "Update"}</span>
+                            </Button>
+                          )}
+
                           {!isNotInstalled && (
                             <Button
                               variant="ghost"
@@ -2517,6 +2663,12 @@ export function SettingsTab(_props: TabProps) {
                           </button>
                         </div>
                       </div>
+
+                      {updateError && (
+                        <div className="mt-2 rounded-md border border-border-seam bg-surface-recessed px-2.5 py-1.5 text-[11px] text-destructive-foreground">
+                          {updateError}
+                        </div>
+                      )}
 
                       {enabled && (
                         <div className="mt-2.5 flex flex-wrap items-center gap-2">
@@ -2597,6 +2749,13 @@ export function SettingsTab(_props: TabProps) {
                   </div>
                 )}
               </div>
+
+              {(catalogOpen || providers.length === 0) && (
+                <ProviderCatalogSection
+                  defaultFilter={providers.length > 0 ? "available" : "all"}
+                  onClose={providers.length > 0 ? () => setCatalogOpen(false) : undefined}
+                />
+              )}
             </Surface>
           </div>
 

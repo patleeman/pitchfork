@@ -16,6 +16,7 @@ import type {
   PageComment,
   PageDetail,
   PageRevision,
+  ProviderCatalogEntry,
   ProviderStatus,
   QueuedMessage,
   ServerEvent,
@@ -1580,12 +1581,16 @@ Select any sentence in this document to trigger the **floating selection bubble 
     {
       id: "codex",
       enabled: true,
+      latestVersion: "0.18.4",
+      updateAvailable: true,
       capabilities: { steerMode: "queue", reasoningLevels: ["medium", "high"] },
       health: { status: "ok", version: "0.18.0", authenticated: true },
     },
     {
       id: "opencode",
       enabled: true,
+      latestVersion: "0.9.8",
+      updateAvailable: true,
       capabilities: { steerMode: "queue", reasoningLevels: ["medium", "high"] },
       health: {
         status: "needs_auth",
@@ -1599,6 +1604,290 @@ Select any sentence in this document to trigger the **floating selection bubble 
       enabled: false,
       capabilities: { steerMode: "native", reasoningLevels: ["low", "medium", "high"] },
       health: { status: "ok", version: "1.9.2", authenticated: true },
+    },
+  ];
+
+  const catalogEntries: ProviderCatalogEntry[] = [
+    {
+      id: "claude",
+      displayName: "Claude Code",
+      kind: "native",
+      description: "Anthropic's native coding agent CLI with tool streaming and resume.",
+      binary: "claude",
+      featured: true,
+      source: "builtin",
+      installed: true,
+      enabled: true,
+      installedVersion: "2.1.4",
+      latestVersion: "2.1.4",
+      updateAvailable: false,
+      install: {
+        kind: "npm",
+        package: "@anthropic-ai/claude-code",
+        automatable: true,
+        displayCommand: "npm install -g @anthropic-ai/claude-code@latest",
+        url: "https://docs.anthropic.com/en/docs/claude-code",
+      },
+      loginCommand: "claude login",
+      agentPrompt:
+        "Install Claude Code for Pitchfork and verify it with fk setup. Recommended command: `npm install -g @anthropic-ai/claude-code@latest`.",
+    },
+    {
+      id: "codex",
+      displayName: "Codex",
+      kind: "native",
+      description: "OpenAI's Codex CLI coding harness with approval modes and resume.",
+      binary: "codex",
+      featured: true,
+      source: "builtin",
+      installed: true,
+      enabled: true,
+      installedVersion: "0.18.0",
+      latestVersion: "0.18.4",
+      updateAvailable: true,
+      install: {
+        kind: "npm",
+        package: "@openai/codex",
+        automatable: true,
+        displayCommand: "npm install -g @openai/codex@latest",
+        url: "https://developers.openai.com/codex/cli",
+      },
+      loginCommand: "codex login",
+      agentPrompt:
+        "Install Codex for Pitchfork and verify it with fk setup. Recommended command: `npm install -g @openai/codex@latest`.",
+    },
+    {
+      id: "antigravity",
+      displayName: "Antigravity",
+      kind: "native",
+      description: "Google Antigravity coding CLI with multi-model reasoning.",
+      binary: "agy",
+      featured: true,
+      source: "builtin",
+      installed: true,
+      enabled: true,
+      installedVersion: "2.4.1",
+      latestVersion: "2.4.1",
+      updateAvailable: false,
+      install: {
+        kind: "manual",
+        automatable: false,
+        displayCommand: "Install Antigravity from https://antigravity.google",
+        url: "https://antigravity.google",
+      },
+      loginCommand: "agy login",
+      agentPrompt:
+        "Install Antigravity for Pitchfork and verify it with fk setup. Official install docs: https://antigravity.google",
+    },
+    {
+      id: "opencode",
+      displayName: "OpenCode",
+      kind: "native",
+      description: "Open-source multi-provider coding CLI with flexible model routing.",
+      binary: "opencode",
+      featured: true,
+      source: "builtin",
+      installed: true,
+      enabled: true,
+      installedVersion: "0.9.3",
+      latestVersion: "0.9.8",
+      updateAvailable: true,
+      install: {
+        kind: "npm",
+        package: "opencode-ai",
+        automatable: true,
+        displayCommand: "npm install -g opencode-ai@latest",
+        url: "https://opencode.ai",
+      },
+      loginCommand: "opencode providers login",
+      agentPrompt:
+        "Install OpenCode for Pitchfork and verify it with fk setup. Recommended command: `npm install -g opencode-ai@latest`.",
+    },
+    {
+      id: "gemini",
+      displayName: "Gemini CLI",
+      kind: "acp",
+      description: "Google Gemini coding agent connected via the Agent Client Protocol.",
+      binary: "gemini",
+      featured: true,
+      source: "registry",
+      installed: false,
+      enabled: false,
+      latestVersion: "0.38.0",
+      updateAvailable: false,
+      license: "Apache-2.0",
+      install: {
+        kind: "npm",
+        package: "@google/gemini-cli",
+        automatable: true,
+        displayCommand: "npm install -g @google/gemini-cli@latest",
+        url: "https://github.com/google-gemini/gemini-cli",
+      },
+      loginCommand: "gemini --help",
+      agentPrompt:
+        "Install Gemini CLI for Pitchfork and verify it with fk setup. Recommended command: `npm install -g @google/gemini-cli@latest`.",
+    },
+    {
+      id: "github-copilot-cli",
+      displayName: "GitHub Copilot CLI",
+      kind: "acp",
+      description: "GitHub Copilot's autonomous CLI agent over ACP stdio.",
+      binary: "copilot",
+      featured: true,
+      source: "registry",
+      installed: false,
+      enabled: false,
+      latestVersion: "1.2.0",
+      updateAvailable: false,
+      license: "proprietary",
+      install: {
+        kind: "npm",
+        package: "@github/copilot",
+        automatable: true,
+        displayCommand: "npm install -g @github/copilot@latest",
+      },
+      loginCommand: "copilot --help",
+      agentPrompt:
+        "Install GitHub Copilot CLI for Pitchfork and verify it with fk setup. Recommended command: `npm install -g @github/copilot@latest`.",
+    },
+    {
+      id: "cursor",
+      displayName: "Cursor Agent",
+      kind: "acp",
+      description: "Cursor CLI coding agent over Agent Client Protocol.",
+      binary: "cursor-agent",
+      featured: true,
+      source: "registry",
+      installed: false,
+      enabled: false,
+      latestVersion: "2.1.0",
+      updateAvailable: false,
+      license: "proprietary",
+      install: {
+        kind: "manual",
+        automatable: false,
+        displayCommand: "Install Cursor Agent from https://cursor.com/cli",
+        url: "https://cursor.com/cli",
+      },
+      loginCommand: "cursor-agent --help",
+      agentPrompt:
+        "Install Cursor Agent for Pitchfork and verify it with fk setup. Official install docs: https://cursor.com/cli",
+    },
+    {
+      id: "goose",
+      displayName: "Goose",
+      kind: "acp",
+      description: "Open-source developer agent by Block with MCP and ACP support.",
+      binary: "goose",
+      featured: true,
+      source: "registry",
+      installed: false,
+      enabled: false,
+      latestVersion: "1.14.2",
+      updateAvailable: false,
+      license: "Apache-2.0",
+      install: {
+        kind: "manual",
+        automatable: false,
+        displayCommand: "Install Goose from https://block.github.io/goose",
+        url: "https://block.github.io/goose",
+      },
+      loginCommand: "goose --help",
+      agentPrompt:
+        "Install Goose for Pitchfork and verify it with fk setup. Official install docs: https://block.github.io/goose",
+    },
+    {
+      id: "auggie",
+      displayName: "Auggie CLI",
+      kind: "acp",
+      description: "Augment Code's software agent with deep codebase context engine.",
+      binary: "auggie",
+      featured: false,
+      source: "registry",
+      installed: false,
+      enabled: false,
+      latestVersion: "1.3.1",
+      updateAvailable: false,
+      license: "proprietary",
+      install: {
+        kind: "npm",
+        package: "@augmentcode/auggie",
+        automatable: true,
+        displayCommand: "npm install -g @augmentcode/auggie@latest",
+        url: "https://www.augmentcode.com/",
+      },
+      loginCommand: "auggie --help",
+      agentPrompt:
+        "Install Auggie CLI for Pitchfork and verify it with fk setup. Recommended command: `npm install -g @augmentcode/auggie@latest`.",
+    },
+    {
+      id: "qwen-code",
+      displayName: "Qwen Code",
+      kind: "acp",
+      description: "Alibaba Qwen Code agent CLI via ACP.",
+      binary: "qwen",
+      featured: true,
+      source: "registry",
+      installed: false,
+      enabled: false,
+      latestVersion: "0.14.0",
+      updateAvailable: false,
+      license: "Apache-2.0",
+      install: {
+        kind: "npm",
+        package: "@qwen-code/qwen-code",
+        automatable: true,
+        displayCommand: "npm install -g @qwen-code/qwen-code@latest",
+      },
+      loginCommand: "qwen --help",
+      agentPrompt:
+        "Install Qwen Code for Pitchfork and verify it with fk setup. Recommended command: `npm install -g @qwen-code/qwen-code@latest`.",
+    },
+    {
+      id: "kimi-code",
+      displayName: "Kimi Code",
+      kind: "acp",
+      description: "Moonshot AI Kimi coding CLI via uvx and ACP.",
+      binary: "kimi",
+      featured: false,
+      source: "registry",
+      installed: false,
+      enabled: false,
+      latestVersion: "0.9.0",
+      updateAvailable: false,
+      license: "MIT",
+      install: {
+        kind: "uvx",
+        package: "kimi-cli",
+        automatable: true,
+        displayCommand: "uv tool install kimi-cli",
+      },
+      loginCommand: "kimi --help",
+      agentPrompt:
+        "Install Kimi Code for Pitchfork and verify it with fk setup. Recommended command: `uv tool install kimi-cli`.",
+    },
+    {
+      id: "amp-acp",
+      displayName: "Amp",
+      kind: "acp",
+      description: "ACP wrapper for Amp coding agent.",
+      binary: "amp-acp",
+      featured: false,
+      source: "registry",
+      installed: false,
+      enabled: false,
+      latestVersion: "0.15.0",
+      updateAvailable: false,
+      license: "Apache-2.0",
+      install: {
+        kind: "manual",
+        automatable: false,
+        displayCommand: "Download Amp ACP release from GitHub",
+        url: "https://github.com/tao12345666333/amp-acp",
+      },
+      loginCommand: "amp-acp --help",
+      agentPrompt:
+        "Install Amp for Pitchfork and verify it with fk setup. Official install docs: https://github.com/tao12345666333/amp-acp",
     },
   ];
 
@@ -2816,6 +3105,116 @@ Select any sentence in this document to trigger the **floating selection bubble 
       }
 
       if (p === "/api/v1/providers") return json({ providers });
+
+      if (p === "/api/v1/providers/catalog" || p === "/api/v1/providers/registry") {
+        const q = (url.searchParams.get("q") ?? "").toLowerCase();
+        const kind = url.searchParams.get("kind") ?? "all";
+        const installedOnly = url.searchParams.get("installed") === "1";
+        let list = catalogEntries;
+        if (kind && kind !== "all") list = list.filter((e) => e.kind === kind);
+        if (installedOnly) list = list.filter((e) => e.installed);
+        if (q) {
+          list = list.filter(
+            (e) =>
+              e.id.toLowerCase().includes(q) ||
+              e.displayName.toLowerCase().includes(q) ||
+              e.description.toLowerCase().includes(q),
+          );
+        }
+        return json({
+          providers: list,
+          updatedAt: new Date().toISOString(),
+          source: "live",
+          updateCount: catalogEntries.filter((e) => e.updateAvailable).length,
+          registryUrl: "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
+        });
+      }
+
+      if (p === "/api/v1/providers/updates") {
+        const updateRows = catalogEntries
+          .filter((e) => e.installed)
+          .map((e) => ({
+            providerId: e.id,
+            displayName: e.displayName,
+            kind: e.kind,
+            installedVersion: e.installedVersion ?? "unknown",
+            latestVersion: e.latestVersion ?? e.installedVersion ?? "unknown",
+            updateAvailable: e.updateAvailable,
+            installMethod: e.install.kind,
+            automatable: e.install.automatable,
+            updateCommand: e.install.displayCommand,
+            agentPrompt: e.agentPrompt,
+            source: e.install.kind === "npm" ? "npm" : "acp-registry",
+            checkedAt: new Date().toISOString(),
+          }));
+        const updates = updateRows.filter((u) => u.updateAvailable);
+        return json({
+          checkedAt: new Date().toISOString(),
+          updateCount: updates.length,
+          updates,
+          providers: updateRows,
+          fromCache: true,
+          checking: false,
+        });
+      }
+
+      if (
+        req.method === "POST" &&
+        p.startsWith("/api/v1/providers/") &&
+        (p.endsWith("/install") || p.endsWith("/update"))
+      ) {
+        const parts = p.split("/");
+        const pid = decodeURIComponent(parts[4] ?? "");
+        const action = parts[5] === "update" ? "update" : "install";
+        const entryIdx = catalogEntries.findIndex((e) => e.id === pid);
+        if (entryIdx < 0) return json({ ok: false, message: `Unknown provider '${pid}'` }, 404);
+        const cur = catalogEntries[entryIdx]!;
+        if (!cur.install.automatable) {
+          return json(
+            {
+              ok: false,
+              providerId: pid,
+              action,
+              manualRequired: true,
+              command: cur.install.displayCommand,
+              agentPrompt: cur.agentPrompt,
+              message: `${cur.displayName} requires manual installation.`,
+            },
+            422,
+          );
+        }
+        const prevVer = cur.installedVersion;
+        const nextVer = cur.latestVersion ?? prevVer ?? "1.0.0";
+        catalogEntries[entryIdx] = {
+          ...cur,
+          installed: true,
+          enabled: true,
+          installedVersion: nextVer,
+          updateAvailable: false,
+        };
+        const pIdx = providers.findIndex((pr) => pr.id === pid);
+        if (pIdx >= 0) {
+          providers[pIdx] = {
+            ...providers[pIdx]!,
+            updateAvailable: false,
+            latestVersion: nextVer,
+            health: { ...providers[pIdx]!.health, version: nextVer },
+          };
+        }
+        return json({
+          ok: true,
+          providerId: pid,
+          action,
+          command: cur.install.displayCommand,
+          ...(prevVer ? { previousVersion: prevVer } : {}),
+          currentVersion: nextVer,
+          agentPrompt: cur.agentPrompt,
+          message:
+            action === "install"
+              ? `${cur.displayName} installed (v${nextVer}).`
+              : `${cur.displayName} updated (v${prevVer ?? "?"} → v${nextVer}).`,
+        });
+      }
 
       if (p.startsWith("/api/v1/providers/") && p.endsWith("/models")) {
         const pid = decodeURIComponent(p.split("/")[4] ?? "");

@@ -4,8 +4,10 @@
  * authoring helpers. Never exports daemon internals.
  */
 export type {
+  ActiveSegment,
   AttentionItem,
   AttentionKind,
+  CanonicalEvent,
   DecisionAnswer,
   DecisionModelHealth,
   DecisionModelProvider,
@@ -39,24 +41,41 @@ export type {
   ExtensionViewItem,
   ExtensionViewPayload,
   ExtensionWebPanelDescriptor,
+  HealthStatus,
+  InteractionResponse,
+  ModelInfo,
   PitchforkExtensionManifest,
   PitchforkManifestContributes,
+  ProviderAdapter,
+  ProviderCapabilities,
+  QuotaSnapshot,
+  SegmentConfig,
+  SegmentRecord,
   SettingFieldSchema,
+  SteerInput,
+  StopIntent,
+  TurnInput,
+  TurnTerminalStatus,
 } from "@pitchfork/core";
 
-import type {
-  DecisionModelProvider,
-  ExtensionActionResult,
-  ExtensionAttentionApi,
-  ExtensionCliCommandRegistration,
-  ExtensionCliCommandSpec,
-  ExtensionCommandDescriptor,
-  ExtensionCommandResult,
-  ExtensionViewDescriptor,
-  ExtensionViewPayload,
-  ExtensionWebPanelDescriptor,
-  SettingFieldSchema,
+import {
+  assertValidProviderAdapter,
+  type DecisionModelProvider,
+  type ExtensionActionResult,
+  type ExtensionAttentionApi,
+  type ExtensionCliCommandRegistration,
+  type ExtensionCliCommandSpec,
+  type ExtensionCommandDescriptor,
+  type ExtensionCommandResult,
+  type ExtensionViewDescriptor,
+  type ExtensionViewPayload,
+  type ExtensionWebPanelDescriptor,
+  type ProviderAdapter,
+  PROVIDER_ID_RE,
+  type SettingFieldSchema,
 } from "@pitchfork/core";
+
+export { assertValidProviderAdapter, PROVIDER_ID_RE };
 
 /**
  * Author-facing `ExtensionApi` (capability-scoped subset of the daemon host's API).
@@ -106,6 +125,8 @@ export interface ExtensionApi {
     readonly public?: boolean;
     readonly handler: (req: unknown) => unknown;
   }): void;
+  registerProvider(adapter: ProviderAdapter): void;
+  unregisterProvider(id: string): void;
   registerDecisionProvider(provider: DecisionModelProvider): { dispose: () => void };
   onHook(hook: string, handler: (ctx: unknown) => unknown): () => void;
   recheckHook(hook: "turn.before_dispatch"): void;
@@ -154,6 +175,11 @@ export function defineCommand(spec: ExtensionCliCommandSpec): ExtensionCliComman
     handler,
     spec,
   };
+}
+
+export function defineProvider(adapter: ProviderAdapter): ProviderAdapter {
+  assertValidProviderAdapter(adapter);
+  return adapter;
 }
 
 export function defineDecisionProvider(provider: DecisionModelProvider): DecisionModelProvider {

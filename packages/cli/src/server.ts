@@ -43,16 +43,8 @@ import {
   isThreadId,
 } from "@pitchfork/core";
 import {
-  AcpProviderAdapter,
-  AntigravityProviderAdapter,
-  acpAdapterForEntry,
-  ClaudeCodeProviderAdapter,
-  CodexProviderAdapter,
   createSshProviderSpec,
-  KNOWN_ACP_AGENTS,
   NativeExternalSessionResolver,
-  OpencodeProviderAdapter,
-  PiProviderAdapter,
   RemoteProviderAdapter,
   StdioProviderAdapter,
 } from "@pitchfork/providers";
@@ -94,6 +86,7 @@ import { ledgerSummariesFor } from "./extensions/ledger-summaries.js";
 import { monologueControllerFor } from "./extensions/monologue.js";
 import { pactControllerFor } from "./extensions/pact.js";
 import { closePages, pagesClient, pagesStoreFor } from "./extensions/pages.js";
+import { buildDefaultProviderAdapters, ProviderCatalogService } from "./extensions/providers.js";
 import { tasksStoreFor } from "./extensions/tasks.js";
 import { topicsStoreFor } from "./extensions/topics.js";
 import {
@@ -137,17 +130,13 @@ import {
   PANEL_SECURITY_HEADERS,
 } from "./routes/extensions.js";
 import { handleHostsRoutes } from "./routes/hosts.js";
+import { handleProviderRoutes } from "./routes/providers.js";
 import { handleStatusDismissRoutes } from "./routes/status-dismiss.js";
 import { createThemeHandler } from "./routes/theme.js";
 import { handleTopicsHubRoutes } from "./routes/topics-hub.js";
 import { createTranscriptionHandler } from "./routes/transcription.js";
 import { SettingsStore, SettingsValidationError } from "./settings.js";
-import {
-  type DetectHarnessesOptions,
-  detectInstalledAcpHarnesses,
-  resolveInstalledBinary,
-  SUPPORTED_HARNESSES,
-} from "./setup.js";
+import { type DetectHarnessesOptions, SUPPORTED_HARNESSES } from "./setup.js";
 import { attachStatusBoardProgressListener, buildStatusBoard } from "./status-board.js";
 import {
   detectAudioMimeType,
@@ -610,46 +599,8 @@ export function createDefaultProviderRegistry(
   options: DefaultProviderRegistryOptions = {},
 ): ProviderRegistry {
   const registry = new ProviderRegistry();
-  registry.register(new PiProviderAdapter());
-  registry.register(new CodexProviderAdapter());
-  registry.register(new AntigravityProviderAdapter());
-  registry.register(new OpencodeProviderAdapter());
-  registry.register(new ClaudeCodeProviderAdapter());
-  registry.register(new AcpProviderAdapter());
-
-  const installedAcpById = new Map(
-    detectInstalledAcpHarnesses(options.detectOptions)
-      .filter((entry) => entry.installed && entry.binaryPath)
-      .map((entry) => [entry.id, entry.binaryPath!] as const),
-  );
-  for (const entry of KNOWN_ACP_AGENTS) {
-    const userSetting = options.providerSettings?.[entry.id];
-    const explicitlyEnabled = userSetting?.enabled === true;
-    const explicitlyDisabled = userSetting?.enabled === false;
-    if (explicitlyDisabled) continue;
-    // Skip duplicating native `opencode` unless `acp-opencode` is explicitly enabled.
-    if (entry.id === "acp-opencode") {
-      if (explicitlyEnabled) {
-        const resolvedOpencode = resolveInstalledBinary(
-          entry.command.command,
-          options.detectOptions,
-        );
-        const entryToRegister =
-          resolvedOpencode !== undefined
-            ? { ...entry, command: { ...entry.command, command: resolvedOpencode } }
-            : entry;
-        registry.register(acpAdapterForEntry(entryToRegister));
-      }
-      continue;
-    }
-    const resolvedBinary = installedAcpById.get(entry.id);
-    if (resolvedBinary !== undefined || explicitlyEnabled) {
-      const entryToRegister =
-        resolvedBinary !== undefined
-          ? { ...entry, command: { ...entry.command, command: resolvedBinary } }
-          : entry;
-      registry.register(acpAdapterForEntry(entryToRegister));
-    }
+  for (const adapter of buildDefaultProviderAdapters(options)) {
+    registry.register(adapter);
   }
 
   registry.registerExternalResolver(new NativeExternalSessionResolver());
@@ -710,13 +661,36 @@ export async function startPitchforkDaemon(
   const wiki = new GitWikiStore(path.join(config.dataDir, "wiki"));
   const settings = new SettingsStore(config.dataDir);
   const savedSettings = settings.read();
+  const registerLocalViaExtension = !options.providers && options.loadBuiltinExtensions !== false;
   const providers =
     options.providers ??
-    createDefaultProviderRegistry(config, {
-      ...(savedSettings.providers !== undefined
-        ? { providerSettings: savedSettings.providers }
-        : {}),
-    });
+    (() => {
+      if (!registerLocalViaExtension) {
+        return createDefaultProviderRegistry(config, {
+          ...(savedSettings.providers !== undefined
+            ? { providerSettings: savedSettings.providers }
+            : {}),
+        });
+      }
+      const registry = new ProviderRegistry();
+      registry.registerExternalResolver(new NativeExternalSessionResolver());
+      for (const [hostName, hostCfg] of Object.entries(config.sshHosts)) {
+        for (const remoteProvider of hostCfg.providers) {
+          const id = `${hostName}:${remoteProvider}`;
+          registry.register(
+            new StdioProviderAdapter(
+              createSshProviderSpec({
+                id,
+                sshTarget: hostCfg.sshTarget,
+                remoteProvider,
+                ...(hostCfg.runnerBin !== undefined ? { remoteRunnerBin: hostCfg.runnerBin } : {}),
+              }),
+            ),
+          );
+        }
+      }
+      return registry;
+    })();
   const rawDefaultProvider = savedSettings.defaultProvider ?? config.defaultProvider;
   const effectiveDefaultProvider =
     savedSettings.providers?.[rawDefaultProvider]?.enabled === false
@@ -1229,9 +1203,34 @@ export async function startPitchforkDaemon(
     getSocketPath: () => socketPath,
   });
 
+  const providerCatalog = new ProviderCatalogService({
+    dataDir: config.dataDir,
+    settings,
+    getExtensionProviders: () => {
+      const out: { id: string; extensionId: string }[] = [];
+      for (const contrib of extensions.listContributions()) {
+        for (const pid of contrib.providers ?? []) {
+          out.push({ id: pid, extensionId: contrib.extensionId });
+        }
+      }
+      return out;
+    },
+    hasRegisteredProvider: (id) => providers.has(id),
+    onRegisterAdapter: (adapter) => {
+      if (!providers.has(adapter.id())) {
+        providers.register(adapter);
+      }
+    },
+  });
+
   if (options.loadBuiltinExtensions !== false) {
     await registerBuiltinExtensions(extensions, {
       listProviderModels,
+      providers: {
+        service: providerCatalog,
+        getProviderSettings: () => settings.read().providers ?? {},
+        hasRegisteredProvider: (id) => providers.has(id),
+      },
       hosts: {
         listLive: () => Array.from(liveRemoteHosts.values(), (h) => h.entry),
         listSsh: () => config.sshHosts,
@@ -1248,7 +1247,20 @@ export async function startPitchforkDaemon(
         },
       },
     });
+    if (
+      registerLocalViaExtension &&
+      savedSettings.providers?.[rawDefaultProvider]?.enabled === false
+    ) {
+      const fallback = providers
+        .list()
+        .find((p) => settings.read().providers?.[p.id()]?.enabled !== false)
+        ?.id();
+      if (fallback && fallback !== rawDefaultProvider) {
+        runtime.updateConfig({ defaultProvider: fallback });
+      }
+    }
   }
+  providerCatalog.scheduleBackgroundUpdateCheck();
   if (options.extensions) {
     for (const ext of options.extensions) {
       await extensions.register(ext);
@@ -2577,13 +2589,19 @@ export async function startPitchforkDaemon(
       return;
     }
 
+    if (await handleProviderRoutes({ catalog: providerCatalog }, method, pathname, url, req, res)) {
+      return;
+    }
+
     if (method === "GET" && pathname === "/api/v1/providers") {
       const savedProviders = settings.read().providers ?? {};
+      const cachedUpdates = providerCatalog.getCachedUpdateByProviderId();
       const results = await Promise.all(
         providers.list().map(async (p) => {
           const id = p.id();
           const userCfg = savedProviders[id];
           const loginMeta = loginMetaForProvider(id);
+          const updateMeta = cachedUpdates[id];
           const rawHealth = await p
             .health()
             .catch((e) => ({ status: "unavailable" as const, message: String(e) }));
@@ -2592,6 +2610,12 @@ export async function startPitchforkDaemon(
             capabilities: p.capabilities(),
             health: normalizeProviderHealth(rawHealth),
             enabled: userCfg?.enabled !== false,
+            ...(updateMeta
+              ? {
+                  latestVersion: updateMeta.latestVersion,
+                  updateAvailable: updateMeta.updateAvailable,
+                }
+              : {}),
             ...(userCfg?.defaultModel !== undefined ? { defaultModel: userCfg.defaultModel } : {}),
             ...(userCfg?.baseUrl !== undefined ? { baseUrl: userCfg.baseUrl } : {}),
             ...(userCfg?.apiKeyEnv !== undefined ? { apiKeyEnv: userCfg.apiKeyEnv } : {}),

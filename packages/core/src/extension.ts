@@ -392,6 +392,7 @@ export interface ExtensionContributions {
   readonly panels: readonly ExtensionWebPanelDescriptor[];
   readonly commands: readonly ExtensionCommandDescriptor[];
   readonly tools: readonly ExtensionToolDescriptor[];
+  readonly providers?: readonly string[];
   readonly decisionProviders: readonly DecisionModelProvider[];
   readonly routes: readonly {
     readonly method: string;

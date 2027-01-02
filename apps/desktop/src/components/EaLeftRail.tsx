@@ -271,6 +271,7 @@ export function EaLeftRail({ overlay = false, onNavigate, onClose }: EaLeftRailP
 
   const topics = useStore(data, (s) => s.topics);
   const threads = useStore(data, (s) => s.threads);
+  const providerUpdateCount = useStore(data, (s) => s.providerUpdateCount);
   const tourMode = wantsTourMode();
   const tourReducedMotion = useStore(tourState, (s) => s.reducedMotion);
   const tourAgents = useMemo(() => {
@@ -644,14 +645,33 @@ export function EaLeftRail({ overlay = false, onNavigate, onClose }: EaLeftRailP
         <Row justify="between" gap="xs" className="min-w-0">
           <button
             type="button"
+            data-settings-nav-btn=""
+            aria-label={
+              providerUpdateCount > 0
+                ? `Settings (${providerUpdateCount} provider ${providerUpdateCount === 1 ? "update" : "updates"} available)`
+                : "Settings"
+            }
+            title={
+              providerUpdateCount > 0
+                ? `${providerUpdateCount} provider ${providerUpdateCount === 1 ? "update" : "updates"} available`
+                : "Settings"
+            }
             onClick={() => {
-              openSettings();
+              openSettings(providerUpdateCount > 0 ? "providers" : undefined);
               onNavigate?.();
             }}
             className="inline-flex h-7 min-w-0 cursor-pointer items-center gap-2 rounded-[6px] px-2 text-[12px] text-muted-foreground transition-colors hover:bg-state-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
             <Settings className="size-3.5 shrink-0" strokeWidth={1.7} />
             <span className="truncate">Settings</span>
+            {providerUpdateCount > 0 && (
+              <span
+                data-provider-update-dot=""
+                className="size-1.5 shrink-0 rounded-full bg-[var(--sem-info)]"
+                role="img"
+                aria-label={`${providerUpdateCount} provider ${providerUpdateCount === 1 ? "update" : "updates"} available`}
+              />
+            )}
           </button>
 
           <ThemePopoverTrigger />

@@ -448,8 +448,95 @@ export interface ProviderStatus {
   enabled?: boolean;
   defaultModel?: string;
   loginCommand?: string;
+  latestVersion?: string;
+  updateAvailable?: boolean;
   capabilities: ProviderCapabilities;
   health: { status: string; version?: string; message?: string; authenticated?: boolean };
+}
+
+export type ProviderCatalogKind = "native" | "acp" | "extension";
+export type ProviderInstallMethodKind = "npm" | "uvx" | "brew" | "npx" | "manual";
+
+export interface ProviderInstallSpec {
+  kind: ProviderInstallMethodKind;
+  package?: string;
+  automatable: boolean;
+  displayCommand: string;
+  url?: string;
+  archiveUrl?: string;
+  sha256?: string;
+}
+
+export interface ProviderCatalogEntry {
+  id: string;
+  displayName: string;
+  kind: ProviderCatalogKind;
+  description: string;
+  binary?: string;
+  featured: boolean;
+  source: "builtin" | "registry" | "extension";
+  installed: boolean;
+  enabled: boolean;
+  installedVersion?: string;
+  latestVersion?: string;
+  updateAvailable: boolean;
+  binaryPath?: string;
+  status?: string;
+  healthMessage?: string;
+  install: ProviderInstallSpec;
+  loginCommand?: string;
+  license?: string;
+  website?: string;
+  repository?: string;
+  icon?: string;
+  agentPrompt: string;
+}
+
+export interface ProviderCatalogResponse {
+  providers: ProviderCatalogEntry[];
+  updatedAt: string;
+  source: "live" | "cache" | "snapshot";
+  updateCount: number;
+  registryUrl: string;
+}
+
+export interface ProviderUpdateInfo {
+  providerId: string;
+  displayName: string;
+  kind: ProviderCatalogKind;
+  installedVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  installMethod: ProviderInstallMethodKind;
+  automatable: boolean;
+  updateCommand: string;
+  agentPrompt: string;
+  source: "npm" | "pypi" | "acp-registry" | "none";
+  checkedAt: string;
+}
+
+export interface ProviderUpdatesResponse {
+  checkedAt: string;
+  updateCount: number;
+  updates: ProviderUpdateInfo[];
+  providers: ProviderUpdateInfo[];
+  fromCache: boolean;
+  checking: boolean;
+}
+
+export interface ProviderInstallActionResult {
+  ok: boolean;
+  providerId: string;
+  action: "install" | "update";
+  manualRequired?: boolean;
+  dryRun?: boolean;
+  command?: string;
+  previousVersion?: string;
+  currentVersion?: string;
+  agentPrompt: string;
+  installUrl?: string;
+  output?: string;
+  message: string;
 }
 
 export interface SettingsRawResponse {

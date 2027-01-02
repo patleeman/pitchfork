@@ -21,6 +21,7 @@ export function createFakeExtensionApi(extensionId = "fake-ext"): {
 } {
   const registrations: FakeRegistration[] = [];
   const ownedTools = new Set<string>();
+  const ownedProviders = new Set<string>();
   const attentionMap = new Map<string, AttentionItem>();
   const source = `ext:${extensionId}`;
   let attentionSeq = 0;
@@ -192,6 +193,17 @@ export function createFakeExtensionApi(extensionId = "fake-ext"): {
     },
     registerRoute: (r) => {
       registrations.push({ kind: "route", id: r.path });
+    },
+    registerProvider: (adapter) => {
+      const id = adapter.id();
+      ownedProviders.add(id);
+      registrations.push({ kind: "provider", id });
+    },
+    unregisterProvider: (id) => {
+      if (!ownedProviders.has(id)) {
+        throw new Error(`Provider '${id}' is not owned by extension '${extensionId}'`);
+      }
+      ownedProviders.delete(id);
     },
     registerDecisionProvider: (p) => {
       registrations.push({ kind: "decisionProvider", id: p.id });

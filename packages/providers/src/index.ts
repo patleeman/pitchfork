@@ -1,5 +1,7 @@
 export * from "./acp.js";
+export * from "./acp-registry-snapshot.js";
 export * from "./antigravity.js";
+export * from "./catalog.js";
 export * from "./claude-code.js";
 export * from "./codex.js";
 export * from "./external-sessions.js";
@@ -8,3 +10,4 @@ export * from "./helpers.js";
 export * from "./opencode.js";
 export * from "./pi.js";
 export * from "./stdio-adapter.js";
+export * from "./updater.js";

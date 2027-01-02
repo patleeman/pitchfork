@@ -390,7 +390,7 @@ function printHelp(): void {
       "                                                  Manage saved daemon server profiles",
       "  fk ext|extensions list | new <name> [--dir <path>] [--template tool|view|provider|full] [--force] | init <id> [--dir <path>] | install <dir> [--approve] | enable <id> | disable <id> | approve <id> | uninstall <id> | doctor | view | action | run | reload",
       "  fk accounts | automations | backup | comms | concurrency | git | hosts | keep-awake",
-      "  fk mcp-servers | notify | onboard | pact | retries | routing | scheduled | secrets | skills",
+      "  fk mcp-servers | notify | onboard | pact | providers | retries | routing | scheduled | secrets | skills",
       "  fk tailscale | tasks | topics | usage | workspaces       Built-in extension commands",
       "  fk host list | exec <host> [--cwd <dir>] [--timeout <ms>] [--script <file|->] [-- <command...>]",
       "                                                  Run shell commands or scripts on connected fk-runner hosts",

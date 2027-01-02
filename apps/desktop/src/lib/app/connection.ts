@@ -195,6 +195,13 @@ export function resetServerScopedState(nextBaseUrl: string): void {
     inbox: null,
     attention: [],
     providers: [],
+    providerUpdates: [],
+    providerUpdateCount: 0,
+    providerUpdatesError: null,
+    providerCatalog: [],
+    providerCatalogSource: null,
+    providerCatalogUpdatedAt: null,
+    providerCatalogError: null,
     models: {},
     modelsLoaded: {},
     modelsError: {},
@@ -879,8 +886,79 @@ export async function refreshProviders(generation = connRef.connectGeneration) {
     data.set({ providers });
     const active = data.get().status?.activeMainSegment?.provider;
     if (active) void loadModels(active, generation, { force: true });
+    void refreshProviderUpdates(undefined, generation);
   } catch {
     // keep previous
+  }
+}
+
+let providerUpdatesReqSeq = 0;
+let providerCatalogReqSeq = 0;
+
+export async function refreshProviderUpdates(
+  opts?: { refresh?: boolean; wait?: boolean },
+  generation = connRef.connectGeneration,
+): Promise<{ ok: boolean; error?: string }> {
+  const reqSeq = ++providerUpdatesReqSeq;
+  try {
+    const res = await api().providerUpdates(opts);
+    if (generation !== connRef.connectGeneration || reqSeq !== providerUpdatesReqSeq) {
+      return { ok: true };
+    }
+    const list = Array.isArray(res.providers) ? res.providers : [];
+    const updatesCount =
+      typeof res.updateCount === "number"
+        ? res.updateCount
+        : list.filter((item) => item.updateAvailable).length;
+    data.set({
+      providerUpdates: list,
+      providerUpdateCount: updatesCount,
+      providerUpdatesError: null,
+    });
+    return { ok: true };
+  } catch (err) {
+    if (generation !== connRef.connectGeneration || reqSeq !== providerUpdatesReqSeq) {
+      return { ok: false };
+    }
+    const msg = err instanceof Error ? err.message : "Could not check provider updates";
+    // Older daemons without /api/v1/providers/updates stay quiet with zero badge.
+    data.set({ providerUpdatesError: msg });
+    return { ok: false, error: msg };
+  }
+}
+
+export async function refreshProviderCatalog(
+  opts?: { q?: string; kind?: string; installed?: boolean; refresh?: boolean },
+  generation = connRef.connectGeneration,
+) {
+  const isUnfiltered = !opts?.q && (!opts?.kind || opts.kind === "all") && !opts?.installed;
+  const reqSeq = isUnfiltered ? ++providerCatalogReqSeq : providerCatalogReqSeq;
+  try {
+    const res = await api().providerCatalog(opts);
+    if (generation !== connRef.connectGeneration) return null;
+    if (isUnfiltered) {
+      if (reqSeq !== providerCatalogReqSeq) return null;
+      data.set({
+        providerCatalog: res.providers,
+        providerCatalogSource: res.source,
+        providerCatalogUpdatedAt: res.updatedAt,
+        providerUpdateCount: res.updateCount,
+        providerCatalogError: null,
+      });
+    }
+    return res;
+  } catch (err) {
+    if (
+      isUnfiltered &&
+      generation === connRef.connectGeneration &&
+      reqSeq === providerCatalogReqSeq
+    ) {
+      data.set({
+        providerCatalogError:
+          err instanceof Error ? err.message : "Could not load provider catalog",
+      });
+    }
+    return null;
   }
 }
 

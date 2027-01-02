@@ -288,6 +288,16 @@ function resolveBinary(
       : [""];
 
   for (const dir of searchDirs) {
+    if (
+      !binary ||
+      binary.startsWith("-") ||
+      binary.includes("/") ||
+      binary.includes("\\") ||
+      binary.includes("..") ||
+      binary.includes("\0")
+    ) {
+      return undefined;
+    }
     for (const ext of extensions) {
       const candidate = path.join(dir, ext && !binary.endsWith(ext) ? `${binary}${ext}` : binary);
       if (isExecutableFile(candidate)) {

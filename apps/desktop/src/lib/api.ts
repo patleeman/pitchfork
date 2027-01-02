@@ -746,6 +746,46 @@ export class FkdClient {
     return (await this.get<{ providers: ProviderStatus[] }>("/api/v1/providers")).providers;
   }
 
+  providerCatalog(opts?: { q?: string; kind?: string; installed?: boolean; refresh?: boolean }) {
+    const q = new URLSearchParams();
+    if (opts?.q) q.set("q", opts.q);
+    if (opts?.kind) q.set("kind", opts.kind);
+    if (opts?.installed) q.set("installed", "1");
+    if (opts?.refresh) q.set("refresh", "1");
+    const suffix = q.toString() ? `?${q.toString()}` : "";
+    return this.get<import("./types").ProviderCatalogResponse>(
+      `/api/v1/providers/catalog${suffix}`,
+      15_000,
+    );
+  }
+
+  providerUpdates(opts?: { refresh?: boolean; wait?: boolean }) {
+    const q = new URLSearchParams();
+    if (opts?.refresh) q.set("refresh", "1");
+    if (opts?.wait) q.set("wait", "1");
+    const suffix = q.toString() ? `?${q.toString()}` : "";
+    return this.get<import("./types").ProviderUpdatesResponse>(
+      `/api/v1/providers/updates${suffix}`,
+      15_000,
+    );
+  }
+
+  installProvider(id: string) {
+    return this.post<import("./types").ProviderInstallActionResult>(
+      `/api/v1/providers/${encodeURIComponent(id)}/install`,
+      {},
+      130_000,
+    );
+  }
+
+  updateProvider(id: string) {
+    return this.post<import("./types").ProviderInstallActionResult>(
+      `/api/v1/providers/${encodeURIComponent(id)}/update`,
+      {},
+      130_000,
+    );
+  }
+
   async models(provider: string) {
     return (
       await this.get<{ models: ModelInfo[] }>(

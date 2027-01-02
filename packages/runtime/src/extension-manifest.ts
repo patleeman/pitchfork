@@ -679,6 +679,7 @@ interface ContributionIndex {
   readonly commands: Map<string, string>;
   readonly views: Map<string, string>;
   readonly panels: Map<string, string>;
+  readonly providers: Map<string, string>;
   readonly decisionProviders: Map<string, string>;
 }
 
@@ -687,6 +688,7 @@ function buildContributionIndex(host: ExtensionHost, excludeId?: string): Contri
     commands: new Map(),
     views: new Map(),
     panels: new Map(),
+    providers: new Map(),
     decisionProviders: new Map(),
   };
   for (const contrib of host.listContributions()) {
@@ -694,6 +696,7 @@ function buildContributionIndex(host: ExtensionHost, excludeId?: string): Contri
     for (const c of contrib.commands) idx.commands.set(c.name, contrib.extensionId);
     for (const v of contrib.views) idx.views.set(v.id, contrib.extensionId);
     for (const p of contrib.panels) idx.panels.set(p.id, contrib.extensionId);
+    for (const pId of contrib.providers ?? []) idx.providers.set(pId, contrib.extensionId);
     for (const dp of contrib.decisionProviders) {
       idx.decisionProviders.set(dp.id, contrib.extensionId);
     }
@@ -723,6 +726,12 @@ function checkManifestContributionConflicts(
       throw new ManifestError(`panel '${p.id}' conflicts with extension '${owner}'`);
     }
   }
+  for (const pId of manifest.contributes?.providers ?? []) {
+    const owner = idx.providers.get(pId);
+    if (owner && owner !== manifest.id) {
+      throw new ManifestError(`provider '${pId}' conflicts with extension '${owner}'`);
+    }
+  }
   for (const dpId of manifest.contributes?.decisionProviders ?? []) {
     const owner = idx.decisionProviders.get(dpId);
     if (owner && owner !== manifest.id) {
@@ -738,6 +747,7 @@ function recordManifestContributions(
   for (const c of manifest.contributes?.commands ?? []) idx.commands.set(c.name, manifest.id);
   for (const v of manifest.contributes?.views ?? []) idx.views.set(v.id, manifest.id);
   for (const p of manifest.contributes?.panels ?? []) idx.panels.set(p.id, manifest.id);
+  for (const pId of manifest.contributes?.providers ?? []) idx.providers.set(pId, manifest.id);
   for (const dpId of manifest.contributes?.decisionProviders ?? []) {
     idx.decisionProviders.set(dpId, manifest.id);
   }

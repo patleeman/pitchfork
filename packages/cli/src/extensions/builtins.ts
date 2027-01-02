@@ -16,6 +16,10 @@ import { createOnboardingExtension } from "./onboarding.js";
 import { createPactExtension } from "./pact.js";
 import { createPagesExtension } from "./pages.js";
 import { createProviderRetryExtension } from "./provider-retry.js";
+import {
+  type BuiltinProvidersExtensionDeps,
+  createBuiltinProvidersExtension,
+} from "./providers.js";
 import { createPushNotificationsExtension } from "./push-notifications.js";
 import { createReconcilerExtension } from "./reconciler.js";
 import { createRoutingExtension } from "./routing.js";
@@ -38,12 +42,16 @@ export interface BuiltinExtensionsDeps {
     opts?: { readonly cwd?: string; readonly refresh?: boolean },
   ) => Promise<readonly ModelInfo[]>;
   readonly hosts: RemoteHostTracker;
+  readonly providers?: BuiltinProvidersExtensionDeps;
 }
 
 export async function registerBuiltinExtensions(
   extensions: ExtensionHost,
   deps: BuiltinExtensionsDeps,
 ): Promise<void> {
+  if (deps.providers) {
+    await extensions.register(createBuiltinProvidersExtension(deps.providers));
+  }
   // Register account-pool before provider-retry so account failover runs before backoff retry.
   await extensions.register(createAccountPoolExtension());
   await extensions.register(createAutomationsExtension());

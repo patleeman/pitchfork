@@ -1,5 +1,9 @@
+import { lookup as dnsLookup } from "node:dns/promises";
 import { promises as fsPromises } from "node:fs";
+import https from "node:https";
+import net from "node:net";
 import path from "node:path";
+import { Readable } from "node:stream";
 import type {
   ActiveSegment,
   CanonicalEvent,
@@ -13,6 +17,7 @@ import type {
   StopIntent,
   TurnInput,
 } from "@pitchfork/core";
+import { BUNDLED_ACP_REGISTRY_SNAPSHOT } from "./acp-registry-snapshot.js";
 import {
   AsyncEventQueue,
   buildHydratedTurnPrompt,
@@ -40,13 +45,20 @@ export interface AcpDistribution {
   readonly package?: string;
   readonly cmd?: string;
   readonly platform?: string;
+  readonly archive?: string;
+  readonly sha256?: string;
   readonly args: readonly string[];
   readonly env?: Readonly<Record<string, string>>;
 }
 export interface AcpRegistryEntry {
   readonly id: string;
   readonly name: string;
+  readonly version?: string;
   readonly description?: string;
+  readonly repository?: string;
+  readonly website?: string;
+  readonly license?: string;
+  readonly icon?: string;
   readonly command: AcpCommand;
   readonly distribution?: AcpDistribution;
   readonly featured?: boolean;
@@ -185,6 +197,373 @@ const NPM_PACKAGE_RE =
 const PYPI_PACKAGE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*(?:==[A-Za-z0-9][A-Za-z0-9._+-]*)?$/;
 export const ACP_REGISTRY_MAX_BYTES = 2 * 1024 * 1024;
 
+export interface DnsAddressRecord {
+  readonly address: string;
+  readonly family?: number;
+}
+
+export type DnsLookupFn = (hostname: string) => Promise<readonly DnsAddressRecord[]>;
+
+const defaultDnsLookup: DnsLookupFn = async (hostname) => {
+  const results = await dnsLookup(hostname, { all: true, verbatim: true });
+  return results;
+};
+
+/**
+ * Parses any valid IPv6 literal (compressed `::`, expanded `0:0:0:0:0:0:0:1`,
+ * zero-padded `0000:...`, or embedded dotted-quad IPv4 `::ffff:127.0.0.1`)
+ * into exactly eight 16-bit numeric groups.
+ */
+function parseIpv6Groups(rawIp: string): number[] | null {
+  const ip =
+    rawIp
+      .trim()
+      .toLowerCase()
+      .replace(/^\[|\]$/g, "")
+      .split("%")[0] ?? "";
+  if (!ip || net.isIP(ip) !== 6) return null;
+
+  // Handle trailing dotted-quad IPv4 (e.g. ::ffff:127.0.0.1).
+  let normalized = ip;
+  const lastColon = normalized.lastIndexOf(":");
+  const tail = lastColon >= 0 ? normalized.slice(lastColon + 1) : "";
+  if (tail.includes(".")) {
+    if (net.isIP(tail) !== 4) return null;
+    const octets = tail.split(".").map((n) => Number(n));
+    if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      return null;
+    }
+    const [a, b, c, d] = octets as [number, number, number, number];
+    const hi = ((a << 8) | b).toString(16);
+    const lo = ((c << 8) | d).toString(16);
+    normalized = `${normalized.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+
+  const dblParts = normalized.split("::");
+  if (dblParts.length > 2) return null;
+
+  const parsePart = (part: string): number[] | null => {
+    if (!part) return [];
+    const tokens = part.split(":");
+    const out: number[] = [];
+    for (const tok of tokens) {
+      if (!/^[0-9a-f]{1,4}$/.test(tok)) return null;
+      out.push(Number.parseInt(tok, 16));
+    }
+    return out;
+  };
+
+  if (dblParts.length === 2) {
+    const left = parsePart(dblParts[0] ?? "");
+    const right = parsePart(dblParts[1] ?? "");
+    if (!left || !right) return null;
+    const missing = 8 - left.length - right.length;
+    if (missing < 1) return null;
+    return [...left, ...new Array<number>(missing).fill(0), ...right];
+  }
+
+  const groups = parsePart(normalized);
+  return groups && groups.length === 8 ? groups : null;
+}
+
+/**
+ * Returns true strictly for globally routable public IPv4/IPv6 addresses.
+ * Rejects loopback, RFC1918, CGNAT (100.64.0.0/10), link-local, multicast,
+ * unspecified, ULA (fc00::/7), documentation, expanded IPv6 forms, and
+ * IPv4-mapped / IPv4-compatible IPv6 addresses wrapping non-public IPv4.
+ */
+export function isPublicIpAddress(rawIp: string): boolean {
+  const ip =
+    rawIp
+      .trim()
+      .toLowerCase()
+      .replace(/^\[|\]$/g, "")
+      .split("%")[0] ?? "";
+  if (!ip) return false;
+  const kind = net.isIP(ip);
+  if (kind === 4) {
+    const parts = ip.split(".").map((p) => Number(p));
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      return false;
+    }
+    const [a, b] = parts as [number, number, number, number];
+    if (a === 0 || a === 10 || a === 127) return false;
+    if (a === 100 && b >= 64 && b <= 127) return false;
+    if (a === 169 && b === 254) return false;
+    if (a === 172 && b >= 16 && b <= 31) return false;
+    if (a === 192 && b === 168) return false;
+    if (a === 192 && b === 0 && (parts[2] === 0 || parts[2] === 2)) return false;
+    if (a === 198 && (b === 18 || b === 19)) return false;
+    if (a === 198 && b === 51 && parts[2] === 100) return false;
+    if (a === 203 && b === 0 && parts[2] === 113) return false;
+    if (a >= 224) return false;
+    return true;
+  }
+  if (kind === 6) {
+    const g = parseIpv6Groups(ip);
+    if (!g) return false;
+    const [g0, g1, g2, g3, g4, g5, g6, g7] = g as [
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+    ];
+    // Unspecified (::) and loopback (::1) in any compressed or expanded form.
+    const prefixZero = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0;
+    if (prefixZero && g5 === 0 && g6 === 0 && (g7 === 0 || g7 === 1)) return false;
+    // IPv4-mapped (::ffff:0:0/96) and IPv4-compatible (::/96).
+    if (prefixZero && (g5 === 0xffff || g5 === 0)) {
+      const ipv4 = `${(g6 >> 8) & 0xff}.${g6 & 0xff}.${(g7 >> 8) & 0xff}.${g7 & 0xff}`;
+      return isPublicIpAddress(ipv4);
+    }
+    // Discard-only prefix (100::/64).
+    if (g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0) return false;
+    // Documentation (2001:db8::/32) and Teredo (2001:0::/32).
+    if (g0 === 0x2001 && (g1 === 0x0db8 || g1 === 0x0000)) return false;
+    // 6to4 (2002::/16): validate embedded IPv4 address.
+    if (g0 === 0x2002) {
+      const ipv4 = `${(g1 >> 8) & 0xff}.${g1 & 0xff}.${(g2 >> 8) & 0xff}.${g2 & 0xff}`;
+      return isPublicIpAddress(ipv4);
+    }
+    // fc00::/7 (ULA), fe80::/10 (link-local), fec0::/10 (site-local), ff00::/8 (multicast).
+    if ((g0 & 0xfe00) === 0xfc00) return false;
+    if ((g0 & 0xffc0) === 0xfe80) return false;
+    if ((g0 & 0xffc0) === 0xfec0) return false;
+    if ((g0 & 0xff00) === 0xff00) return false;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Validates that a remote registry/metadata/archive URL uses HTTPS and does not
+ * target loopback, private, link-local, or internal hosts (SSRF defense).
+ * Normalizes trailing dots (e.g. `localhost.`) before hostname checks.
+ */
+export function isSafeRegistryUrl(raw: string): boolean {
+  if (typeof raw !== "string" || !raw.trim() || raw.includes("\0")) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:") return false;
+  if (parsed.username || parsed.password) return false;
+  const host = parsed.hostname
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.+$/, "");
+  if (!host) return false;
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal")
+  ) {
+    return false;
+  }
+  if (net.isIP(host) !== 0) {
+    return isPublicIpAddress(host);
+  }
+  return true;
+}
+
+export interface ResolvedPinnedAddress {
+  readonly address: string;
+  readonly family: 4 | 6;
+}
+
+/**
+ * Validates URL syntax AND resolves DNS, rejecting hosts if ANY resolved address
+ * is non-public (prevents DNS rebinding and private-network aliases).
+ * Returns the validated URL and first pinned public IP for TOCTOU-free HTTPS requests.
+ */
+export async function assertSafePublicRegistryUrl(
+  raw: string,
+  options: { readonly dnsLookup?: DnsLookupFn; readonly checkDns?: boolean } = {},
+): Promise<URL> {
+  const res = await resolveSafePublicRegistryUrl(raw, options);
+  return res.url;
+}
+
+async function resolveSafePublicRegistryUrl(
+  raw: string,
+  options: { readonly dnsLookup?: DnsLookupFn; readonly checkDns?: boolean } = {},
+): Promise<{ readonly url: URL; readonly pinned?: ResolvedPinnedAddress }> {
+  if (!isSafeRegistryUrl(raw)) {
+    throw new Error(`Refusing unsafe URL '${raw}'`);
+  }
+  const parsed = new URL(raw);
+  const host = parsed.hostname
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.+$/, "");
+  const ipKind = net.isIP(host);
+  if (ipKind !== 0) {
+    return {
+      url: parsed,
+      pinned: { address: host, family: ipKind === 6 ? 6 : 4 },
+    };
+  }
+  const shouldCheckDns = options.checkDns ?? true;
+  if (shouldCheckDns) {
+    const lookupFn = options.dnsLookup ?? defaultDnsLookup;
+    const addrs = await lookupFn(host);
+    if (!addrs || addrs.length === 0) {
+      throw new Error(`DNS resolution returned no addresses for '${host}'`);
+    }
+    let firstPinned: ResolvedPinnedAddress | undefined;
+    for (const rec of addrs) {
+      if (!isPublicIpAddress(rec.address)) {
+        throw new Error(`Refusing non-public resolved address for '${host}'`);
+      }
+      if (!firstPinned) {
+        const fam = net.isIP(rec.address);
+        firstPinned = { address: rec.address, family: fam === 6 ? 6 : 4 };
+      }
+    }
+    return { url: parsed, ...(firstPinned ? { pinned: firstPinned } : {}) };
+  }
+  return { url: parsed };
+}
+
+/**
+ * Performs an HTTPS GET pinned strictly to the already-validated public IP address
+ * (eliminates DNS-rebinding TOCTOU while keeping full TLS SNI and Host header checks).
+ */
+function performPinnedHttpsGet(
+  parsedUrl: URL,
+  pinned: ResolvedPinnedAddress,
+  signal?: AbortSignal,
+): Promise<AcpFetchResponse> {
+  return new Promise<AcpFetchResponse>((resolve, reject) => {
+    const hostname = parsedUrl.hostname.replace(/^\[|\]$/g, "");
+    const req = https.request(
+      {
+        protocol: "https:",
+        hostname,
+        port: parsedUrl.port ? Number(parsedUrl.port) : 443,
+        path: `${parsedUrl.pathname}${parsedUrl.search}`,
+        method: "GET",
+        servername: hostname,
+        headers: {
+          Host: parsedUrl.host,
+          Accept: "application/json",
+        },
+        lookup: (_host, opts, cb) => {
+          if (typeof opts === "object" && opts && "all" in opts && opts.all) {
+            cb(null, [{ address: pinned.address, family: pinned.family }]);
+          } else {
+            cb(null, pinned.address, pinned.family);
+          }
+        },
+        ...(signal ? { signal } : {}),
+      },
+      (res) => {
+        const status = res.statusCode ?? 0;
+        const ok = status >= 200 && status < 300;
+        const bodyStream = Readable.toWeb(res) as ReadableStream<Uint8Array>;
+        resolve({
+          ok,
+          status,
+          headers: {
+            get: (name: string) => {
+              const raw = res.headers[name.toLowerCase()];
+              if (Array.isArray(raw)) return raw[0] ?? null;
+              return typeof raw === "string" ? raw : null;
+            },
+          },
+          body: bodyStream,
+          json: async () => {
+            const chunks: Buffer[] = [];
+            for await (const chunk of res) {
+              chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+            }
+            return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+          },
+        });
+      },
+    );
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+export async function fetchHttpsWithSafeRedirects<
+  TRes extends {
+    readonly ok: boolean;
+    readonly status?: number;
+    readonly headers?: { get(name: string): string | null };
+    readonly body?: ReadableStream<Uint8Array> | null;
+  },
+>(
+  url: string,
+  options: {
+    readonly fetcher?: (
+      targetUrl: string,
+      init?: { readonly signal?: AbortSignal; readonly redirect?: "manual" },
+    ) => Promise<TRes>;
+    readonly signal?: AbortSignal;
+    readonly dnsLookup?: DnsLookupFn;
+    readonly maxRedirects?: number;
+  } = {},
+): Promise<TRes> {
+  const usingDefaultTransport = !options.fetcher;
+  const checkDns = usingDefaultTransport || Boolean(options.dnsLookup);
+  const maxRedirects = options.maxRedirects ?? 3;
+  let currentUrl = url;
+
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    const resolved = await resolveSafePublicRegistryUrl(currentUrl, {
+      checkDns,
+      ...(options.dnsLookup ? { dnsLookup: options.dnsLookup } : {}),
+    });
+    const res = usingDefaultTransport
+      ? ((await performPinnedHttpsGet(
+          resolved.url,
+          resolved.pinned!,
+          options.signal,
+        )) as unknown as TRes)
+      : await options.fetcher!(currentUrl, {
+          ...(options.signal ? { signal: options.signal } : {}),
+          redirect: "manual",
+        });
+    const status = res.status ?? 0;
+    const isRedirect =
+      status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
+    if (!isRedirect) {
+      return res;
+    }
+    if (res.body && typeof res.body.cancel === "function") {
+      await res.body.cancel().catch((cancelErr: unknown) => {
+        console.warn(
+          `Redirect body cancel failed: ${cancelErr instanceof Error ? cancelErr.message : String(cancelErr)}`,
+        );
+      });
+    }
+    const location = res.headers?.get?.("location");
+    if (!location) {
+      throw new Error(`Redirect response (${status}) missing Location header`);
+    }
+    if (hop >= maxRedirects) {
+      throw new Error(`Exceeded maximum redirect hops (${maxRedirects})`);
+    }
+    currentUrl = new URL(location, currentUrl).toString();
+  }
+  throw new Error(`Exceeded maximum redirect hops (${maxRedirects})`);
+}
+
+export function sanitizeHttpsUrl(raw: unknown): string | undefined {
+  const s = str(raw);
+  if (!s) return undefined;
+  return isSafeRegistryUrl(s) ? s : undefined;
+}
+
 export function isSafePackageName(pkg: string, kind?: "npx" | "uvx"): boolean {
   if (!pkg || pkg.startsWith("-") || pkg.includes("..") || SHELL_META_RE.test(pkg)) return false;
   if (kind === "npx") return NPM_PACKAGE_RE.test(pkg);
@@ -307,6 +686,28 @@ function assertValidAcpSpawnCommand(cmd: AcpCommand, requireSafeRunner: boolean)
     throw new Error(`ACP registry command '${cmd.command}' failed launch validation before spawn.`);
   }
 }
+/** Validates a binary ACP distribution descriptor (HTTPS archive, SHA-256 hex, safe cmd & args, safe env). */
+export function isSafeBinaryDistribution(entry: AcpRegistryEntry): boolean {
+  const d = entry.distribution;
+  if (!d || d.kind !== "binary") return false;
+  if (!d.cmd || d.cmd.includes("\0") || d.cmd.includes("\\") || d.cmd.includes("..")) return false;
+  if (hasControlChar(d.cmd) || SHELL_META_RE.test(d.cmd)) return false;
+  const stripped = d.cmd.replace(/^\.\//, "");
+  if (
+    !stripped ||
+    stripped.startsWith("-") ||
+    stripped.startsWith("/") ||
+    /^[A-Za-z]:/.test(stripped)
+  ) {
+    return false;
+  }
+  if (!d.args.every(isSafeArg)) return false;
+  if (d.archive !== undefined && !isSafeRegistryUrl(d.archive)) return false;
+  if (d.sha256 !== undefined && !/^[0-9a-f]{64}$/i.test(d.sha256)) return false;
+  if (hasDangerousEnv(d.env)) return false;
+  return true;
+}
+
 /** True only for validated npx/uvx runner forms (or builtins); binary downloads are not launchable. */
 export function isSafeRegistryCommand(entry: AcpRegistryEntry): boolean {
   if (entry.source === "builtin") {
@@ -362,10 +763,24 @@ export function normalizeDistribution(
   const cmd = spec ? str(spec["cmd"]) : undefined;
   if (binary && spec && cmd) {
     const args = strArray(spec["args"]);
+    const archive = sanitizeHttpsUrl(spec["archive"]);
+    const sha256Raw = str(spec["sha256"]);
+    const sha256 =
+      sha256Raw && /^[0-9a-f]{64}$/i.test(sha256Raw) ? sha256Raw.toLowerCase() : undefined;
     // Binary entries describe a downloadable archive; treat the bare cmd as
     // untrusted until a caller explicitly opts in (see acpAdapterForEntry).
     const command: AcpCommand = { command: cmd.replace(/^\.\//, ""), args };
-    return { command, distribution: { kind: "binary", cmd, platform: platformKey(), args } };
+    return {
+      command,
+      distribution: {
+        kind: "binary",
+        cmd,
+        platform: platformKey(),
+        ...(archive ? { archive } : {}),
+        ...(sha256 ? { sha256 } : {}),
+        args,
+      },
+    };
   }
   return undefined;
 }
@@ -388,16 +803,31 @@ export function parseAcpRegistryDocument(doc: unknown): AcpRegistryEntry[] {
     const normalized = normalizeDistribution(rec);
     if (!normalized) continue;
     const desc = str(rec["description"]);
+    const version = str(rec["version"]);
+    const repository = sanitizeHttpsUrl(rec["repository"]);
+    const website = sanitizeHttpsUrl(rec["website"]);
+    const license = str(rec["license"]);
+    const icon = sanitizeHttpsUrl(rec["icon"]);
     out.push({
       id,
       name: str(rec["name"]) ?? id,
+      ...(version !== undefined ? { version } : {}),
       ...(desc !== undefined ? { description: desc } : {}),
+      ...(repository !== undefined ? { repository } : {}),
+      ...(website !== undefined ? { website } : {}),
+      ...(license !== undefined ? { license } : {}),
+      ...(icon !== undefined ? { icon } : {}),
       command: normalized.command,
       distribution: normalized.distribution,
       source: "registry",
     });
   }
   return out;
+}
+
+/** Parsed bundled offline snapshot of the official ACP Registry (46 agents). */
+export function getBundledAcpRegistryEntries(): readonly AcpRegistryEntry[] {
+  return parseAcpRegistryDocument(BUNDLED_ACP_REGISTRY_SNAPSHOT);
 }
 
 export type AcpFetchResponse = {
@@ -411,11 +841,13 @@ export type AcpFetchResponse = {
 
 export type AcpFetchFn = (
   url: string,
-  init?: { signal?: AbortSignal },
+  init?: { signal?: AbortSignal; redirect?: "manual" },
 ) => Promise<AcpFetchResponse>;
 
 export interface AcpRegistryLoadOptions {
   readonly fetcher?: AcpFetchFn;
+  readonly dnsLookup?: DnsLookupFn;
+  readonly maxRedirects?: number;
   readonly url?: string;
   readonly cacheDir?: string;
   readonly offline?: boolean;
@@ -514,98 +946,116 @@ export async function loadAcpRegistry(
   const timeoutMs = options.timeoutMs ?? 5_000;
   const cachePath = options.cacheDir ? path.join(options.cacheDir, "acp-registry.json") : undefined;
   if (!options.offline) {
-    try {
-      const controller = new AbortController();
-      const deadlineMs = Date.now() + timeoutMs;
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
-      timer.unref?.();
+    if (!isSafeRegistryUrl(url)) {
+      console.warn(`Refusing unsafe ACP registry URL '${url}'; using cache/builtins`);
+    } else {
       try {
-        const res = await withTimeout(
-          (options.fetcher ?? fetch)(url, {
-            signal: controller.signal,
-          }) as Promise<AcpFetchResponse>,
-          timeoutMs,
-          "ACP registry fetch",
-        );
-        if (res.ok) {
-          let rawText: string | undefined;
-          let parsedDoc: unknown;
-          let oversized = false;
-          const clHeader = res.headers?.get?.("content-length");
-          const contentLength = clHeader ? Number(clHeader) : Number.NaN;
-          if (Number.isFinite(contentLength) && contentLength > maxBytes) {
-            controller.abort();
-            console.warn(`ACP registry payload exceeds ${maxBytes} bytes; using cache/builtins`);
-            oversized = true;
-          } else if (res.body && typeof res.body.getReader === "function") {
-            const streamed = await readStreamWithLimit(res.body, maxBytes, deadlineMs, controller);
-            if (streamed.oversized) {
-              console.warn(`ACP registry payload exceeds ${maxBytes} bytes; using cache/builtins`);
-              oversized = true;
-            } else {
-              rawText = streamed.text;
-            }
-          } else if (typeof res.text === "function") {
-            const remainingMs = deadlineMs - Date.now();
-            if (remainingMs <= 0) {
-              controller.abort();
-              throw new Error(`ACP registry fetch timed out after ${timeoutMs}ms`);
-            }
-            rawText = await withTimeout(res.text(), remainingMs, "ACP registry fetch");
-            if (Buffer.byteLength(rawText, "utf8") > maxBytes) {
+        const controller = new AbortController();
+        const deadlineMs = Date.now() + timeoutMs;
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        timer.unref?.();
+        try {
+          const res = await withTimeout(
+            fetchHttpsWithSafeRedirects(url, {
+              ...(options.fetcher ? { fetcher: options.fetcher } : {}),
+              ...(options.dnsLookup ? { dnsLookup: options.dnsLookup } : {}),
+              ...(options.maxRedirects !== undefined ? { maxRedirects: options.maxRedirects } : {}),
+              signal: controller.signal,
+            }),
+            timeoutMs,
+            "ACP registry fetch",
+          );
+          if (res.ok) {
+            let rawText: string | undefined;
+            let parsedDoc: unknown;
+            let oversized = false;
+            const clHeader = res.headers?.get?.("content-length");
+            const contentLength = clHeader ? Number(clHeader) : Number.NaN;
+            if (Number.isFinite(contentLength) && contentLength > maxBytes) {
               controller.abort();
               console.warn(`ACP registry payload exceeds ${maxBytes} bytes; using cache/builtins`);
               oversized = true;
-              rawText = undefined;
-            }
-          } else {
-            const remainingMs = deadlineMs - Date.now();
-            if (remainingMs <= 0) {
-              controller.abort();
-              throw new Error(`ACP registry fetch timed out after ${timeoutMs}ms`);
-            }
-            const doc = await withTimeout(res.json(), remainingMs, "ACP registry fetch");
-            const serialized = JSON.stringify(doc);
-            if (typeof serialized !== "string") {
-              throw new Error("ACP registry JSON response is not serializable");
-            }
-            if (Buffer.byteLength(serialized, "utf8") > maxBytes) {
-              controller.abort();
-              console.warn(`ACP registry payload exceeds ${maxBytes} bytes; using cache/builtins`);
-              oversized = true;
-            } else {
-              rawText = serialized;
-              parsedDoc = doc;
-            }
-          }
-          const entries = oversized
-            ? []
-            : rawText !== undefined
-              ? parseAcpRegistryDocument(
-                  parsedDoc !== undefined ? parsedDoc : (JSON.parse(rawText) as unknown),
-                )
-              : [];
-          if (entries.length > 0) {
-            if (cachePath && rawText !== undefined) {
-              try {
-                await fsPromises.mkdir(options.cacheDir!, { recursive: true });
-                await fsPromises.writeFile(cachePath, rawText, "utf8");
-              } catch (err) {
+            } else if (res.body && typeof res.body.getReader === "function") {
+              const streamed = await readStreamWithLimit(
+                res.body,
+                maxBytes,
+                deadlineMs,
+                controller,
+              );
+              if (streamed.oversized) {
                 console.warn(
-                  `ACP registry cache write failed: ${err instanceof Error ? err.message : String(err)}`,
+                  `ACP registry payload exceeds ${maxBytes} bytes; using cache/builtins`,
                 );
+                oversized = true;
+              } else {
+                rawText = streamed.text;
+              }
+            } else if (typeof res.text === "function") {
+              const remainingMs = deadlineMs - Date.now();
+              if (remainingMs <= 0) {
+                controller.abort();
+                throw new Error(`ACP registry fetch timed out after ${timeoutMs}ms`);
+              }
+              rawText = await withTimeout(res.text(), remainingMs, "ACP registry fetch");
+              if (Buffer.byteLength(rawText, "utf8") > maxBytes) {
+                controller.abort();
+                console.warn(
+                  `ACP registry payload exceeds ${maxBytes} bytes; using cache/builtins`,
+                );
+                oversized = true;
+                rawText = undefined;
+              }
+            } else {
+              const remainingMs = deadlineMs - Date.now();
+              if (remainingMs <= 0) {
+                controller.abort();
+                throw new Error(`ACP registry fetch timed out after ${timeoutMs}ms`);
+              }
+              const doc = await withTimeout(res.json(), remainingMs, "ACP registry fetch");
+              const serialized = JSON.stringify(doc);
+              if (typeof serialized !== "string") {
+                throw new Error("ACP registry JSON response is not serializable");
+              }
+              if (Buffer.byteLength(serialized, "utf8") > maxBytes) {
+                controller.abort();
+                console.warn(
+                  `ACP registry payload exceeds ${maxBytes} bytes; using cache/builtins`,
+                );
+                oversized = true;
+              } else {
+                rawText = serialized;
+                parsedDoc = doc;
               }
             }
-            return entries;
+            const entries = oversized
+              ? []
+              : rawText !== undefined
+                ? parseAcpRegistryDocument(
+                    parsedDoc !== undefined ? parsedDoc : (JSON.parse(rawText) as unknown),
+                  )
+                : [];
+            if (entries.length > 0) {
+              if (cachePath && rawText !== undefined) {
+                try {
+                  await fsPromises.mkdir(options.cacheDir!, { recursive: true });
+                  await fsPromises.writeFile(cachePath, rawText, "utf8");
+                } catch (err) {
+                  console.warn(
+                    `ACP registry cache write failed: ${err instanceof Error ? err.message : String(err)}`,
+                  );
+                }
+              }
+              return entries;
+            }
           }
+        } finally {
+          clearTimeout(timer);
         }
-      } finally {
-        clearTimeout(timer);
+      } catch (err) {
+        console.warn(
+          `ACP registry fetch failed, falling back: ${err instanceof Error ? err.message : String(err)}`,
+        );
       }
-    } catch (err) {
-      console.warn(
-        `ACP registry fetch failed, falling back: ${err instanceof Error ? err.message : String(err)}`,
-      );
     }
   }
   if (cachePath) {
@@ -1052,6 +1502,14 @@ export class AcpProviderAdapter implements ProviderAdapter {
   }
 
   async health(): Promise<HealthStatus> {
+    const baseCmd = path.basename(this.#command.command).toLowerCase();
+    // Do not probe generic runners (`npx`/`uvx`) as if they were the agent binary itself.
+    if (baseCmd === "npx" || baseCmd === "uvx") {
+      return {
+        status: "unavailable",
+        message: `Agent runs via '${baseCmd}' on demand; install the package explicitly or start a session to verify.`,
+      };
+    }
     const probe = await this.#runCli(this.#command.command, ["--version"]);
     if (!probe.ok && probe.code === "ENOENT")
       return {

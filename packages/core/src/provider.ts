@@ -290,6 +290,40 @@ export interface ProviderAdapter {
   stopSegment(segment: ActiveSegment, intent: StopIntent): Promise<void>;
 }
 
+export const PROVIDER_ID_RE = /^[a-z0-9][a-z0-9._:-]{0,63}$/;
+
+const REQUIRED_PROVIDER_ADAPTER_METHODS = [
+  "id",
+  "capabilities",
+  "health",
+  "listModels",
+  "startSegment",
+  "resumeSegment",
+  "sendTurn",
+  "steerTurn",
+  "resolveInteraction",
+  "stopSegment",
+] as const;
+
+/** Shared contract check for both `@pitchfork/sdk`'s `defineProvider` and `ExtensionHost.registerProvider`. */
+export function assertValidProviderAdapter(adapter: ProviderAdapter, context?: string): string {
+  const prefix = context ? `${context}: ` : "";
+  if (!adapter || typeof adapter !== "object") {
+    throw new Error(`${prefix}Invalid ProviderAdapter: expected an object`);
+  }
+  const rec = adapter as unknown as Record<string, unknown>;
+  for (const method of REQUIRED_PROVIDER_ADAPTER_METHODS) {
+    if (typeof rec[method] !== "function") {
+      throw new Error(`${prefix}Invalid ProviderAdapter: missing required method '${method}'`);
+    }
+  }
+  const id = adapter.id();
+  if (typeof id !== "string" || !PROVIDER_ID_RE.test(id)) {
+    throw new Error(`${prefix}Invalid ProviderAdapter id '${String(id)}'`);
+  }
+  return id;
+}
+
 export interface ExternalSessionResolver {
   canResolve(uri: string): boolean;
   readEvents(

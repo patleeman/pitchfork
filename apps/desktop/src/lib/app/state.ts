@@ -98,6 +98,13 @@ export interface DataState {
   /** Open unified attention items (GET /api/v1/attention, kept live by SSE). */
   attention: AttentionItem[];
   providers: ProviderStatus[];
+  providerUpdates: import("../types").ProviderUpdateInfo[];
+  providerUpdateCount: number;
+  providerUpdatesError: string | null;
+  providerCatalog: import("../types").ProviderCatalogEntry[];
+  providerCatalogSource: "live" | "cache" | "snapshot" | null;
+  providerCatalogUpdatedAt: string | null;
+  providerCatalogError: string | null;
   models: Record<string, ModelInfo[]>;
   /** Tracks providers whose model fetch succeeded (even if the returned list was empty). */
   modelsLoaded: Record<string, boolean>;
@@ -243,6 +250,13 @@ export const data = createStore<DataState>({
   inbox: null,
   attention: [],
   providers: [],
+  providerUpdates: [],
+  providerUpdateCount: 0,
+  providerUpdatesError: null,
+  providerCatalog: [],
+  providerCatalogSource: null,
+  providerCatalogUpdatedAt: null,
+  providerCatalogError: null,
   models: {},
   modelsLoaded: {},
   modelsError: {},
