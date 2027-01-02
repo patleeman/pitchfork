@@ -24,6 +24,7 @@ import type {
   PageComment,
   ProactiveAttentionActionResponse,
   ProactiveAttentionResponse,
+  ProviderUserSettings,
   ThreadId,
   ThreadStatus,
   TriageProvider,
@@ -44,9 +45,11 @@ import {
 import {
   AcpProviderAdapter,
   AntigravityProviderAdapter,
+  acpAdapterForEntry,
   ClaudeCodeProviderAdapter,
   CodexProviderAdapter,
   createSshProviderSpec,
+  KNOWN_ACP_AGENTS,
   NativeExternalSessionResolver,
   OpencodeProviderAdapter,
   PiProviderAdapter,
@@ -139,6 +142,11 @@ import { createThemeHandler } from "./routes/theme.js";
 import { handleTopicsHubRoutes } from "./routes/topics-hub.js";
 import { createTranscriptionHandler } from "./routes/transcription.js";
 import { SettingsStore, SettingsValidationError } from "./settings.js";
+import {
+  type DetectHarnessesOptions,
+  detectInstalledAcpHarnesses,
+  resolveInstalledBinary,
+} from "./setup.js";
 import { attachStatusBoardProgressListener, buildStatusBoard } from "./status-board.js";
 import {
   detectAudioMimeType,
@@ -593,7 +601,15 @@ export interface StartPitchforkDaemonOptions {
   readonly wsEvictGraceMs?: number;
 }
 
-export function createDefaultProviderRegistry(config: PitchforkDaemonConfig): ProviderRegistry {
+export interface DefaultProviderRegistryOptions {
+  readonly providerSettings?: Readonly<Record<string, ProviderUserSettings>>;
+  readonly detectOptions?: DetectHarnessesOptions;
+}
+
+export function createDefaultProviderRegistry(
+  config: PitchforkDaemonConfig,
+  options: DefaultProviderRegistryOptions = {},
+): ProviderRegistry {
   const registry = new ProviderRegistry();
   registry.register(new PiProviderAdapter());
   registry.register(new CodexProviderAdapter());
@@ -601,6 +617,42 @@ export function createDefaultProviderRegistry(config: PitchforkDaemonConfig): Pr
   registry.register(new OpencodeProviderAdapter());
   registry.register(new ClaudeCodeProviderAdapter());
   registry.register(new AcpProviderAdapter());
+
+  const installedAcpById = new Map(
+    detectInstalledAcpHarnesses(options.detectOptions)
+      .filter((entry) => entry.installed && entry.binaryPath)
+      .map((entry) => [entry.id, entry.binaryPath!] as const),
+  );
+  for (const entry of KNOWN_ACP_AGENTS) {
+    const userSetting = options.providerSettings?.[entry.id];
+    const explicitlyEnabled = userSetting?.enabled === true;
+    const explicitlyDisabled = userSetting?.enabled === false;
+    if (explicitlyDisabled) continue;
+    // Skip duplicating native `opencode` unless `acp-opencode` is explicitly enabled.
+    if (entry.id === "acp-opencode") {
+      if (explicitlyEnabled) {
+        const resolvedOpencode = resolveInstalledBinary(
+          entry.command.command,
+          options.detectOptions,
+        );
+        const entryToRegister =
+          resolvedOpencode !== undefined
+            ? { ...entry, command: { ...entry.command, command: resolvedOpencode } }
+            : entry;
+        registry.register(acpAdapterForEntry(entryToRegister));
+      }
+      continue;
+    }
+    const resolvedBinary = installedAcpById.get(entry.id);
+    if (resolvedBinary !== undefined || explicitlyEnabled) {
+      const entryToRegister =
+        resolvedBinary !== undefined
+          ? { ...entry, command: { ...entry.command, command: resolvedBinary } }
+          : entry;
+      registry.register(acpAdapterForEntry(entryToRegister));
+    }
+  }
+
   registry.registerExternalResolver(new NativeExternalSessionResolver());
 
   for (const [hostName, hostCfg] of Object.entries(config.sshHosts)) {
@@ -659,7 +711,13 @@ export async function startPitchforkDaemon(
   const wiki = new GitWikiStore(path.join(config.dataDir, "wiki"));
   const settings = new SettingsStore(config.dataDir);
   const savedSettings = settings.read();
-  const providers = options.providers ?? createDefaultProviderRegistry(config);
+  const providers =
+    options.providers ??
+    createDefaultProviderRegistry(config, {
+      ...(savedSettings.providers !== undefined
+        ? { providerSettings: savedSettings.providers }
+        : {}),
+    });
   const rawDefaultProvider = savedSettings.defaultProvider ?? config.defaultProvider;
   const effectiveDefaultProvider =
     savedSettings.providers?.[rawDefaultProvider]?.enabled === false

@@ -74,6 +74,7 @@ immediately. `--delay-ms` adds a delay before restart.
 
 ```sh
 fk init [--data-dir <dir>]
+fk setup [--auto|--yes] [--dry-run] [--force] [--json] [--data-dir <dir>]
 fk pair [--url <url>] [--json]
 fk ledger [--limit 20] [--search <query>]
 fk thread list | read <id> | fork | send | wait | land | discard
@@ -81,6 +82,14 @@ fk inbox [list | approve | deny | answer]
 ```
 
 `init` creates the data directory and bootstraps the Wiki.
+`setup` detects installed coding harnesses (`claude-code`, `codex`,
+`antigravity`, `opencode`, `pi`, and built-in `acp-*` agents except
+`acp-opencode`) and writes `defaultProvider` to `settings.json` when
+unset, preferring native harnesses over ACP agents. It only checks
+binary and config file presence and never reads secret values.
+`--auto` and `--yes` run non-interactively. `--dry-run` prints the
+plan without writing. `--force` replaces an existing
+`defaultProvider`. `--json` prints machine-readable output.
 `pair` shows the mobile pairing QR code and URI. `--json` prints
 machine-readable output. `ledger` reads recent history.
 `--search` searches the ledger. `thread` manages Branches and

@@ -70,25 +70,25 @@ The persistent default-provider Settings enum does not include `acp`; use an exp
 | Updates             | `session/update` notifications translated to canonical events                               |
 | Stop                | Kill the managed process group after rejecting pending requests and cancelling interactions |
 
-The default daemon registry contains one generic `acp` adapter. The 11 built-in agents below are catalog entries; they are not automatically registered as 11 separate provider IDs.
+The default daemon registry contains the generic `acp` adapter plus every installed built-in agent from `KNOWN_ACP_AGENTS` (or any entry explicitly enabled in `settings.json` under `providers.<id>.enabled`). It skips `acp-opencode` unless explicitly enabled because the native `opencode` adapter is already registered.
 
 ## Built-in ACP agents
 
 `KNOWN_ACP_AGENTS` contains these exact entries:
 
-| ID             | Name               | Description             | Launch command             |
-| -------------- | ------------------ | ----------------------- | -------------------------- |
-| `acp-gemini`   | Gemini CLI         | Google Gemini via ACP.  | `gemini --acp`             |
-| `acp-cursor`   | Cursor Agent       | Cursor agent via ACP.   | `cursor-agent agent stdio` |
-| `acp-grok`     | Grok Build         | xAI Grok Build via ACP. | `grok agent stdio`         |
-| `acp-copilot`  | GitHub Copilot CLI | Muse via ACP.           | `copilot --acp --stdio`    |
-| `acp-goose`    | Goose              | Goose via ACP.          | `goose acp`                |
-| `acp-qwen`     | Qwen Code          | Qwen Code via ACP.      | `qwen --acp`               |
-| `acp-kimi`     | Kimi Code          | Kimi Code via ACP.      | `kimi --acp`               |
-| `acp-mistral`  | Mistral Vibe       | Mistral Vibe via ACP.   | `vibe --acp`               |
-| `acp-omp`      | omp                | omp via ACP.            | `omp acp`                  |
-| `acp-hermes`   | Hermes Agent       | Hermes Agent via ACP.   | `hermes acp`               |
-| `acp-opencode` | OpenCode (ACP)     | OpenCode via ACP.       | `opencode acp`             |
+| ID             | Name               | Description                 | Launch command             |
+| -------------- | ------------------ | --------------------------- | -------------------------- |
+| `acp-gemini`   | Gemini CLI         | Google Gemini via ACP.      | `gemini --acp`             |
+| `acp-cursor`   | Cursor Agent       | Cursor agent via ACP.       | `cursor-agent agent stdio` |
+| `acp-grok`     | Grok Build         | xAI Grok Build via ACP.     | `grok agent stdio`         |
+| `acp-copilot`  | GitHub Copilot CLI | GitHub Copilot CLI via ACP. | `copilot --acp --stdio`    |
+| `acp-goose`    | Goose              | Goose via ACP.              | `goose acp`                |
+| `acp-qwen`     | Qwen Code          | Qwen Code via ACP.          | `qwen --acp`               |
+| `acp-kimi`     | Kimi Code          | Kimi Code via ACP.          | `kimi --acp`               |
+| `acp-mistral`  | Mistral Vibe       | Mistral Vibe via ACP.       | `vibe --acp`               |
+| `acp-omp`      | omp                | omp via ACP.                | `omp acp`                  |
+| `acp-hermes`   | Hermes Agent       | Hermes Agent via ACP.       | `hermes acp`               |
+| `acp-opencode` | OpenCode (ACP)     | OpenCode via ACP.           | `opencode acp`             |
 
 The first six entries are marked featured: Gemini, Cursor, Grok, Copilot, Goose, and Qwen. Every entry has built-in source. Authentication remains the selected agent's responsibility; Pitchfork does not create vendor accounts or store their OAuth tokens.
 

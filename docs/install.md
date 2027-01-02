@@ -47,6 +47,12 @@ Skip the terminal client and install only the command-line tools:
 curl -fsSL https://github.com/patleeman/pitchfork/releases/latest/download/install.sh | sh -s -- --skip-tui
 ```
 
+Skip automatic harness setup (`fk setup --auto`):
+
+```sh
+curl -fsSL https://github.com/patleeman/pitchfork/releases/latest/download/install.sh | sh -s -- --no-setup
+```
+
 Use another install folder:
 
 ```sh
@@ -97,6 +103,24 @@ Install gives you the daemon and the terminal client. Pick a view:
 You can use more than one. They all show the same workspace.
 
 ## Finish first run
+
+The installer runs `fk setup --auto` after installing Pitchfork. That
+command checks which supported coding harnesses you already have
+installed (Claude Code, Codex, Antigravity, OpenCode, Pi, and built-in
+ACP agents such as Gemini CLI, Cursor Agent, Grok Build, GitHub Copilot
+CLI, Goose, Qwen Code, Kimi Code, Mistral Vibe, omp, and Hermes Agent)
+and sets `defaultProvider` in `settings.json` automatically. Native
+harnesses rank ahead of ACP agents. It checks only for binary and
+config presence. It never reads or prints token values.
+
+Re-run setup at any time:
+
+```sh
+fk setup            # detect harnesses and set defaultProvider if unset
+fk setup --dry-run  # preview without writing settings.json
+fk setup --force    # replace an existing defaultProvider
+fk setup --json     # print machine-readable detection output
+```
 
 Open Pitchfork. Guided onboarding walks you through six steps:
 

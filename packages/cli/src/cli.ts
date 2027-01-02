@@ -7,7 +7,7 @@ import { isProposalId, type PitchforkClient } from "@pitchfork/core";
 import { openDataStore } from "@pitchfork/store";
 import { GitWikiStore } from "@pitchfork/wiki";
 import { createHttpPitchforkClient, startEmbeddedPitchforkClient } from "./client.js";
-import { loadDaemonConfig } from "./config.js";
+import { defaultDataDir, loadDaemonConfig } from "./config.js";
 import {
   daemonHttpPost,
   daemonLogPath,
@@ -49,6 +49,7 @@ import {
   resolveServerToken,
 } from "./servers-store.js";
 import { parseSettingsJsonc, SettingsStore } from "./settings.js";
+import { formatSetupReport, runSetup } from "./setup.js";
 
 interface CommonFlags {
   readonly mode?: string;
@@ -115,8 +116,20 @@ function parseFlags(argv: readonly string[]): CommonFlags {
     if (arg === "--mode" && argv[i + 1]) mode = argv[++i]!;
     else if ((arg === "-p" || arg === "--print") && argv[i + 1]) printPrompt = argv[++i]!;
     else if (arg.startsWith("--print=")) printPrompt = arg.slice("--print=".length);
-    else if (arg === "--data-dir" && argv[i + 1]) dataDir = argv[++i]!;
-    else if (arg === "--provider" && argv[i + 1]) provider = argv[++i]!;
+    else if (arg === "--data-dir") {
+      const next = argv[i + 1];
+      if (!next || next.startsWith("-")) {
+        throw new Error("Missing directory path for --data-dir.");
+      }
+      dataDir = next;
+      i += 1;
+    } else if (arg.startsWith("--data-dir=")) {
+      const value = arg.slice("--data-dir=".length);
+      if (!value || value.startsWith("-")) {
+        throw new Error("Missing directory path for --data-dir.");
+      }
+      dataDir = value;
+    } else if (arg === "--provider" && argv[i + 1]) provider = argv[++i]!;
     else if (arg === "--model" && argv[i + 1]) model = argv[++i]!;
     else if (arg === "--url" && argv[i + 1]) url = argv[++i]!;
     else if (arg === "--server" && argv[i + 1]) server = argv[++i]!;
@@ -343,6 +356,8 @@ function printHelp(): void {
       "",
       "Subcommands:",
       "  fk init [--data-dir <dir>]                      Initialize data directory and bootstrap wiki",
+      "  fk setup [--auto|--yes] [--dry-run] [--force] [--json] [--data-dir <dir>]",
+      "                                                  Detect installed coding harnesses and configure defaultProvider",
       "  fk pair [--url <url>] [--json]                  Show mobile pairing QR code and URI",
       "  fk ledger [--limit 20] [--search <query>]       Read or search the ledger",
       "  fk thread list | read <id> | fork | send | wait | land | discard",
@@ -374,6 +389,7 @@ function printHelp(): void {
 const KNOWN_SUBCOMMANDS = new Set([
   "help",
   "init",
+  "setup",
   "pair",
   "daemon",
   "serve",
@@ -936,6 +952,36 @@ function formatTransportLabel(transport: PairingTransport): string {
   }
 }
 
+function handleSetupCommand(flags: CommonFlags): void {
+  let auto = false;
+  let dryRun = false;
+  let force = false;
+  for (const arg of flags.passthroughArgs) {
+    if (arg === "--auto" || arg === "--yes" || arg === "-y") {
+      auto = true;
+    } else if (arg === "--dry-run") {
+      dryRun = true;
+    } else if (arg === "--force") {
+      force = true;
+    } else {
+      throw new Error(
+        `Unknown setup flag '${arg}'. Usage: fk setup [--auto|--yes] [--dry-run] [--force] [--json] [--data-dir <dir>]`,
+      );
+    }
+  }
+
+  const dataDir = path.resolve(
+    flags.dataDir ?? process.env["PITCHFORK_DATA_DIR"] ?? defaultDataDir(),
+  );
+
+  const result = runSetup({ dataDir, auto, dryRun, force });
+  if (flags.json) {
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    return;
+  }
+  process.stdout.write(formatSetupReport(result));
+}
+
 async function handlePairCommand(flags: CommonFlags): Promise<void> {
   const cfg = loadDaemonConfig(flags.dataDir !== undefined ? { dataDir: flags.dataDir } : {});
   const tok = apiToken(flags.token) ?? cfg.apiToken;
@@ -1225,6 +1271,11 @@ async function runCli(rawArgv: readonly string[]): Promise<void> {
 
   if (cmd === "daemon") {
     await handleDaemonCommand(flags);
+    return;
+  }
+
+  if (cmd === "setup") {
+    handleSetupCommand(flags);
     return;
   }
 

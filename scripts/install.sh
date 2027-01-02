@@ -10,6 +10,7 @@ VERSION="latest"
 PREFIX="${HOME}/.local"
 DRY_RUN=0
 SKIP_TUI=0
+NO_SETUP=0
 BASE_URL="${PITCHFORK_RELEASE_BASE_URL:-}"
 REPO="${PITCHFORK_REPO:-patleeman/pitchfork}"
 STAGE=""
@@ -32,11 +33,12 @@ NL="${NL%x}"
 
 usage() {
   cat <<'EOF'
-Usage: sh install.sh [--version VERSION] [--prefix DIR] [--dry-run] [--skip-tui]
+Usage: sh install.sh [--version VERSION] [--prefix DIR] [--dry-run] [--skip-tui] [--no-setup]
   --version VERSION   Release tag to install (default: latest)
   --prefix DIR        Install root (default: $HOME/.local)
   --dry-run           Print the install plan and exit without downloading
   --skip-tui          Install only the fk/fkd CLI, skip the fk-rex TUI
+  --no-setup          Skip automatic 'fk setup --auto' harness detection
   --help              Show this help
 Environment:
   PITCHFORK_REPO              GitHub repository slug (default: patleeman/pitchfork)
@@ -84,6 +86,10 @@ while [ $# -gt 0 ]; do
       ;;
     --skip-tui)
       SKIP_TUI=1
+      shift
+      ;;
+    --no-setup)
+      NO_SETUP=1
       shift
       ;;
     --help|-h)
@@ -202,6 +208,11 @@ if [ "$DRY_RUN" = "1" ]; then
     echo "  TUI:        skipped (--skip-tui)"
   fi
   echo "  Prefix:     ${PREFIX}"
+  if [ "$NO_SETUP" != "1" ]; then
+    echo "  Setup:      ${PREFIX}/bin/fk setup --auto (detect installed harnesses)"
+  else
+    echo "  Setup:      skipped (--no-setup)"
+  fi
   echo "  Checksums:  ${BASE_URL}SHA256SUMS.txt (verified before install)"
   echo "  Next steps: fk --demo / fk setup"
   exit 0
@@ -587,6 +598,15 @@ case ":${PATH}:" in
   *:"${PREFIX}/bin":*) ;;
   *) echo "Add ${PREFIX}/bin to your PATH." ;;
 esac
+if [ "$NO_SETUP" != "1" ]; then
+  if ! "${PREFIX}/bin/fk" setup --auto; then
+    echo "install.sh: warning: automatic harness setup did not complete; run 'fk setup' manually." >&2
+  fi
+fi
 echo "Next steps:"
 echo "  fk --demo   # try a demo workspace"
-echo "  fk setup    # configure providers"
+if [ "$NO_SETUP" != "1" ]; then
+  echo "  fk setup    # re-run harness auto-detection"
+else
+  echo "  fk setup    # configure providers"
+fi

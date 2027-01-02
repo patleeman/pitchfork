@@ -42,23 +42,23 @@ Every top-level key is optional. Omit a key to use its default.
 Edit a key with `fk settings set <key> <value>` or edit the file
 directly.
 
-| Key                     | Meaning                                                                  |
-| ----------------------- | ------------------------------------------------------------------------ |
-| `defaultProvider`       | Agent provider for new threads. Default: `codex`                         |
-| `defaultModel`          | Model for new threads. Omit for the provider default                     |
-| `defaultReasoningLevel` | Reasoning effort for new threads                                         |
-| `pinnedModels`          | Saved provider and model pairs for quick picking                         |
-| `providers`             | Per-provider settings: `enabled`, `defaultModel`, `baseUrl`, `apiKeyEnv` |
-| `theme`                 | Client theme: `auto`, `dark`, or `light`                                 |
-| `runtime`               | Thread and wakeup limits. See below                                      |
-| `daemon`                | Daemon bind settings. See below                                          |
-| `attention`             | Inbox presentation limits. See below                                     |
-| `triage`                | Decision routing. See below                                              |
-| `agentReplies`          | Controls optional `::next` context-note instructions in hydrated prompts |
-| `pact`                  | Policy guardrail mode. See below                                         |
-| `mainConcurrency`       | `fork_and_merge` or `queue` for Main                                     |
-| `sshHosts`              | Remote `fk-runner` hosts. See below                                      |
-| `extensions`            | Per-extension settings, namespaced by extension id                       |
+| Key                     | Meaning                                                                                     |
+| ----------------------- | ------------------------------------------------------------------------------------------- |
+| `defaultProvider`       | Agent provider for new threads. Default: auto-detected installed harness (fallback `codex`) |
+| `defaultModel`          | Model for new threads. Omit for the provider default                                        |
+| `defaultReasoningLevel` | Reasoning effort for new threads                                                            |
+| `pinnedModels`          | Saved provider and model pairs for quick picking                                            |
+| `providers`             | Per-provider settings: `enabled`, `defaultModel`, `baseUrl`, `apiKeyEnv`                    |
+| `theme`                 | Client theme: `auto`, `dark`, or `light`                                                    |
+| `runtime`               | Thread and wakeup limits. See below                                                         |
+| `daemon`                | Daemon bind settings. See below                                                             |
+| `attention`             | Inbox presentation limits. See below                                                        |
+| `triage`                | Decision routing. See below                                                                 |
+| `agentReplies`          | Controls optional `::next` context-note instructions in hydrated prompts                    |
+| `pact`                  | Policy guardrail mode. See below                                                            |
+| `mainConcurrency`       | `fork_and_merge` or `queue` for Main                                                        |
+| `sshHosts`              | Remote `fk-runner` hosts. See below                                                         |
+| `extensions`            | Per-extension settings, namespaced by extension id                                          |
 
 `$schema` points at the generated JSON schema. Run
 `fk settings schema` to print it. Extension settings live under

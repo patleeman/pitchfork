@@ -21,6 +21,7 @@ import {
   DEFAULT_PACT,
   DEFAULT_TRIAGE,
 } from "@pitchfork/core";
+import { KNOWN_ACP_AGENTS } from "@pitchfork/providers";
 import { parseSettingsJsonc, stripJsonComments } from "./settings-jsonc.js";
 
 export { parseSettingsJsonc, stripJsonComments };
@@ -39,6 +40,16 @@ export class SettingsValidationError extends Error {
   }
 }
 
+export const BUILTIN_DEFAULT_PROVIDERS: readonly string[] = [
+  "claude-code",
+  "codex",
+  "antigravity",
+  "pi",
+  "opencode",
+  "acp",
+  ...KNOWN_ACP_AGENTS.map((entry) => entry.id),
+];
+
 export const CORE_SETTINGS_SECTIONS: readonly SettingsSectionSchema[] = [
   {
     namespace: "core",
@@ -50,7 +61,7 @@ export const CORE_SETTINGS_SECTIONS: readonly SettingsSectionSchema[] = [
         label: "Default provider",
         description: "Primary agent harness used on main and new threads unless overridden.",
         type: "enum",
-        enum: ["codex", "antigravity", "pi", "opencode"],
+        enum: [...BUILTIN_DEFAULT_PROVIDERS],
         default: "codex",
       },
       {
@@ -1013,6 +1024,53 @@ export class SettingsStore implements SettingsBackend {
       }
     }
     return undefined;
+  }
+
+  readRawStrict(): Record<string, unknown> {
+    if (!fs.existsSync(this.filePath)) {
+      return {};
+    }
+    const raw = fs.readFileSync(this.filePath, "utf8");
+    let parsed: unknown;
+    try {
+      parsed = parseSettingsJsonc(raw);
+    } catch (err) {
+      throw new Error(
+        `Refusing to overwrite malformed settings file ${this.filePath}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error(
+        `Refusing to overwrite settings file ${this.filePath}: expected a JSON object at top level.`,
+      );
+    }
+    return parsed as Record<string, unknown>;
+  }
+
+  /**
+   * Updates the provided top-level settings patch while failing closed on malformed
+   * `settings.json` and preserving all existing unrelated and unknown keys verbatim.
+   */
+  updatePreservingUnknown(patch: Partial<PitchforkSettings>): Record<string, unknown> {
+    const existing = this.readRawStrict();
+    const patchObj: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(patch)) {
+      if (v !== undefined) patchObj[k] = v;
+    }
+    const issues = this.validateRaw(patchObj);
+    if (issues.length > 0) {
+      throw new Error(
+        `Invalid settings: ${issues.map((i) => `${i.path}: ${i.message}`).join("; ")}`,
+      );
+    }
+    const merged: Record<string, unknown> = {
+      $schema: typeof existing["$schema"] === "string" ? existing["$schema"] : `./${SCHEMA_FILE}`,
+      ...existing,
+      ...patchObj,
+    };
+    this.#writeRaw(`${JSON.stringify(merged, null, 2)}\n`);
+    this.#notifyAll(sanitizeSettings(merged));
+    return merged;
   }
 
   read(): PitchforkSettings {

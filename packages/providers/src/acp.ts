@@ -82,7 +82,7 @@ export const KNOWN_ACP_AGENTS: readonly AcpRegistryEntry[] = [
   {
     id: "acp-copilot",
     name: "GitHub Copilot CLI",
-    description: "Muse via ACP.",
+    description: "GitHub Copilot CLI via ACP.",
     featured: true,
     source: "builtin",
     command: { command: "copilot", args: ["--acp", "--stdio"] },

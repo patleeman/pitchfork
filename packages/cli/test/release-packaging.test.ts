@@ -366,6 +366,79 @@ describe("install.sh", () => {
     expect(fs.existsSync(path.join(prefix, "bin/fk-rex"))).toBe(false);
   });
 
+  it("runs fk setup --auto after install, honors --no-setup, and stays non-fatal on setup error", async () => {
+    const dryPrefix = path.join(tempDir(), "dry-prefix");
+    const dryRun = spawnSync(
+      "sh",
+      [installSh, "--dry-run", "--version", VERSION, "--prefix", dryPrefix, "--no-setup"],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PITCHFORK_RELEASE_BASE_URL: "http://127.0.0.1:9/" },
+      },
+    );
+    expect(dryRun.status).toBe(0);
+    expect(dryRun.stdout).toContain("skipped (--no-setup)");
+
+    const dir = tempDir();
+    const markerFile = path.join(dir, "setup-called");
+    makeTarball(
+      dir,
+      CLI_ARCHIVE,
+      {
+        [`${CLI_STEM}/bin/fk`]: `#!/bin/sh\necho "$@" >> "${markerFile}"\n`,
+        [`${CLI_STEM}/bin/fkd`]: "#!/bin/sh\necho fkd\n",
+        [`${CLI_STEM}/lib/pitchfork/package.json`]: '{"name":"pitchfork"}\n',
+      },
+      [CLI_STEM],
+    );
+    makeTarball(dir, REX_ARCHIVE, { "fk-rex": "#!/bin/sh\necho fk-rex 0.1.0\n" }, ["fk-rex"]);
+    writeChecksums(dir, [CLI_ARCHIVE, REX_ARCHIVE]);
+    const baseUrl = await serveRelease(dir);
+
+    const prefixAuto = path.join(tempDir(), "prefix-auto");
+    const autoRes = await runInstall(
+      ["--version", VERSION, "--prefix", prefixAuto],
+      baseUrl,
+      prefixAuto,
+    );
+    expect(autoRes.status, autoRes.stderr).toBe(0);
+    expect(fs.readFileSync(markerFile, "utf8").trim()).toBe("setup --auto");
+    expect(autoRes.stdout).toContain("re-run harness auto-detection");
+
+    fs.rmSync(markerFile, { force: true });
+    const prefixNoSetup = path.join(tempDir(), "prefix-no-setup");
+    const skipRes = await runInstall(
+      ["--version", VERSION, "--prefix", prefixNoSetup, "--no-setup"],
+      baseUrl,
+      prefixNoSetup,
+    );
+    expect(skipRes.status, skipRes.stderr).toBe(0);
+    expect(fs.existsSync(markerFile)).toBe(false);
+
+    const failDir = tempDir();
+    makeTarball(
+      failDir,
+      CLI_ARCHIVE,
+      {
+        [`${CLI_STEM}/bin/fk`]: "#!/bin/sh\nexit 7\n",
+        [`${CLI_STEM}/bin/fkd`]: "#!/bin/sh\necho fkd\n",
+        [`${CLI_STEM}/lib/pitchfork/package.json`]: '{"name":"pitchfork"}\n',
+      },
+      [CLI_STEM],
+    );
+    makeTarball(failDir, REX_ARCHIVE, { "fk-rex": "#!/bin/sh\necho fk-rex 0.1.0\n" }, ["fk-rex"]);
+    writeChecksums(failDir, [CLI_ARCHIVE, REX_ARCHIVE]);
+    const prefixWarn = path.join(tempDir(), "prefix-warn");
+    const warnRes = await runInstall(
+      ["--version", VERSION, "--prefix", prefixWarn],
+      await serveRelease(failDir),
+      prefixWarn,
+    );
+    expect(warnRes.status, warnRes.stderr).toBe(0);
+    expect(warnRes.stderr).toContain("warning: automatic harness setup did not complete");
+    expect(fs.existsSync(path.join(prefixWarn, "bin/fk"))).toBe(true);
+  });
+
   it("fails closed on checksum mismatch with zero installed files", async () => {
     const dir = tempDir();
     mockRelease(dir);

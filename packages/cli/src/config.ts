@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { SettingsStore } from "./settings.js";
+import { detectBestProvider } from "./setup.js";
 
 export interface SshHostConfig {
   readonly sshTarget: string;
@@ -134,11 +135,23 @@ export function loadDaemonConfig(
     (envDesktopDistDir && envDesktopDistDir.length > 0
       ? envDesktopDistDir
       : disk.daemon?.desktopDistDir?.trim() || undefined);
+  const envDefaultProvider = process.env["PITCHFORK_DEFAULT_PROVIDER"]?.trim();
+  const diskDefaultProvider =
+    disk.defaultProvider && disk.providers?.[disk.defaultProvider]?.enabled !== false
+      ? disk.defaultProvider
+      : undefined;
+  const fallbackProvider =
+    ["codex", "claude-code", "antigravity", "opencode", "pi"].find(
+      (id) => disk.providers?.[id]?.enabled !== false,
+    ) ?? "codex";
   const defaultProvider =
     overrides.defaultProvider ??
-    process.env["PITCHFORK_DEFAULT_PROVIDER"] ??
-    disk.defaultProvider ??
-    "codex";
+    (envDefaultProvider && envDefaultProvider.length > 0 ? envDefaultProvider : undefined) ??
+    diskDefaultProvider ??
+    detectBestProvider({
+      ...(disk.providers !== undefined ? { providerSettings: disk.providers } : {}),
+    }) ??
+    fallbackProvider;
   const defaultModel =
     overrides.defaultModel ??
     process.env["PITCHFORK_DEFAULT_MODEL"] ??

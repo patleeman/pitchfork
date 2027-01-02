@@ -40,5 +40,6 @@ export * from "./rpc.js";
 export * from "./server.js";
 export * from "./servers-store.js";
 export * from "./settings.js";
+export * from "./setup.js";
 export * from "./status-board.js";
 export * from "./ws-transport.js";
