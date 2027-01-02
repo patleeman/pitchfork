@@ -11,7 +11,14 @@ export interface ParsedTraceRef {
   readonly endSeq: number;
 }
 
-export interface DetailedTraceToolCall {
+export interface ToolLinkage {
+  readonly threadId?: string;
+  readonly wikiPath?: string;
+  readonly gitCommit?: string;
+  readonly proposalId?: string;
+}
+
+export interface DetailedTraceToolCall extends ToolLinkage {
   readonly id?: string;
   readonly name: string;
   readonly args?: unknown;
@@ -19,6 +26,150 @@ export interface DetailedTraceToolCall {
   readonly summary?: string;
   readonly ok: boolean;
   readonly durationMs?: number;
+}
+
+const COMMIT_SHA_RE = /^[0-9a-f]{7,40}$/i;
+
+function stripTraceToolPrefix(raw: string): string {
+  let name = raw.trim();
+  if (name.startsWith("default_api:")) name = name.slice("default_api:".length);
+  name = name.replace(/^mcp__.+?__/, "");
+  name = name.replace(/^mcp_([A-Za-z0-9-]+)_\1_/, "");
+  name = name.replace(/^mcp_[A-Za-z0-9-]+_/, "");
+  return name;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  return value as Record<string, unknown>;
+}
+
+function parseJsonObjectStrict(raw: unknown): Record<string, unknown> | null {
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return null;
+    try {
+      return asRecord(JSON.parse(trimmed));
+    } catch {
+      return null;
+    }
+  }
+  return asRecord(raw);
+}
+
+/** Resolves the canonical bare tool name (strictly unwrapping complete `call_mcp_tool` JSON objects). */
+export function resolveCanonicalToolName(tool: string, input?: unknown): string {
+  const bare = stripTraceToolPrefix(tool);
+  if (bare !== "call_mcp_tool") return bare;
+  const obj = parseJsonObjectStrict(input);
+  if (obj) {
+    const inner = obj["ToolName"] ?? obj["toolName"];
+    if (typeof inner === "string" && inner.trim()) {
+      return stripTraceToolPrefix(inner);
+    }
+  }
+  return bare;
+}
+
+function readEffectiveToolInput(tool: string, input?: unknown): Record<string, unknown> | null {
+  const obj = parseJsonObjectStrict(input);
+  if (!obj) return null;
+  if (stripTraceToolPrefix(tool) === "call_mcp_tool") {
+    const nested = parseJsonObjectStrict(obj["Arguments"] ?? obj["arguments"]);
+    if (nested) return nested;
+  }
+  return obj;
+}
+
+function hasAnyLinkage(linkage: ToolLinkage | undefined): linkage is ToolLinkage {
+  return Boolean(
+    linkage && (linkage.threadId || linkage.wikiPath || linkage.gitCommit || linkage.proposalId),
+  );
+}
+
+function spreadLinkage(linkage: ToolLinkage | undefined): ToolLinkage {
+  if (!linkage) return {};
+  return {
+    ...(linkage.threadId ? { threadId: linkage.threadId } : {}),
+    ...(linkage.wikiPath ? { wikiPath: linkage.wikiPath } : {}),
+    ...(linkage.gitCommit ? { gitCommit: linkage.gitCommit } : {}),
+    ...(linkage.proposalId ? { proposalId: linkage.proposalId } : {}),
+  };
+}
+
+/**
+ * Extracts `threadId` (for `thread_fork`) or `wikiPath` / `gitCommit` / `proposalId`
+ * (for `wiki_propose`) strictly from complete, valid JSON outputs marked `ok: true`.
+ *
+ * Fail-closed: rejects missing/false `ok`, unparseable or truncated JSON (zero regex
+ * fallback), error fields, and any `wiki_propose` status other than `"committed"` or
+ * `"pending_approval"`.
+ */
+export function extractToolLinkage(
+  tool: string,
+  input?: unknown,
+  _summary?: string,
+  output?: string,
+  ok?: boolean,
+): ToolLinkage | undefined {
+  if (ok !== true) return undefined;
+  const canonical = resolveCanonicalToolName(tool, input);
+  if (canonical !== "thread_fork" && canonical !== "wiki_propose") {
+    return undefined;
+  }
+  const outputObj = parseJsonObjectStrict(output);
+  if (!outputObj) return undefined;
+  if (outputObj["ok"] !== true || outputObj["error"] !== undefined) {
+    return undefined;
+  }
+
+  if (canonical === "thread_fork") {
+    const threadRec = asRecord(outputObj["thread"]);
+    const candidate =
+      threadRec?.["id"] ?? outputObj["threadId"] ?? outputObj["thread_id"] ?? outputObj["id"];
+    if (typeof candidate === "string" && candidate.startsWith("thr_")) {
+      return { threadId: candidate };
+    }
+    return undefined;
+  }
+
+  const status = typeof outputObj["status"] === "string" ? outputObj["status"] : undefined;
+  if (status !== "committed" && status !== "pending_approval") {
+    return undefined;
+  }
+
+  const inputObj = readEffectiveToolInput(tool, input);
+  let wikiPath: string | undefined;
+  let gitCommit: string | undefined;
+  let proposalId: string | undefined;
+
+  const previewRec = asRecord(outputObj["preview"]);
+  const proposalRec = asRecord(outputObj["proposal"]);
+  const pathCand = previewRec?.["path"] ?? proposalRec?.["path"] ?? outputObj["path"];
+  if (typeof pathCand === "string" && pathCand.trim().startsWith("/")) {
+    wikiPath = pathCand.trim();
+  } else if (inputObj && typeof inputObj["path"] === "string") {
+    const trimmed = inputObj["path"].trim();
+    if (trimmed.startsWith("/")) wikiPath = trimmed;
+  }
+
+  const commitCand = outputObj["gitCommit"] ?? outputObj["git_commit"] ?? outputObj["commit"];
+  if (typeof commitCand === "string" && COMMIT_SHA_RE.test(commitCand.trim())) {
+    gitCommit = commitCand.trim();
+  }
+
+  const propCand =
+    proposalRec?.["id"] ?? outputObj["proposalId"] ?? outputObj["proposal_id"] ?? outputObj["id"];
+  if (typeof propCand === "string" && propCand.startsWith("prop_")) {
+    proposalId = propCand;
+  }
+
+  const out: ToolLinkage = {
+    ...(wikiPath ? { wikiPath } : {}),
+    ...(gitCommit ? { gitCommit } : {}),
+    ...(proposalId ? { proposalId } : {}),
+  };
+  return hasAnyLinkage(out) ? out : undefined;
 }
 
 export function sanitizeCompactToolText(
@@ -92,6 +243,10 @@ interface MutableCollectedTool {
   finished: boolean;
   startedAtMs?: number;
   durationMs?: number;
+  threadId?: string;
+  wikiPath?: string;
+  gitCommit?: string;
+  proposalId?: string;
 }
 
 /**
@@ -135,6 +290,7 @@ export class CompactToolCallCollector {
     ok: boolean,
     summary?: string,
     nowMs = Date.now(),
+    linkage?: ToolLinkage,
   ): void {
     const cleanName = tool.trim() || "tool";
     const cleanSummary = sanitizeCompactToolText(summary);
@@ -146,6 +302,10 @@ export class CompactToolCallCollector {
       if (existing.startedAtMs !== undefined) {
         existing.durationMs = Math.max(0, Math.round(nowMs - existing.startedAtMs));
       }
+      if (linkage?.threadId) existing.threadId = linkage.threadId;
+      if (linkage?.wikiPath) existing.wikiPath = linkage.wikiPath;
+      if (linkage?.gitCommit) existing.gitCommit = linkage.gitCommit;
+      if (linkage?.proposalId) existing.proposalId = linkage.proposalId;
       return;
     }
     if (this.#ordered.length >= MAX_COMPACT_TOOL_CALLS) {
@@ -157,6 +317,7 @@ export class CompactToolCallCollector {
       ...(cleanSummary !== undefined ? { summary: cleanSummary } : {}),
       ok,
       finished: true,
+      ...spreadLinkage(linkage),
     };
     this.#ordered.push(entry);
     if (callId) {
@@ -171,6 +332,7 @@ export class CompactToolCallCollector {
       ...(item.summary !== undefined ? { summary: item.summary } : {}),
       ok: item.finished ? item.ok : false,
       ...(item.durationMs !== undefined ? { durationMs: item.durationMs } : {}),
+      ...spreadLinkage(item),
     }));
   }
 }
@@ -229,6 +391,10 @@ interface MutableDetailedTool {
   finished: boolean;
   startedAtMs?: number;
   durationMs?: number;
+  threadId?: string;
+  wikiPath?: string;
+  gitCommit?: string;
+  proposalId?: string;
 }
 
 /**
@@ -305,7 +471,7 @@ export function extractTraceTools(
           : typeof ev["name"] === "string"
             ? ev["name"]
             : "tool";
-      const ok = ev["ok"] !== false;
+      const ok = ev["ok"] === true;
       const summary = typeof ev["summary"] === "string" ? ev["summary"] : undefined;
       let output =
         typeof ev["output"] === "string"
@@ -321,13 +487,40 @@ export function extractTraceTools(
         typeof ev["durationMs"] === "number" && Number.isFinite(ev["durationMs"])
           ? Math.max(0, Math.round(ev["durationMs"]))
           : undefined;
+      const explicitLinkage: ToolLinkage = ok
+        ? {
+            ...(typeof ev["threadId"] === "string" && ev["threadId"].trim()
+              ? { threadId: ev["threadId"].trim() }
+              : {}),
+            ...(typeof ev["wikiPath"] === "string" && ev["wikiPath"].trim()
+              ? { wikiPath: ev["wikiPath"].trim() }
+              : {}),
+            ...(typeof ev["gitCommit"] === "string" && ev["gitCommit"].trim()
+              ? { gitCommit: ev["gitCommit"].trim() }
+              : {}),
+            ...(typeof ev["proposalId"] === "string" && ev["proposalId"].trim()
+              ? { proposalId: ev["proposalId"].trim() }
+              : {}),
+          }
+        : {};
 
       const existing = id ? byId.get(id) : undefined;
+      const inferredLinkage = ok
+        ? extractToolLinkage(existing?.name ?? name, existing?.args, summary, output, ok)
+        : undefined;
+      const mergedLinkage: ToolLinkage = {
+        ...spreadLinkage(inferredLinkage),
+        ...spreadLinkage(explicitLinkage),
+      };
       if (existing) {
         existing.ok = ok;
         existing.finished = true;
         if (summary !== undefined) existing.summary = summary;
         if (output !== undefined) existing.output = output;
+        if (mergedLinkage.threadId) existing.threadId = mergedLinkage.threadId;
+        if (mergedLinkage.wikiPath) existing.wikiPath = mergedLinkage.wikiPath;
+        if (mergedLinkage.gitCommit) existing.gitCommit = mergedLinkage.gitCommit;
+        if (mergedLinkage.proposalId) existing.proposalId = mergedLinkage.proposalId;
         if (explicitDuration !== undefined) {
           existing.durationMs = explicitDuration;
         } else if (tsMs !== undefined && existing.startedAtMs !== undefined) {
@@ -342,6 +535,7 @@ export function extractTraceTools(
           ok,
           finished: true,
           ...(explicitDuration !== undefined ? { durationMs: explicitDuration } : {}),
+          ...spreadLinkage(mergedLinkage),
         };
         ordered.push(item);
         if (id) byId.set(id, item);
@@ -357,6 +551,7 @@ export function extractTraceTools(
     ...(item.summary !== undefined ? { summary: item.summary } : {}),
     ok: item.finished ? item.ok : false,
     ...(item.durationMs !== undefined ? { durationMs: item.durationMs } : {}),
+    ...spreadLinkage(item),
   }));
 }
 
@@ -373,6 +568,7 @@ export function extractCompactToolCallsFromEvents(
       ...(summary !== undefined ? { summary } : {}),
       ok: item.ok,
       ...(item.durationMs !== undefined ? { durationMs: item.durationMs } : {}),
+      ...spreadLinkage(item),
     };
   });
 }

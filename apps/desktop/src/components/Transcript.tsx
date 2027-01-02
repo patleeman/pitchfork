@@ -78,6 +78,7 @@ import {
   buildMainTimeline,
   buildThreadTimeline,
   extractDayAnchors,
+  filterItemsCoveredByLiveTurns,
   filterLiveTurnsForTopics,
   type ItemOf,
   liveTurnAttributionKey,
@@ -116,7 +117,8 @@ import {
   QuotedTether,
   UserMessageBody,
 } from "./transcript/shared";
-import { ThinkingRow, ToolGroupRow, ToolRow, ToolTombstone } from "./transcript/ToolRows";
+import { ThinkingRow, ToolGroupRow, ToolRow } from "./transcript/ToolRows";
+import { ToolTreeNodeRow, TurnToolTree } from "./transcript/ToolTree";
 import {
   buildWorkerPeekItems,
   formatWorkerStripStatus,
@@ -1072,11 +1074,30 @@ function useActivityGroupManualState(key: string): boolean | null {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
+const EMPTY_VISITED_IDS = new Set<string>();
+
 function renderActivityEntry(entry: ActivityGroupEntry, isPulsing: boolean) {
   const timeText = entry.timeLabel ?? clockTime(entry.at);
   switch (entry.type) {
     case "worker":
-      return <WorkerCard key={entry.key} item={entry} timeText={timeText} isPulsing={isPulsing} />;
+      return (
+        <ToolTreeNodeRow
+          key={entry.key}
+          node={{
+            id: entry.key,
+            name: "thread_fork",
+            label: entry.title,
+            threadId: entry.threadId,
+            role: entry.role,
+            ...(entry.outcome ? { outcome: entry.outcome } : {}),
+            ...(entry.outcomeSummary ? { outcomeSummary: entry.outcomeSummary } : {}),
+            status: "success",
+          }}
+          depth={0}
+          visitedIds={EMPTY_VISITED_IDS}
+          hideReviewers
+        />
+      );
     case "land":
       return <LandedRow key={entry.key} item={entry} timeText={timeText} isPulsing={isPulsing} />;
     case "discard":
@@ -1085,7 +1106,21 @@ function renderActivityEntry(entry: ActivityGroupEntry, isPulsing: boolean) {
       );
     case "wiki":
       return (
-        <WikiCommitRow key={entry.key} item={entry} timeText={timeText} isPulsing={isPulsing} />
+        <ToolTreeNodeRow
+          key={entry.key}
+          node={{
+            id: entry.key,
+            name: "wiki_commit",
+            label: entry.paths.join(", "),
+            ...(entry.paths[0] ? { wikiPath: entry.paths[0] } : {}),
+            gitCommit: entry.commit,
+            ...(entry.proposalId ? { proposalId: entry.proposalId } : {}),
+            status: "success",
+          }}
+          depth={0}
+          visitedIds={EMPTY_VISITED_IDS}
+          hideReviewers
+        />
       );
     case "monologue":
       return <MonologueEntryRows key={entry.key} entry={entry} />;
@@ -1179,13 +1214,14 @@ export const ActivityGroupRow = memo(function ActivityGroupRow({
       data-activity-group=""
       data-drawer-mode={visibility.mode}
       data-monologue-summary={!item.hasNonMonologue ? "" : undefined}
-      className={cn("my-0.5 transition-colors", isPulsing && "bb-search-flash")}
+      className={cn("my-0.5 px-2 transition-colors", isPulsing && "bb-search-flash")}
     >
       <button
         type="button"
+        data-tool-tree-toggle="turn"
         aria-expanded={isExpanded}
         onClick={() => toggleActivityGroup(item.key, isExpanded)}
-        className="group/drawer flex w-full cursor-pointer items-center gap-2 rounded-[6px] px-2 py-0.5 text-left text-[11.5px] text-muted-foreground transition-colors hover:bg-state-hover/70 hover:text-foreground"
+        className="group/drawer -ml-1 flex w-full cursor-pointer items-center gap-2 rounded-[6px] px-1 py-0.5 text-left text-[12px] leading-5 text-muted-foreground transition-colors hover:bg-state-hover/70 hover:text-foreground"
       >
         <ChevronRight
           className={cn(
@@ -1213,14 +1249,11 @@ export const ActivityGroupRow = memo(function ActivityGroupRow({
       {visibleEntries.length > 0 && (
         <div
           data-activity-group-body={visibility.mode}
-          className={cn(
-            "mt-0.5 space-y-0.5 pl-5 [&_.pf-activity-strip]:my-0",
-            isExpanded && "border-b border-border-seam/40 pb-1",
-          )}
+          className="mt-0.5 ml-1.5 space-y-0.5 border-l border-border-seam/70 pl-2"
         >
           {visibleEntries.map((entry) => renderActivityEntry(entry, false))}
           {isExpanded && summary.hasMonologue && (
-            <div className="px-2 pt-0.5">
+            <div className="px-1.5 pt-0.5">
               <button
                 type="button"
                 className="cursor-pointer text-[11px] font-medium text-subtle-foreground hover:text-foreground hover:underline"
@@ -2223,7 +2256,7 @@ const TranscriptRow = memo(function TranscriptRow({
             traceNode={
               (item.toolCalls?.length || item.traceRef) && item.seq !== undefined
                 ? () => (
-                    <ToolTombstone
+                    <TurnToolTree
                       seq={item.seq as number}
                       toolCalls={item.toolCalls}
                       traceRef={item.traceRef}
@@ -2270,7 +2303,30 @@ const TranscriptRow = memo(function TranscriptRow({
       return <BranchCard item={item} timeText={timeText} isPulsing={isPulsing} />;
 
     case "worker":
-      return <WorkerCard item={item} timeText={timeText} isPulsing={isPulsing} />;
+      return (
+        <div
+          data-item-key={item.key}
+          data-tool-tree=""
+          data-tool-tree-state="collapsed"
+          className={cn("my-0.5", isPulsing && "bb-search-flash")}
+        >
+          <ToolTreeNodeRow
+            node={{
+              id: item.key,
+              name: "thread_fork",
+              label: item.title,
+              threadId: item.threadId,
+              role: item.role,
+              ...(item.outcome ? { outcome: item.outcome } : {}),
+              ...(item.outcomeSummary ? { outcomeSummary: item.outcomeSummary } : {}),
+              status: "success",
+            }}
+            depth={0}
+            visitedIds={EMPTY_VISITED_IDS}
+            hideReviewers
+          />
+        </div>
+      );
 
     case "land":
       return <LandedRow item={item} timeText={timeText} isPulsing={isPulsing} />;
@@ -2282,7 +2338,29 @@ const TranscriptRow = memo(function TranscriptRow({
       return <ApprovalCard item={item} approval={approval} isPulsing={isPulsing} />;
 
     case "wiki":
-      return <WikiCommitRow item={item} timeText={timeText} isPulsing={isPulsing} />;
+      return (
+        <div
+          data-item-key={item.key}
+          data-tool-tree=""
+          data-tool-tree-state="collapsed"
+          className={cn("my-0.5", isPulsing && "bb-search-flash")}
+        >
+          <ToolTreeNodeRow
+            node={{
+              id: item.key,
+              name: "wiki_commit",
+              label: item.paths.join(", "),
+              ...(item.paths[0] ? { wikiPath: item.paths[0] } : {}),
+              gitCommit: item.commit,
+              ...(item.proposalId ? { proposalId: item.proposalId } : {}),
+              status: "success",
+            }}
+            depth={0}
+            visitedIds={EMPTY_VISITED_IDS}
+            hideReviewers
+          />
+        </div>
+      );
 
     case "quiet_update":
       return <QuietUpdateRow item={item} timeText={timeText} isPulsing={isPulsing} />;
@@ -2480,6 +2558,24 @@ export function Transcript() {
   const activeTurnMetaKey = useStore(turnsStore, (s) =>
     liveTurnAttributionKey(activeTurnsForOwner(s.turns, activeOwner)),
   );
+  const liveToolCoverageKey = useStore(turnsStore, (s) => {
+    if (branchId) return "";
+    const turns = activeTurnsForOwner(s.turns, "main");
+    const visible =
+      topicFilters.length === 0
+        ? turns
+        : filterLiveTurnsForTopics(turns, { topicFilters, ledger, ledgerTags });
+    const parts: string[] = [];
+    for (const t of visible) {
+      for (const tc of t.tools) {
+        if (tc.threadId) parts.push(`t:${tc.threadId}`);
+        // Only suppress by wikiPath when gitCommit is absent so distinct commits on the same path stay visible.
+        if (tc.gitCommit) parts.push(`c:${tc.gitCommit}`);
+        else if (tc.wikiPath) parts.push(`w:${tc.wikiPath}`);
+      }
+    }
+    return parts.join("\0");
+  });
   const activeTurnIds = useMemo(() => {
     void activeTurnMetaKey;
     const turns = activeTurnsForOwner(turnsStore.get().turns, activeOwner);
@@ -2495,7 +2591,7 @@ export function Transcript() {
 
   const rawItems = useMemo<TimelineItem[]>(() => {
     if (branchId) return buildThreadTimeline(branchEvents);
-    return buildMainTimeline({
+    const built = buildMainTimeline({
       ledger,
       threads: threadMeta,
       topics,
@@ -2507,6 +2603,22 @@ export function Transcript() {
       lastSeenSeq,
       sinceYouLeftSeq,
     });
+    if (!liveToolCoverageKey) return built;
+    const liveThreadIds = new Set<string>();
+    const liveWikiPaths = new Set<string>();
+    const liveWikiCommits = new Set<string>();
+    for (const part of liveToolCoverageKey.split("\0")) {
+      if (part.startsWith("t:")) liveThreadIds.add(part.slice(2));
+      else if (part.startsWith("w:")) liveWikiPaths.add(part.slice(2));
+      else if (part.startsWith("c:")) liveWikiCommits.add(part.slice(2));
+    }
+    return filterItemsCoveredByLiveTurns(
+      built,
+      liveThreadIds,
+      liveWikiPaths,
+      liveWikiCommits,
+      threadMeta,
+    );
   }, [
     branchId,
     branchEvents,
@@ -2519,6 +2631,7 @@ export function Transcript() {
     expandedSeams,
     lastSeenSeq,
     sinceYouLeftSeq,
+    liveToolCoverageKey,
   ]);
 
   const displayItems = useMemo<DisplayItem[]>(() => groupTimelineItems(rawItems), [rawItems]);

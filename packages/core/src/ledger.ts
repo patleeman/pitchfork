@@ -68,6 +68,14 @@ export interface CompactToolCall {
   readonly summary?: string;
   readonly ok: boolean;
   readonly durationMs?: number;
+  /** Spawned child thread ID when this tool call invoked `thread_fork`. */
+  readonly threadId?: string;
+  /** Committed or proposed wiki node path when this tool call invoked `wiki_propose`. */
+  readonly wikiPath?: string;
+  /** Git commit SHA when this tool call invoked `wiki_propose` and committed. */
+  readonly gitCommit?: string;
+  /** Proposal ID when this tool call created a pending wiki proposal. */
+  readonly proposalId?: string;
 }
 
 export interface MonologueNoticeMeta {

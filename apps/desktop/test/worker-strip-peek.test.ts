@@ -14,6 +14,7 @@ import {
   WorkerTranscriptPeek,
 } from "../src/components/Transcript";
 import transcriptSrc from "../src/components/Transcript.tsx?raw";
+import { ToolTreeNodeRow } from "../src/components/transcript/ToolTree";
 import workerTranscriptPeekSrc from "../src/components/transcript/WorkerTranscriptPeek.tsx?raw";
 import { data } from "../src/lib/app";
 import {
@@ -750,30 +751,85 @@ describe("nested child sub-workers", () => {
       }),
     );
 
-    expect(html).toContain("Sub-workers (2)");
-    expect(html).toContain("data-sub-workers");
-    expect(html).toContain("Audit storage layer");
-    expect(html).toContain("Review the diff");
-    expect(html).toContain('data-sub-worker-row="thr_c_a"');
-    expect(html).toContain('data-sub-worker-row="thr_c_b"');
-    expect(html).toContain("Worker");
-    expect(html).toContain("Reviewer");
-    // Compact duration appears for the settled child (>= 1s).
-    expect(html).toContain("1m");
-    // Right-aligned Open in Tab actions wired to the child rows.
+    // Detached Sub-workers header box was replaced by inline ToolTreeNodeRow placement inside the event stream.
+    expect(html).not.toContain("Sub-workers (2)");
+    expect(html).not.toContain("data-sub-workers");
+    expect(html).toContain("Loading worker transcript…");
     expect(html).toContain("Open in Tab");
-    expect(html).toContain("data-open-worker-tab");
-    // Section sits above the transcript body, de-boxed with zero left stripes.
-    expect(html.indexOf("data-sub-workers")).toBeLessThan(
-      html.indexOf("Loading worker transcript…"),
-    );
     expect(html).not.toContain("border-l-");
   });
 
-  it("ThreadTab source renders child rows that open the child's Workbench tab", () => {
-    expect(threadTabSrc).toContain("getChildThreads");
-    expect(threadTabSrc).toContain("Sub-workers");
-    expect(threadTabSrc).toContain("SubWorkerRow");
-    expect(threadTabSrc).toContain("stepIntoBranch(child.id)");
+  it("ToolTreeNodeRow renders inline child thread rows with role label, duration, and Open in Tab action", () => {
+    const childA = makeChild("thr_c_a", {
+      title: "Audit storage layer",
+      status: "landed",
+      role: "worker",
+      createdAt: "2026-12-27T20:01:00.000Z",
+      updatedAt: "2026-12-27T20:02:00.000Z",
+      sealedAt: "2026-12-27T20:02:00.000Z",
+    });
+    const childB = makeChild("thr_c_b", {
+      title: "Coordinate fix",
+      status: "ready_to_land",
+      role: "supervisor",
+      createdAt: "2026-12-27T20:03:00.000Z",
+      updatedAt: "2026-12-27T20:04:00.000Z",
+    });
+    data.set({ threads: { thr_c_a: childA, thr_c_b: childB } });
+    const items = buildWorkerPeekItems([
+      {
+        seq: 1,
+        ts: "2026-12-27T20:01:00.000Z",
+        kind: "thread_fork",
+        childId: "thr_c_a",
+        role: "worker",
+        title: "Audit storage layer",
+        goal: "Check storage",
+      },
+      {
+        seq: 2,
+        ts: "2026-12-27T20:03:00.000Z",
+        kind: "thread_fork",
+        childId: "thr_c_b",
+        role: "supervisor",
+        title: "Coordinate fix",
+        goal: "Lead fix",
+      },
+    ]);
+    expect(items).toHaveLength(2);
+    const html = items
+      .map((ev) =>
+        ev.kind === "tool"
+          ? renderToStaticMarkup(
+              createElement(ToolTreeNodeRow, {
+                node: {
+                  id: ev.key,
+                  name: ev.tool,
+                  input: ev.input,
+                  status: ev.status,
+                  threadId: ev.threadId,
+                  role: ev.role,
+                },
+                depth: 1,
+                visitedIds: new Set(["thr_parent"]),
+              }),
+            )
+          : "",
+      )
+      .join("");
+    expect(html).toContain("Audit storage layer");
+    expect(html).toContain("Coordinate fix");
+    expect(html).toContain("Started worker");
+    expect(html).toContain("Started supervisor");
+    expect(html).toContain("1m");
+    expect(html).toContain("Open in Tab");
+    expect(html).toContain("data-open-worker-tab");
+  });
+
+  it("ThreadTab renders spawned child threads inline via ToolTreeNodeRow with unplacedChildThreads fallback", () => {
+    expect(threadTabSrc).toContain("ToolTreeNodeRow");
+    expect(threadTabSrc).toContain("unplacedChildThreads");
+    expect(threadTabSrc).not.toContain("data-sub-workers");
+    expect(threadTabSrc).not.toContain("Sub-workers (");
   });
 });

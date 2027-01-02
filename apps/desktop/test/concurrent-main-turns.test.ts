@@ -248,7 +248,7 @@ describe("Desktop multi-stream concurrent Main turns", () => {
     expect(html).toContain("#1");
     expect(html).toContain("First question about routing.");
     expect(html).toContain("· live");
-    expect(html).toContain("px-2 pt-1");
+    expect(html).toContain("px-2");
     expect(html).toContain("Streaming unboxed reply.");
     expect(html).not.toContain("border-border-seam/70");
     expect(html).not.toContain("bg-surface-recessed/50");

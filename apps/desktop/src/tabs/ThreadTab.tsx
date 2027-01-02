@@ -23,7 +23,7 @@ import {
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { appendComposerDraft, readDraft, threadDraftKey, writeDraft } from "../components/Composer";
 import { NextCard } from "../components/NextCard";
-import { SubWorkerRow } from "../components/Transcript";
+import { canonicalToolBareName, ToolTreeNodeRow } from "../components/transcript/ToolTree";
 import { CadenceDisclosureRow } from "../components/ui/activity-row";
 import { Button } from "../components/ui/button";
 import { cn } from "../components/ui/utils";
@@ -155,10 +155,16 @@ export type ThreadTranscriptItem =
       ts: string;
       callId: string;
       tool: string;
+      rawTool?: string;
       input: unknown;
       status: "pending" | "success" | "error";
       summary?: string;
       output?: string;
+      threadId?: string;
+      role?: string;
+      wikiPath?: string;
+      gitCommit?: string;
+      proposalId?: string;
     }
   | { kind: "error"; key: string; seq: number; ts: string; message: string }
   | { kind: "notice"; key: string; seq: number; ts: string; label: string; detail?: string };
@@ -202,6 +208,7 @@ export function buildThreadTranscriptItems(events: readonly ThreadEvent[]): Thre
           ts: event.ts,
           callId: event.callId,
           tool: formatToolDisplayName(event.tool),
+          rawTool: event.tool,
           input: event.input,
           status: "pending",
         });
@@ -210,12 +217,19 @@ export function buildThreadTranscriptItems(events: readonly ThreadEvent[]): Thre
       case "tool_result": {
         const existingIdx = toolIndexByCallId.get(event.callId);
         const existing = existingIdx !== undefined ? items[existingIdx] : undefined;
+        const linkage = {
+          ...(event.threadId ? { threadId: event.threadId } : {}),
+          ...(event.wikiPath ? { wikiPath: event.wikiPath } : {}),
+          ...(event.gitCommit ? { gitCommit: event.gitCommit } : {}),
+          ...(event.proposalId ? { proposalId: event.proposalId } : {}),
+        };
         if (existingIdx !== undefined && existing && existing.kind === "tool") {
           items[existingIdx] = {
             ...existing,
             status: event.ok ? "success" : "error",
             summary: event.summary,
             ...(event.output !== undefined ? { output: event.output } : {}),
+            ...linkage,
           };
         } else {
           items.push({
@@ -225,10 +239,12 @@ export function buildThreadTranscriptItems(events: readonly ThreadEvent[]): Thre
             ts: event.ts,
             callId: event.callId,
             tool: formatToolDisplayName(event.tool),
+            rawTool: event.tool,
             input: undefined,
             status: event.ok ? "success" : "error",
             summary: event.summary,
             ...(event.output !== undefined ? { output: event.output } : {}),
+            ...linkage,
           });
         }
         break;
@@ -242,16 +258,63 @@ export function buildThreadTranscriptItems(events: readonly ThreadEvent[]): Thre
           message: event.message,
         });
         break;
-      case "thread_fork":
-        items.push({
-          kind: "notice",
-          key: `ev-${event.seq}`,
-          seq: event.seq,
-          ts: event.ts,
-          label: `Forked ${event.role}: ${event.title}`,
-          detail: event.goal,
-        });
+      case "thread_fork": {
+        const wantedTitle = event.title.trim().toLowerCase();
+        let exactIdx: number | undefined;
+        let titleIdx: number | undefined;
+        let firstUnmatchedIdx: number | undefined;
+        for (let i = 0; i < items.length; i++) {
+          const cur = items[i];
+          if (cur?.kind !== "tool") continue;
+          if (
+            canonicalToolBareName(cur.rawTool ?? cur.tool, cur.input, cur.summary) !== "thread_fork"
+          ) {
+            continue;
+          }
+          if (cur.threadId === event.childId) {
+            exactIdx = i;
+            break;
+          }
+          if (!cur.threadId) {
+            if (firstUnmatchedIdx === undefined) firstUnmatchedIdx = i;
+            if (
+              titleIdx === undefined &&
+              wantedTitle &&
+              cur.input &&
+              typeof cur.input === "object" &&
+              String((cur.input as Record<string, unknown>)["title"] ?? "")
+                .trim()
+                .toLowerCase() === wantedTitle
+            ) {
+              titleIdx = i;
+            }
+          }
+        }
+        const matchedIdx = exactIdx ?? titleIdx ?? firstUnmatchedIdx;
+        if (matchedIdx !== undefined) {
+          const cur = items[matchedIdx] as Extract<ThreadTranscriptItem, { kind: "tool" }>;
+          items[matchedIdx] = {
+            ...cur,
+            threadId: event.childId,
+            role: cur.role ?? event.role,
+          };
+        } else {
+          items.push({
+            kind: "tool",
+            key: `ev-${event.seq}`,
+            seq: event.seq,
+            ts: event.ts,
+            callId: `fork-${event.childId}`,
+            tool: "thread_fork",
+            rawTool: "thread_fork",
+            input: { title: event.title, role: event.role },
+            status: "success",
+            threadId: event.childId,
+            role: event.role,
+          });
+        }
         break;
+      }
       case "thread_land":
         items.push({
           kind: "notice",
@@ -735,6 +798,7 @@ export function ThreadTab({ threadId, onJumpToFork, active = true }: ThreadTabPr
     s.ledger.find((e) => e.kind === "thread_fork" && e.threadId === threadId),
   );
   const liveTurn = useStore(turnsStore, (s) => activeTurnsForOwner(s.turns, threadId)[0]);
+  const visitedSelf = useMemo(() => new Set([threadId]), [threadId]);
   const childThreads = useStore(data, (s) => getChildThreads(Object.values(s.threads), threadId));
 
   const [fetchedThread, setFetchedThread] = useState<ThreadRecord | undefined>(undefined);
@@ -855,6 +919,17 @@ export function ThreadTab({ threadId, onJumpToFork, active = true }: ThreadTabPr
   }, [active]);
 
   const items = useMemo(() => buildThreadTranscriptItems(events), [events]);
+  const placedChildIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const item of items) {
+      if (item.kind === "tool" && item.threadId) ids.add(item.threadId);
+    }
+    return ids;
+  }, [items]);
+  const unplacedChildThreads = useMemo(
+    () => childThreads.filter((c) => !placedChildIds.has(c.id)),
+    [childThreads, placedChildIds],
+  );
   const { assignmentPrompt, streamItems } = useMemo(() => {
     if (isBranch) {
       return { assignmentPrompt: null, streamItems: items };
@@ -1418,21 +1493,6 @@ export function ThreadTab({ threadId, onJumpToFork, active = true }: ThreadTabPr
           </div>
         ) : (
           <div className="mx-auto flex max-w-2xl flex-col gap-2.5">
-            {childThreads.length > 0 ? (
-              <div data-sub-workers="" className="flex flex-col gap-0.5">
-                <div className="px-2 text-[11px] font-medium text-subtle-foreground">
-                  Sub-workers ({childThreads.length})
-                </div>
-                {childThreads.map((child) => (
-                  <SubWorkerRow
-                    key={child.id}
-                    child={child}
-                    onOpenTab={() => stepIntoBranch(child.id)}
-                  />
-                ))}
-              </div>
-            ) : null}
-
             {items.length === 0 && !liveTurn ? (
               <div className="py-6 text-center text-xs text-subtle-foreground">
                 No events recorded yet.
@@ -1479,6 +1539,28 @@ export function ThreadTab({ threadId, onJumpToFork, active = true }: ThreadTabPr
               }
 
               if (item.kind === "tool") {
+                if (item.threadId || item.wikiPath) {
+                  return (
+                    <ToolTreeNodeRow
+                      key={item.key}
+                      node={{
+                        id: item.key,
+                        name: item.threadId ? "thread_fork" : item.tool,
+                        input: item.input,
+                        status: item.status,
+                        summary: item.summary,
+                        output: item.output,
+                        ...(item.threadId ? { threadId: item.threadId } : {}),
+                        ...(item.role ? { role: item.role } : {}),
+                        ...(item.wikiPath ? { wikiPath: item.wikiPath } : {}),
+                        ...(item.gitCommit ? { gitCommit: item.gitCommit } : {}),
+                        ...(item.proposalId ? { proposalId: item.proposalId } : {}),
+                      }}
+                      depth={0}
+                      visitedIds={visitedSelf}
+                    />
+                  );
+                }
                 return (
                   <ThreadToolRow
                     key={item.key}
@@ -1524,16 +1606,41 @@ export function ThreadTab({ threadId, onJumpToFork, active = true }: ThreadTabPr
             {liveTurn ? (
               <div className="flex flex-col gap-2 pt-1">
                 {liveTurn.thinking ? <ThreadThinkingRow text={liveTurn.thinking} live /> : null}
-                {liveTurn.tools.map((tool) => (
-                  <ThreadToolRow
-                    key={`live-${tool.callId}`}
-                    tool={formatToolDisplayName(tool.tool)}
-                    summary={tool.summary}
-                    input={tool.input}
-                    output={tool.output}
-                    status={tool.status}
-                  />
-                ))}
+                {liveTurn.tools.map((tool) => {
+                  const bare = canonicalToolBareName(tool.tool, tool.input, tool.summary);
+                  if (bare === "thread_fork" || bare === "wiki_propose") {
+                    return (
+                      <ToolTreeNodeRow
+                        key={`live-${tool.callId}`}
+                        node={{
+                          id: `live-${tool.callId}`,
+                          name: tool.tool,
+                          input: tool.input,
+                          status: tool.status,
+                          summary: tool.summary,
+                          output: tool.output,
+                          ...(tool.threadId ? { threadId: tool.threadId } : {}),
+                          ...(tool.wikiPath ? { wikiPath: tool.wikiPath } : {}),
+                          ...(tool.gitCommit ? { gitCommit: tool.gitCommit } : {}),
+                          ...(tool.proposalId ? { proposalId: tool.proposalId } : {}),
+                        }}
+                        depth={0}
+                        visitedIds={visitedSelf}
+                        defaultExpandLive
+                      />
+                    );
+                  }
+                  return (
+                    <ThreadToolRow
+                      key={`live-${tool.callId}`}
+                      tool={formatToolDisplayName(tool.tool)}
+                      summary={tool.summary}
+                      input={tool.input}
+                      output={tool.output}
+                      status={tool.status}
+                    />
+                  );
+                })}
                 {liveTurn.text ? (
                   <div className="w-full px-1">
                     <ThreadMarkdown text={cleanAssistantStreamingText(liveTurn.text)} streaming />
@@ -1544,6 +1651,29 @@ export function ThreadTab({ threadId, onJumpToFork, active = true }: ThreadTabPr
                     <span>Running…</span>
                   </div>
                 )}
+              </div>
+            ) : null}
+
+            {unplacedChildThreads.length > 0 ? (
+              <div
+                data-unplaced-sub-workers=""
+                className="flex flex-col gap-0.5 border-t border-border-seam/55 pt-2"
+              >
+                {unplacedChildThreads.map((child) => (
+                  <ToolTreeNodeRow
+                    key={child.id}
+                    node={{
+                      id: `unplaced-${child.id}`,
+                      name: "thread_fork",
+                      label: child.title,
+                      threadId: child.id,
+                      role: child.role,
+                      status: "success",
+                    }}
+                    depth={0}
+                    visitedIds={visitedSelf}
+                  />
+                ))}
               </div>
             ) : null}
           </div>

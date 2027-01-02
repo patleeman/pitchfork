@@ -292,6 +292,10 @@ export type ThreadEventPayload =
       readonly summary: string;
       readonly output?: string;
       readonly spilledOutput?: BlobSpillRef;
+      readonly threadId?: string;
+      readonly wikiPath?: string;
+      readonly gitCommit?: string;
+      readonly proposalId?: string;
     }
   | {
       readonly kind: "thread_fork";

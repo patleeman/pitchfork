@@ -655,6 +655,15 @@ export function formatToolCallDisplay(
     scannedSummary.subject ??
     scannedOutput.subject;
 
+  if (!subject && desc.category === "shell" && entry.input && typeof entry.input === "object") {
+    const rec = entry.input as Record<string, unknown>;
+    const rawCmd = rec["command"] ?? rec["cmd"];
+    if (typeof rawCmd === "string") {
+      const cleaned = sanitizeToolSubject(rawCmd);
+      if (cleaned) subject = cleaned;
+    }
+  }
+
   if (subject && (isRawJsonLike(subject) || looksLikeRawEntityId(subject))) {
     subject = undefined;
   }
@@ -695,6 +704,19 @@ export function formatToolCallDisplay(
 
   if (detail && (isRawJsonLike(detail) || looksLikeRawEntityId(detail))) {
     detail = undefined;
+  }
+
+  // Never stutter "Started worker Foo Started worker Foo" when providers repeat the action in summary.
+  if (detail && subject) {
+    const detailNorm = normalizeForCompare(detail);
+    const combinedNorm = `${verbNorm} ${subjectNorm}`;
+    if (
+      detailNorm === combinedNorm ||
+      detailNorm === `started supervisor ${subjectNorm}` ||
+      detailNorm === `started worker ${subjectNorm}`
+    ) {
+      detail = undefined;
+    }
   }
 
   return {

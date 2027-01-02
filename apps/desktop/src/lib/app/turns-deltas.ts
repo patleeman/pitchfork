@@ -435,6 +435,10 @@ export function handleEvent(event: ServerEvent): void {
                   status: event.ok ? "success" : "error",
                   summary: event.summary,
                   ...(event.output !== undefined ? { output: event.output } : {}),
+                  ...(event.threadId !== undefined ? { threadId: event.threadId } : {}),
+                  ...(event.wikiPath !== undefined ? { wikiPath: event.wikiPath } : {}),
+                  ...(event.gitCommit !== undefined ? { gitCommit: event.gitCommit } : {}),
+                  ...(event.proposalId !== undefined ? { proposalId: event.proposalId } : {}),
                 }
               : tool,
           ),

@@ -42,19 +42,35 @@ const DAY_FMT = new Intl.DateTimeFormat(undefined, {
 
 const CLOCK_CACHE_MAX = 16_384;
 const clockCache = new Map<string, string>();
+let lastClockPrefix = "";
+let lastClockValue = "";
 
 export function clockTime(iso: string): string {
+  // Zero-allocation fast path when consecutive timestamps share the same UTC minute (`YYYY-MM-DDTHH:MM...Z`).
+  if (
+    lastClockPrefix !== "" &&
+    iso.length === 24 &&
+    iso.charCodeAt(23) === 90 &&
+    iso.startsWith(lastClockPrefix)
+  ) {
+    return lastClockValue;
+  }
   // Fast zero-parse minute-bucket key preserving timezone suffix (`Z` or `±HH:MM`).
-  const key =
+  const isUtcIso =
     iso.length >= 19 &&
     iso.charCodeAt(4) === 45 &&
     iso.charCodeAt(7) === 45 &&
     iso.charCodeAt(10) === 84 &&
-    iso.charCodeAt(13) === 58
-      ? `${iso.slice(0, 16)}${iso.slice(19)}`
-      : iso;
+    iso.charCodeAt(13) === 58;
+  const key = isUtcIso ? `${iso.slice(0, 16)}${iso.slice(19)}` : iso;
   const cached = clockCache.get(key);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined) {
+    if (isUtcIso && iso.length === 24 && iso.charCodeAt(23) === 90) {
+      lastClockPrefix = iso.slice(0, 16);
+      lastClockValue = cached;
+    }
+    return cached;
+  }
   const ms = Date.parse(iso);
   if (Number.isNaN(ms)) return "";
   const formatted = TIME_FMT.format(new Date(ms));
@@ -63,6 +79,10 @@ export function clockTime(iso: string): string {
     if (firstKey !== undefined) clockCache.delete(firstKey);
   }
   clockCache.set(key, formatted);
+  if (isUtcIso && iso.length === 24 && iso.charCodeAt(23) === 90) {
+    lastClockPrefix = iso.slice(0, 16);
+    lastClockValue = formatted;
+  }
   return formatted;
 }
 

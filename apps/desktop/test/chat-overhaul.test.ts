@@ -197,7 +197,7 @@ describe("conversational Desktop chat overhaul", () => {
     expect(shellCss).not.toContain("border-color: var(--pf-strip-border);");
   });
 
-  it("hides settled ToolTombstone rows by default and exposes them behind hover toggle", () => {
+  it("renders the unified TurnToolTree summary line directly above Main's reply by default", () => {
     const html = renderToStaticMarkup(
       createElement(AssistantMessageContent, {
         item: {
@@ -216,11 +216,9 @@ describe("conversational Desktop chat overhaul", () => {
       }),
     );
 
-    expect(html).not.toContain("data-trace-probe");
-    expect(html).not.toContain("Ran 1 command");
+    expect(html).toContain("data-trace-probe");
+    expect(html).toContain("Ran 1 command");
     expect(html).not.toContain("Great");
-    expect(html).toContain('data-toggle-tool-trace=""');
-    expect(html).toContain('aria-expanded="false"');
     expect(html).toContain("opacity-0 transition-opacity group-hover/message:opacity-100");
     expect(transcriptSrc).not.toMatch(/^\s*<ToolTombstone /m);
   });

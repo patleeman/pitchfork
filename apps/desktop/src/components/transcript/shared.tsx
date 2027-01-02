@@ -154,7 +154,6 @@ export const AssistantMessageContent = memo(function AssistantMessageContent({
   onFork: () => void;
   topicMeta?: MessageTopicMetaConfig;
 }) {
-  const [traceOpen, setTraceOpen] = useState(false);
   const parsed = useMemo(() => parseNextDirective(item.text), [item.text]);
   const copyText = useMemo(() => {
     const withoutVisual = parseVisualDirectives(parsed.cleanMarkdown);
@@ -182,7 +181,7 @@ export const AssistantMessageContent = memo(function AssistantMessageContent({
   const hasTrace = Boolean(traceNode && (item.toolCalls?.length || item.traceRef));
   return (
     <VisualMessageContext.Provider value={visualMessageCtx}>
-      {hasTrace && traceOpen && traceNode ? traceNode(traceOpen) : null}
+      {hasTrace && traceNode ? traceNode(true) : null}
       {parsed.cleanMarkdown ? <MarkdownBody text={parsed.cleanMarkdown} /> : null}
       <ArtifactChips text={chipMarkdown} />
       {parsed.next && showBtw ? (
@@ -198,9 +197,6 @@ export const AssistantMessageContent = memo(function AssistantMessageContent({
         onReact={onReact}
         reactions={reactions}
         onFork={onFork}
-        hasTrace={hasTrace}
-        traceOpen={traceOpen}
-        onToggleTrace={hasTrace ? () => setTraceOpen((v) => !v) : undefined}
         topicMeta={topicMeta}
       />
       {void inMain}

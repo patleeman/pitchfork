@@ -131,7 +131,12 @@ import {
 } from "./skills-materialize.js";
 import type { ThreadTokenClaims } from "./tokens.js";
 import { deriveOwnedWikiScopes, isPathWithinOwnedScopes, ThreadTokenManager } from "./tokens.js";
-import { CompactToolCallCollector } from "./trace.js";
+import {
+  CompactToolCallCollector,
+  extractToolLinkage,
+  resolveCanonicalToolName,
+  type ToolLinkage,
+} from "./trace.js";
 import {
   buildSupervisorWakeupPromptText,
   formatBlockingInboxPrompt,
@@ -262,6 +267,10 @@ export type RuntimeEvent =
       readonly ok: boolean;
       readonly summary: string;
       readonly output?: string;
+      readonly threadId?: string;
+      readonly wikiPath?: string;
+      readonly gitCommit?: string;
+      readonly proposalId?: string;
     }
   | {
       readonly type: "usage";
@@ -539,6 +548,10 @@ interface MutableActiveTurn {
       status: "pending" | "success" | "error";
       summary?: string;
       output?: string;
+      threadId?: string;
+      wikiPath?: string;
+      gitCommit?: string;
+      proposalId?: string;
     }
   >;
 }
@@ -627,6 +640,13 @@ export class PitchforkRuntime {
   #recheckPending = false;
   readonly #liveSegments = new Map<OwnerId, LiveSegmentState>();
   readonly #activeTurns = new Map<string, MutableActiveTurn>();
+  readonly #pendingToolLinkage = new Map<
+    string,
+    {
+      forks: Array<{ threadId: string; title: string }>;
+      wikis: Array<{ wikiPath: string; gitCommit?: string; proposalId?: string }>;
+    }
+  >();
   readonly #concurrentMain = new ConcurrentMainTracker();
   readonly #segmentUsageSnapshots = new Map<string, TokenUsage>();
   readonly #ownerContextUsage = new Map<OwnerId, ContextUsageSnapshot>();
@@ -1751,6 +1771,10 @@ export class PitchforkRuntime {
         ...(tc.input !== undefined ? { input: tc.input } : {}),
         ...(tc.summary !== undefined ? { summary: tc.summary } : {}),
         ...(tc.output !== undefined ? { output: tc.output } : {}),
+        ...(tc.threadId !== undefined ? { threadId: tc.threadId } : {}),
+        ...(tc.wikiPath !== undefined ? { wikiPath: tc.wikiPath } : {}),
+        ...(tc.gitCommit !== undefined ? { gitCommit: tc.gitCommit } : {}),
+        ...(tc.proposalId !== undefined ? { proposalId: tc.proposalId } : {}),
       });
     }
     return {
@@ -2072,6 +2096,188 @@ export class PitchforkRuntime {
     turn.tools.set(callId, { callId, tool, input, status: "pending" });
   }
 
+  #toolLinkageKey(ownerId: OwnerId, triggerEntryId?: string): string {
+    return `${ownerId}:${triggerEntryId ?? "segment"}`;
+  }
+
+  #hasActiveTurnForLinkageKey(ownerId: OwnerId, triggerEntryId?: string): boolean {
+    for (const t of this.#activeTurns.values()) {
+      if (t.ownerId !== ownerId) continue;
+      if (triggerEntryId !== undefined) {
+        if (t.concurrentFork && t.replyToEntryId === triggerEntryId) return true;
+      } else if (!t.concurrentFork) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  #pruneEmptyToolLinkageBucket(key: string): void {
+    const bucket = this.#pendingToolLinkage.get(key);
+    if (bucket && bucket.forks.length === 0 && bucket.wikis.length === 0) {
+      this.#pendingToolLinkage.delete(key);
+    }
+  }
+
+  #extractNestedToolArgs(input: unknown): Record<string, unknown> | null {
+    const parseRec = (val: unknown): Record<string, unknown> | null => {
+      if (typeof val === "string") {
+        const trimmed = val.trim();
+        if (!trimmed.startsWith("{")) return null;
+        try {
+          const parsed = JSON.parse(trimmed) as unknown;
+          return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+            ? (parsed as Record<string, unknown>)
+            : null;
+        } catch {
+          return null;
+        }
+      }
+      return val && typeof val === "object" && !Array.isArray(val)
+        ? (val as Record<string, unknown>)
+        : null;
+    };
+    const rec = parseRec(input);
+    if (!rec) return null;
+    return parseRec(rec["Arguments"] ?? rec["arguments"]) ?? rec;
+  }
+
+  #recordPendingForkLinkage(
+    ownerId: OwnerId,
+    threadId: string,
+    title: string,
+    triggerEntryId?: string,
+  ): void {
+    if (!this.#hasActiveTurnForLinkageKey(ownerId, triggerEntryId)) return;
+    const key = this.#toolLinkageKey(ownerId, triggerEntryId);
+    let bucket = this.#pendingToolLinkage.get(key);
+    if (!bucket) {
+      bucket = { forks: [], wikis: [] };
+      this.#pendingToolLinkage.set(key, bucket);
+    }
+    if (bucket.forks.length >= 64) bucket.forks.shift();
+    bucket.forks.push({ threadId, title });
+  }
+
+  #recordPendingWikiLinkage(
+    ownerId: OwnerId,
+    wikiPath: string,
+    gitCommit?: string,
+    proposalId?: string,
+    triggerEntryId?: string,
+  ): void {
+    if (!this.#hasActiveTurnForLinkageKey(ownerId, triggerEntryId)) return;
+    const key = this.#toolLinkageKey(ownerId, triggerEntryId);
+    let bucket = this.#pendingToolLinkage.get(key);
+    if (!bucket) {
+      bucket = { forks: [], wikis: [] };
+      this.#pendingToolLinkage.set(key, bucket);
+    }
+    if (bucket.wikis.length >= 64) bucket.wikis.shift();
+    bucket.wikis.push({
+      wikiPath,
+      ...(gitCommit ? { gitCommit } : {}),
+      ...(proposalId ? { proposalId } : {}),
+    });
+  }
+
+  #resolveToolLinkage(
+    ownerId: OwnerId,
+    tool: string,
+    input: unknown,
+    ok: boolean,
+    summary: string,
+    output?: string,
+    triggerEntryId?: string,
+  ): ToolLinkage | undefined {
+    // Never extract or consume side-effect linkage for failed tool invocations.
+    if (!ok) return undefined;
+    const extracted = extractToolLinkage(tool, input, summary, output, ok);
+    const canonical = resolveCanonicalToolName(tool, input);
+    const key = this.#toolLinkageKey(ownerId, triggerEntryId);
+    const bucket = this.#pendingToolLinkage.get(key);
+
+    if (canonical === "thread_fork") {
+      if (bucket) {
+        if (extracted?.threadId) {
+          const idx = bucket.forks.findIndex((f) => f.threadId === extracted.threadId);
+          if (idx >= 0) bucket.forks.splice(idx, 1);
+          this.#pruneEmptyToolLinkageBucket(key);
+        } else {
+          const nestedArgs = this.#extractNestedToolArgs(input);
+          const wantedTitle =
+            typeof nestedArgs?.["title"] === "string"
+              ? nestedArgs["title"].trim().toLowerCase()
+              : "";
+          const matchIdx = wantedTitle
+            ? bucket.forks.findIndex((f) => f.title.trim().toLowerCase() === wantedTitle)
+            : -1;
+          const pickedIdx = matchIdx >= 0 ? matchIdx : bucket.forks.length === 1 ? 0 : -1;
+          if (pickedIdx >= 0) {
+            const [picked] = bucket.forks.splice(pickedIdx, 1);
+            this.#pruneEmptyToolLinkageBucket(key);
+            if (picked) return { threadId: picked.threadId };
+          }
+        }
+      }
+      return extracted;
+    }
+
+    if (canonical === "wiki_propose") {
+      if (bucket) {
+        if (extracted?.gitCommit || extracted?.proposalId) {
+          const idx = bucket.wikis.findIndex(
+            (w) =>
+              (extracted.gitCommit && w.gitCommit === extracted.gitCommit) ||
+              (extracted.proposalId && w.proposalId === extracted.proposalId),
+          );
+          if (idx >= 0) {
+            const [picked] = bucket.wikis.splice(idx, 1);
+            this.#pruneEmptyToolLinkageBucket(key);
+            if (picked) {
+              return {
+                wikiPath: extracted.wikiPath ?? picked.wikiPath,
+                ...((extracted.gitCommit ?? picked.gitCommit)
+                  ? { gitCommit: extracted.gitCommit ?? picked.gitCommit }
+                  : {}),
+                ...((extracted.proposalId ?? picked.proposalId)
+                  ? { proposalId: extracted.proposalId ?? picked.proposalId }
+                  : {}),
+              };
+            }
+          }
+        } else {
+          const nestedArgs = this.#extractNestedToolArgs(input);
+          const wantedPath =
+            extracted?.wikiPath ??
+            (typeof nestedArgs?.["path"] === "string" ? nestedArgs["path"].trim() : "");
+          const matchIdx = wantedPath
+            ? bucket.wikis.findIndex((w) => w.wikiPath === wantedPath)
+            : -1;
+          const pickedIdx = matchIdx >= 0 ? matchIdx : bucket.wikis.length === 1 ? 0 : -1;
+          if (pickedIdx >= 0) {
+            const [picked] = bucket.wikis.splice(pickedIdx, 1);
+            this.#pruneEmptyToolLinkageBucket(key);
+            if (picked) {
+              return {
+                wikiPath: extracted?.wikiPath ?? picked.wikiPath,
+                ...((extracted?.gitCommit ?? picked.gitCommit)
+                  ? { gitCommit: extracted?.gitCommit ?? picked.gitCommit }
+                  : {}),
+                ...((extracted?.proposalId ?? picked.proposalId)
+                  ? { proposalId: extracted?.proposalId ?? picked.proposalId }
+                  : {}),
+              };
+            }
+          }
+        }
+      }
+      return extracted;
+    }
+
+    return extracted;
+  }
+
   #recordActiveTurnToolResult(
     turn: MutableActiveTurn,
     callId: string,
@@ -2079,6 +2285,7 @@ export class PitchforkRuntime {
     ok: boolean,
     summary: string,
     output?: string,
+    linkage?: ToolLinkage,
   ): void {
     const existing = turn.tools.get(callId);
     const boundedOutput = output !== undefined ? output.slice(0, 8192) : undefined;
@@ -2086,6 +2293,10 @@ export class PitchforkRuntime {
       existing.status = ok ? "success" : "error";
       existing.summary = summary;
       if (boundedOutput !== undefined) existing.output = boundedOutput;
+      if (linkage?.threadId) existing.threadId = linkage.threadId;
+      if (linkage?.wikiPath) existing.wikiPath = linkage.wikiPath;
+      if (linkage?.gitCommit) existing.gitCommit = linkage.gitCommit;
+      if (linkage?.proposalId) existing.proposalId = linkage.proposalId;
     } else {
       turn.tools.set(callId, {
         callId,
@@ -2093,6 +2304,10 @@ export class PitchforkRuntime {
         status: ok ? "success" : "error",
         summary,
         ...(boundedOutput !== undefined ? { output: boundedOutput } : {}),
+        ...(linkage?.threadId ? { threadId: linkage.threadId } : {}),
+        ...(linkage?.wikiPath ? { wikiPath: linkage.wikiPath } : {}),
+        ...(linkage?.gitCommit ? { gitCommit: linkage.gitCommit } : {}),
+        ...(linkage?.proposalId ? { proposalId: linkage.proposalId } : {}),
       });
     }
   }
@@ -2110,6 +2325,11 @@ export class PitchforkRuntime {
         : target;
     if (turn) {
       this.#activeTurns.delete(turn.turnId);
+      const linkageKey = this.#toolLinkageKey(
+        turn.ownerId,
+        turn.concurrentFork ? turn.replyToEntryId : undefined,
+      );
+      this.#pendingToolLinkage.delete(linkageKey);
       this.#emit({
         type: "turn_finished",
         ownerId: turn.ownerId,
@@ -2426,6 +2646,7 @@ export class PitchforkRuntime {
     const toolCollector = new CompactToolCallCollector();
     const touchedActions = new Set<string>();
     const pendingToolNames = new Map<string, string>();
+    const pendingToolInputs = new Map<string, unknown>();
     const ephemeralSegmentId = newSegmentId();
     let recordedReplySeq: number | undefined;
     let heldSilentBuffer: string | null = null;
@@ -2561,6 +2782,7 @@ export class PitchforkRuntime {
               case "tool_call": {
                 toolCollector.recordCall(event.callId, event.tool, event.input);
                 pendingToolNames.set(event.callId, event.tool);
+                pendingToolInputs.set(event.callId, event.input);
                 this.#recordActiveTurnToolCall(activeTurn, event.callId, event.tool, event.input);
                 this.#emit({
                   type: "tool_call",
@@ -2584,8 +2806,25 @@ export class PitchforkRuntime {
                 break;
               }
               case "tool_result": {
-                toolCollector.recordResult(event.callId, event.tool, event.ok, event.summary);
                 const toolName = pendingToolNames.get(event.callId) ?? event.tool;
+                const toolInput = pendingToolInputs.get(event.callId);
+                const linkage = this.#resolveToolLinkage(
+                  "main",
+                  toolName,
+                  toolInput,
+                  event.ok,
+                  event.summary,
+                  event.output,
+                  humanEntry.id,
+                );
+                toolCollector.recordResult(
+                  event.callId,
+                  event.tool,
+                  event.ok,
+                  event.summary,
+                  Date.now(),
+                  linkage,
+                );
                 if (event.ok) {
                   const trackedAction = matchTrackedConcurrentAction(toolName);
                   if (trackedAction) {
@@ -2599,6 +2838,7 @@ export class PitchforkRuntime {
                   event.ok,
                   event.summary,
                   event.output,
+                  linkage,
                 );
                 this.#emit({
                   type: "tool_result",
@@ -2609,6 +2849,7 @@ export class PitchforkRuntime {
                   ok: event.ok,
                   summary: event.summary,
                   ...(event.output !== undefined ? { output: event.output } : {}),
+                  ...(linkage ?? {}),
                 });
                 if (traceLogPath) {
                   const saved = this.store.threadLogs.appendEvent(traceLogPath, {
@@ -2619,6 +2860,7 @@ export class PitchforkRuntime {
                     ok: event.ok,
                     summary: event.summary,
                     ...(event.output !== undefined ? { output: event.output } : {}),
+                    ...(linkage ?? {}),
                   });
                   firstTraceSeq ??= saved.seq;
                   lastTraceSeq = saved.seq;
@@ -3237,6 +3479,9 @@ export class PitchforkRuntime {
         }
         this.#appendThreadEvent(parent, forkRecords.threadEventPayload);
       }
+      if (input.fromAgentTurn) {
+        this.#recordPendingForkLinkage(caller.ownerId, thread.id, title, caller.triggerEntryId);
+      }
 
       const cwd = thread.cwd ?? this.config.defaultCwd ?? process.cwd();
       const workspace =
@@ -3441,6 +3686,8 @@ export class PitchforkRuntime {
               : undefined;
           const turnMeta = existingTurn ? this.#turnEventMeta(existingTurn) : undefined;
           const textChunks: string[] = [];
+          const pendingChildToolInputs = new Map<string, unknown>();
+          const pendingChildToolNames = new Map<string, string>();
           let finalTextFromCompletion: string | undefined;
           let sawCompletion = false;
           let terminalStatus: "completed" | "failed" | "interrupted" = "completed";
@@ -3496,6 +3743,8 @@ export class PitchforkRuntime {
                 }
                 break;
               case "tool_call":
+                pendingChildToolInputs.set(event.callId, event.input);
+                pendingChildToolNames.set(event.callId, event.tool);
                 if (existingTurn && turnMeta && this.#activeTurns.has(existingTurn.turnId)) {
                   this.#recordActiveTurnToolCall(
                     existingTurn,
@@ -3520,7 +3769,15 @@ export class PitchforkRuntime {
                   input: event.input,
                 });
                 break;
-              case "tool_result":
+              case "tool_result": {
+                const childLinkage = this.#resolveToolLinkage(
+                  thread.id,
+                  pendingChildToolNames.get(event.callId) ?? event.tool,
+                  pendingChildToolInputs.get(event.callId),
+                  event.ok,
+                  event.summary,
+                  event.output,
+                );
                 if (existingTurn && turnMeta && this.#activeTurns.has(existingTurn.turnId)) {
                   this.#recordActiveTurnToolResult(
                     existingTurn,
@@ -3529,6 +3786,7 @@ export class PitchforkRuntime {
                     event.ok,
                     event.summary,
                     event.output,
+                    childLinkage,
                   );
                   this.#emit({
                     type: "tool_result",
@@ -3539,6 +3797,7 @@ export class PitchforkRuntime {
                     ok: event.ok,
                     summary: event.summary,
                     ...(event.output !== undefined ? { output: event.output } : {}),
+                    ...(childLinkage ?? {}),
                   });
                 }
                 this.#appendThreadEvent(thread, {
@@ -3549,8 +3808,10 @@ export class PitchforkRuntime {
                   ok: event.ok,
                   summary: event.summary,
                   ...(event.output !== undefined ? { output: event.output } : {}),
+                  ...(childLinkage ?? {}),
                 });
                 break;
+              }
               case "turn_completed":
                 sawCompletion = true;
                 terminalStatus = event.status;
@@ -4582,6 +4843,13 @@ export class PitchforkRuntime {
         paths: [committed.path],
         sourceEntries: input.sourceEntries,
       });
+      this.#recordPendingWikiLinkage(
+        caller.ownerId,
+        committed.path,
+        committed.gitCommit,
+        undefined,
+        caller.triggerEntryId,
+      );
 
       if (committed.path.startsWith("/skills/")) {
         this.syncManagedSkills(true);
@@ -4603,6 +4871,13 @@ export class PitchforkRuntime {
       (previous) => this.#emit({ type: "wiki_proposal_resolved", proposal: previous }),
     );
     this.#emit({ type: "wiki_proposal_created", proposal });
+    this.#recordPendingWikiLinkage(
+      caller.ownerId,
+      preview.path,
+      undefined,
+      proposal.id,
+      caller.triggerEntryId,
+    );
 
     return { status: "pending_approval", preview, proposal };
   }
@@ -6664,6 +6939,8 @@ export class PitchforkRuntime {
       let firstTraceSeq: number | undefined;
       let lastTraceSeq: number | undefined;
       const toolCollector = new CompactToolCallCollector();
+      const pendingWakeupToolInputs = new Map<string, unknown>();
+      const pendingWakeupToolNames = new Map<string, string>();
 
       if (!bundle && live.traceLogPath) {
         this.store.threadLogs.appendEvent(live.traceLogPath, {
@@ -6717,6 +6994,8 @@ export class PitchforkRuntime {
             this.#emit({ type: "thinking_delta", ownerId: "main", ...turnMeta, text: event.text });
             break;
           case "tool_call": {
+            pendingWakeupToolInputs.set(event.callId, event.input);
+            pendingWakeupToolNames.set(event.callId, event.tool);
             toolCollector.recordCall(event.callId, event.tool, event.input);
             this.#recordActiveTurnToolCall(activeTurn, event.callId, event.tool, event.input);
             this.#emit({
@@ -6741,7 +7020,22 @@ export class PitchforkRuntime {
             break;
           }
           case "tool_result": {
-            toolCollector.recordResult(event.callId, event.tool, event.ok, event.summary);
+            const wakeupLinkage = this.#resolveToolLinkage(
+              "main",
+              pendingWakeupToolNames.get(event.callId) ?? event.tool,
+              pendingWakeupToolInputs.get(event.callId),
+              event.ok,
+              event.summary,
+              event.output,
+            );
+            toolCollector.recordResult(
+              event.callId,
+              event.tool,
+              event.ok,
+              event.summary,
+              Date.now(),
+              wakeupLinkage,
+            );
             this.#recordActiveTurnToolResult(
               activeTurn,
               event.callId,
@@ -6749,6 +7043,7 @@ export class PitchforkRuntime {
               event.ok,
               event.summary,
               event.output,
+              wakeupLinkage,
             );
             this.#emit({
               type: "tool_result",
@@ -6759,6 +7054,7 @@ export class PitchforkRuntime {
               ok: event.ok,
               summary: event.summary,
               ...(event.output !== undefined ? { output: event.output } : {}),
+              ...(wakeupLinkage ?? {}),
             });
             if (live.traceLogPath) {
               const saved = this.store.threadLogs.appendEvent(live.traceLogPath, {
@@ -6769,6 +7065,7 @@ export class PitchforkRuntime {
                 ok: event.ok,
                 summary: event.summary,
                 ...(event.output !== undefined ? { output: event.output } : {}),
+                ...(wakeupLinkage ?? {}),
               });
               firstTraceSeq ??= saved.seq;
               lastTraceSeq = saved.seq;
@@ -7068,6 +7365,8 @@ export class PitchforkRuntime {
       let firstTraceSeq: number | undefined;
       let lastTraceSeq: number | undefined;
       const toolCollector = new CompactToolCallCollector();
+      const pendingMainToolInputs = new Map<string, unknown>();
+      const pendingMainToolNames = new Map<string, string>();
       const recoveryHints = new Set<RecoveryHintKind>();
       let lastRecoveryHintMessage: string | undefined;
       const askSanitizer = createAskStreamSanitizer();
@@ -7178,6 +7477,8 @@ export class PitchforkRuntime {
               break;
             case "tool_call": {
               // Tool calls on main stay out of `ledger_entries`; record in segment Tier B trace log.
+              pendingMainToolInputs.set(event.callId, event.input);
+              pendingMainToolNames.set(event.callId, event.tool);
               toolCollector.recordCall(event.callId, event.tool, event.input);
               this.#recordActiveTurnToolCall(activeTurn, event.callId, event.tool, event.input);
               this.#emit({
@@ -7202,7 +7503,22 @@ export class PitchforkRuntime {
               break;
             }
             case "tool_result": {
-              toolCollector.recordResult(event.callId, event.tool, event.ok, event.summary);
+              const mainLinkage = this.#resolveToolLinkage(
+                "main",
+                pendingMainToolNames.get(event.callId) ?? event.tool,
+                pendingMainToolInputs.get(event.callId),
+                event.ok,
+                event.summary,
+                event.output,
+              );
+              toolCollector.recordResult(
+                event.callId,
+                event.tool,
+                event.ok,
+                event.summary,
+                Date.now(),
+                mainLinkage,
+              );
               this.#recordActiveTurnToolResult(
                 activeTurn,
                 event.callId,
@@ -7210,6 +7526,7 @@ export class PitchforkRuntime {
                 event.ok,
                 event.summary,
                 event.output,
+                mainLinkage,
               );
               this.#emit({
                 type: "tool_result",
@@ -7220,6 +7537,7 @@ export class PitchforkRuntime {
                 ok: event.ok,
                 summary: event.summary,
                 ...(event.output !== undefined ? { output: event.output } : {}),
+                ...(mainLinkage ?? {}),
               });
               if (live.traceLogPath) {
                 const saved = this.store.threadLogs.appendEvent(live.traceLogPath, {
@@ -7230,6 +7548,7 @@ export class PitchforkRuntime {
                   ok: event.ok,
                   summary: event.summary,
                   ...(event.output !== undefined ? { output: event.output } : {}),
+                  ...(mainLinkage ?? {}),
                 });
                 firstTraceSeq ??= saved.seq;
                 lastTraceSeq = saved.seq;

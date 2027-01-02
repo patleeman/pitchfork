@@ -39,6 +39,19 @@ export interface LedgerToolCall {
   summary?: string;
   ok: boolean;
   durationMs?: number;
+  /** Spawned child thread ID when this tool call invoked `thread_fork`. */
+  threadId?: string;
+  /** Committed or proposed wiki node path when this tool call invoked `wiki_propose`. */
+  wikiPath?: string;
+  /** Git commit SHA when this tool call invoked `wiki_propose` and committed. */
+  gitCommit?: string;
+  /** Proposal ID when this tool call created a pending wiki proposal. */
+  proposalId?: string;
+  /** Role of the forked thread when merged from a ledger `thread_fork`. */
+  role?: string;
+  /** Merged outcome when a `thread_land` or `thread_discard` follows in the same turn span. */
+  outcome?: "landed" | "discarded";
+  outcomeSummary?: string;
 }
 
 /** Extra message fields the daemon hydrates but the desktop LedgerEntry type omits. */
@@ -802,6 +815,366 @@ export function filterLiveTurnsForTopics<T extends LiveTurnTopicCandidate>(
   });
 }
 
+function stripTimelineToolPrefix(rawName: string): string {
+  let name = rawName.trim();
+  if (name.startsWith("default_api:")) name = name.slice("default_api:".length);
+  name = name.replace(/^mcp__[^_]+__/, "");
+  name = name.replace(/^mcp_([A-Za-z0-9-]+)_\1_/, "");
+  name = name.replace(/^mcp_[A-Za-z0-9-]+_/, "");
+  return name;
+}
+
+function classifyCompactToolKind(tool: LedgerToolCall): "thread_fork" | "wiki_propose" | null {
+  const raw = tool.name;
+  if (raw === "thread_fork") return "thread_fork";
+  if (raw === "wiki_propose") return "wiki_propose";
+  const bare = stripTimelineToolPrefix(raw);
+  if (bare === "thread_fork") return "thread_fork";
+  if (bare === "wiki_propose") return "wiki_propose";
+  if (bare === "call_mcp_tool" && tool.label) {
+    const lbl = stripTimelineToolPrefix(tool.label);
+    if (lbl === "thread_fork" || tool.label.includes("thread_fork")) return "thread_fork";
+    if (lbl === "wiki_propose" || tool.label.includes("wiki_propose")) return "wiki_propose";
+  }
+  return null;
+}
+
+/**
+ * Absorbs pre-reply `worker` and `wiki` side-effect entries from `activityBuffer` into
+ * the assistant message's ordered `toolCalls` so Desktop renders ONE inline nested tool
+ * tree per turn with zero duplicate top-level Wiki/worker strips.
+ */
+function absorbActivityBufferIntoToolCalls(
+  toolCalls: readonly LedgerToolCall[] | undefined,
+  buffer: readonly ActivityGroupEntry[],
+  threads: Readonly<Record<string, ThreadMeta>>,
+): {
+  mergedTools: LedgerToolCall[];
+  remaining: ActivityGroupEntry[];
+  absorbedCount: number;
+  absorbedThreadIds: string[];
+} {
+  if (!toolCalls?.length || !buffer.length) {
+    return {
+      mergedTools: toolCalls ? (toolCalls as LedgerToolCall[]) : [],
+      remaining: buffer as ActivityGroupEntry[],
+      absorbedCount: 0,
+      absorbedThreadIds: [],
+    };
+  }
+
+  let workerIndices: number[] | null = null;
+  let wikiIndices: number[] | null = null;
+  for (let i = 0; i < buffer.length; i++) {
+    const t = buffer[i]!.type;
+    if (t === "worker") {
+      if (workerIndices === null) workerIndices = [i];
+      else workerIndices.push(i);
+    } else if (t === "wiki") {
+      if (wikiIndices === null) wikiIndices = [i];
+      else wikiIndices.push(i);
+    }
+  }
+  if (!workerIndices && !wikiIndices) {
+    return {
+      mergedTools: toolCalls as LedgerToolCall[],
+      remaining: buffer as ActivityGroupEntry[],
+      absorbedCount: 0,
+      absorbedThreadIds: [],
+    };
+  }
+
+  let mergedTools: LedgerToolCall[] | null = null;
+  const ensureMutableSlot = (ti: number): LedgerToolCall => {
+    if (mergedTools === null) mergedTools = toolCalls.slice() as LedgerToolCall[];
+    const current = mergedTools[ti]!;
+    if (current === toolCalls[ti]) {
+      const cloned = { ...current };
+      mergedTools[ti] = cloned;
+      return cloned;
+    }
+    return current;
+  };
+  const useBitmask = buffer.length <= 31;
+  let absorbedMask = 0;
+  let absorbedSet: Set<number> | null = null;
+  let absorbedCount = 0;
+  const isAbsorbed = (idx: number): boolean =>
+    useBitmask ? (absorbedMask & (1 << idx)) !== 0 : absorbedSet !== null && absorbedSet.has(idx);
+  const markAbsorbed = (idx: number): void => {
+    if (useBitmask) absorbedMask |= 1 << idx;
+    else {
+      if (absorbedSet === null) absorbedSet = new Set<number>();
+      absorbedSet.add(idx);
+    }
+    absorbedCount += 1;
+  };
+  let absorbedThreadIds: string[] | null = null;
+
+  for (let ti = 0; ti < toolCalls.length; ti++) {
+    const tc = toolCalls[ti]!;
+    // Never link or steal buffered entries for failed tool invocations.
+    if (!tc.ok) continue;
+    const kind = classifyCompactToolKind(tc);
+    if (kind === "thread_fork" && workerIndices) {
+      let matchIdx: number | undefined;
+      if (tc.threadId) {
+        // Explicit threadId: NEVER fall back to fuzzy title matching if not found.
+        for (let k = 0; k < workerIndices.length; k++) {
+          const idx = workerIndices[k]!;
+          if (!isAbsorbed(idx) && (buffer[idx] as ItemOf<"worker">).threadId === tc.threadId) {
+            matchIdx = idx;
+            break;
+          }
+        }
+      } else {
+        const lbl = tc.label ? tc.label.replace(/\s+/g, " ").trim().toLowerCase() : "";
+        const sum = tc.summary ? tc.summary.replace(/\s+/g, " ").trim().toLowerCase() : "";
+        if (lbl || sum) {
+          for (let k = 0; k < workerIndices.length; k++) {
+            const idx = workerIndices[k]!;
+            if (isAbsorbed(idx)) continue;
+            const w = buffer[idx] as ItemOf<"worker">;
+            const rawWt = w.title || threads[w.threadId]?.title || "";
+            const wt = rawWt ? rawWt.replace(/\s+/g, " ").trim().toLowerCase() : "";
+            if (!wt) continue;
+            if ((lbl && (lbl === wt || lbl.includes(wt))) || (sum && sum.includes(wt))) {
+              matchIdx = idx;
+              break;
+            }
+          }
+        }
+        if (matchIdx === undefined) {
+          let only: number | undefined;
+          let count = 0;
+          for (let k = 0; k < workerIndices.length; k++) {
+            const idx = workerIndices[k]!;
+            if (!isAbsorbed(idx)) {
+              only = idx;
+              count += 1;
+              if (count > 1) break;
+            }
+          }
+          if (count === 1) matchIdx = only;
+        }
+      }
+      if (matchIdx !== undefined) {
+        const w = buffer[matchIdx] as ItemOf<"worker">;
+        const target = ensureMutableSlot(ti);
+        markAbsorbed(matchIdx);
+        if (absorbedThreadIds === null) absorbedThreadIds = [w.threadId];
+        else absorbedThreadIds.push(w.threadId);
+        target.threadId = target.threadId ?? w.threadId;
+        target.role = target.role ?? w.role ?? threads[w.threadId]?.role;
+        if (!target.label && w.title) target.label = w.title;
+        if (w.outcome) target.outcome = w.outcome;
+        if (w.outcomeSummary) target.outcomeSummary = w.outcomeSummary;
+      }
+      continue;
+    }
+
+    if (kind === "wiki_propose" && wikiIndices) {
+      let matchIdx: number | undefined;
+      if (tc.gitCommit || tc.proposalId) {
+        for (let k = 0; k < wikiIndices.length; k++) {
+          const idx = wikiIndices[k]!;
+          if (isAbsorbed(idx)) continue;
+          const wk = buffer[idx] as ItemOf<"wiki">;
+          if (
+            (tc.gitCommit && wk.commit === tc.gitCommit) ||
+            (tc.proposalId && wk.proposalId === tc.proposalId)
+          ) {
+            matchIdx = idx;
+            break;
+          }
+        }
+      } else if (tc.wikiPath) {
+        for (let k = 0; k < wikiIndices.length; k++) {
+          const idx = wikiIndices[k]!;
+          if (!isAbsorbed(idx) && (buffer[idx] as ItemOf<"wiki">).paths.includes(tc.wikiPath)) {
+            matchIdx = idx;
+            break;
+          }
+        }
+      } else {
+        const lbl = tc.label ? tc.label.replace(/\s+/g, " ").trim().toLowerCase() : "";
+        const sum = tc.summary ? tc.summary.replace(/\s+/g, " ").trim().toLowerCase() : "";
+        if (lbl || sum) {
+          for (let k = 0; k < wikiIndices.length; k++) {
+            const idx = wikiIndices[k]!;
+            if (isAbsorbed(idx)) continue;
+            const wk = buffer[idx] as ItemOf<"wiki">;
+            if (
+              wk.paths.some((p) => {
+                const np = p.trim().toLowerCase();
+                return np && (lbl === np || lbl.includes(np) || sum.includes(np));
+              })
+            ) {
+              matchIdx = idx;
+              break;
+            }
+          }
+        }
+        if (matchIdx === undefined) {
+          let only: number | undefined;
+          let count = 0;
+          for (let k = 0; k < wikiIndices.length; k++) {
+            const idx = wikiIndices[k]!;
+            if (!isAbsorbed(idx)) {
+              only = idx;
+              count += 1;
+              if (count > 1) break;
+            }
+          }
+          if (count === 1) matchIdx = only;
+        }
+      }
+      if (matchIdx !== undefined) {
+        const wk = buffer[matchIdx] as ItemOf<"wiki">;
+        const target = ensureMutableSlot(ti);
+        markAbsorbed(matchIdx);
+        target.wikiPath = target.wikiPath ?? wk.paths[0];
+        target.gitCommit = target.gitCommit ?? wk.commit;
+        if (wk.proposalId && !target.proposalId) target.proposalId = wk.proposalId;
+      }
+    }
+  }
+
+  // Second pass: only deduplicate remaining buffer entries when an unabsorbed entry matches an explicit commit/threadId
+  // (or commitless wikiPath). Avoid allocating Sets unless there are actually remaining items.
+  if (absorbedCount < buffer.length) {
+    const activeTools = mergedTools ?? toolCalls;
+    let linkedThreadIds: Set<string> | null = null;
+    let linkedCommits: Set<string> | null = null;
+    let linkedCommitlessWikiPaths: Set<string> | null = null;
+    for (let i = 0; i < activeTools.length; i++) {
+      const t = activeTools[i]!;
+      if (!t.ok) continue;
+      if (t.threadId) {
+        if (!linkedThreadIds) linkedThreadIds = new Set();
+        linkedThreadIds.add(t.threadId);
+      }
+      if (t.gitCommit) {
+        if (!linkedCommits) linkedCommits = new Set();
+        linkedCommits.add(t.gitCommit);
+      } else if (t.wikiPath) {
+        if (!linkedCommitlessWikiPaths) linkedCommitlessWikiPaths = new Set();
+        linkedCommitlessWikiPaths.add(t.wikiPath);
+      }
+    }
+    if (linkedThreadIds || linkedCommits || linkedCommitlessWikiPaths) {
+      for (let i = 0; i < buffer.length; i++) {
+        if (isAbsorbed(i)) continue;
+        const item = buffer[i]!;
+        if (item.type === "worker" && linkedThreadIds?.has(item.threadId)) {
+          markAbsorbed(i);
+          if (absorbedThreadIds === null) absorbedThreadIds = [item.threadId];
+          else absorbedThreadIds.push(item.threadId);
+        } else if (
+          item.type === "wiki" &&
+          (linkedCommits?.has(item.commit) ||
+            (item.paths.length === 1 && linkedCommitlessWikiPaths?.has(item.paths[0]!)))
+        ) {
+          markAbsorbed(i);
+        }
+      }
+    }
+  }
+
+  if (absorbedCount === 0) {
+    return {
+      mergedTools: toolCalls as LedgerToolCall[],
+      remaining: buffer as ActivityGroupEntry[],
+      absorbedCount: 0,
+      absorbedThreadIds: [],
+    };
+  }
+  return {
+    mergedTools: mergedTools ?? (toolCalls as LedgerToolCall[]),
+    remaining: absorbedCount === buffer.length ? [] : buffer.filter((_, i) => !isAbsorbed(i)),
+    absorbedCount,
+    absorbedThreadIds: absorbedThreadIds ?? [],
+  };
+}
+
+/**
+ * Strips trailing worker/wiki timeline items whose threadId or wiki commit/path
+ * is already rendered inline by an active live turn's unified tool tree.
+ * Exact commits/threadIds match anywhere; path-only matches apply strictly to the
+ * trailing operational span so older historical wiki commits are never hidden.
+ */
+export function filterItemsCoveredByLiveTurns(
+  items: readonly TimelineItem[],
+  liveThreadIds: ReadonlySet<string>,
+  liveWikiPaths: ReadonlySet<string>,
+  liveWikiCommits: ReadonlySet<string>,
+  threads?: Readonly<Record<string, ThreadMeta>>,
+): TimelineItem[] {
+  if (!liveThreadIds.size && !liveWikiPaths.size && !liveWikiCommits.size) {
+    return items as TimelineItem[];
+  }
+  // Identify the trailing span start (after the last conversation message/boundary).
+  let trailingStart = items.length;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const t = items[i]?.type;
+    if (
+      t === "worker" ||
+      t === "wiki" ||
+      t === "activity_group" ||
+      t === "land" ||
+      t === "discard"
+    ) {
+      trailingStart = i;
+    } else {
+      break;
+    }
+  }
+
+  const isCoveredEntry = (entry: ActivityGroupEntry, allowPathOnly: boolean): boolean => {
+    if (entry.type === "worker") return liveThreadIds.has(entry.threadId);
+    if (entry.type === "wiki") {
+      if (liveWikiCommits.has(entry.commit)) return true;
+      return (
+        allowPathOnly && entry.paths.length > 0 && entry.paths.every((p) => liveWikiPaths.has(p))
+      );
+    }
+    return false;
+  };
+  const out: TimelineItem[] = [];
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]!;
+    const inTrailingSpan = i >= trailingStart;
+    if (item.type === "worker" && liveThreadIds.has(item.threadId)) continue;
+    if (
+      item.type === "wiki" &&
+      (liveWikiCommits.has(item.commit) ||
+        (inTrailingSpan && item.paths.length > 0 && item.paths.every((p) => liveWikiPaths.has(p))))
+    ) {
+      continue;
+    }
+    if (item.type === "activity_group") {
+      const remaining = item.entries.filter((e) => !isCoveredEntry(e, inTrailingSpan));
+      if (remaining.length === item.entries.length) {
+        out.push(item);
+      } else if (remaining.length > 0) {
+        const hasNonMonologue = remaining.some((e) => e.type !== "monologue");
+        let active = false;
+        for (const e of remaining) {
+          if (e.type === "monologue" && e.active) active = true;
+          else if (e.type === "worker" && !e.outcome) {
+            const st = threads?.[e.threadId]?.status;
+            if (st === "active" || st === "waiting_children") active = true;
+          }
+        }
+        out.push({ ...item, entries: remaining, hasNonMonologue, active });
+      }
+      continue;
+    }
+    out.push(item);
+  }
+  return out;
+}
+
 export function buildMainTimeline(input: MainTimelineInput): TimelineItem[] {
   const {
     ledger,
@@ -847,17 +1220,48 @@ export function buildMainTimeline(input: MainTimelineInput): TimelineItem[] {
     for (const tid of t.threadIds) threadToTopic.set(tid, t);
   }
 
-  // Exclude internal reviewer threads (`role === "reviewer"`) from Main Chat while keeping
-  // them fully inspectable in Ledger. Identify deterministically from live `threads` and
-  // `thread_fork` ledger entries so fork/land/discard rows never leak into Chat.
+  // Single combined pass over `ordered` to index entries, reviewers, origins, approvals, and attention pairs.
   const reviewerThreadIds = new Set<string>();
-  for (const [tid, thr] of Object.entries(threads)) {
-    if (thr.role === "reviewer") reviewerThreadIds.add(tid);
-  }
-  for (const entry of ordered) {
-    if (entry.kind === "thread_fork" && entry.role === "reviewer") {
-      reviewerThreadIds.add(entry.threadId);
+  const forkOriginByThreadId = new Map<string, string>();
+  const attentionFirst = new Map<string, Extract<LedgerEntry, { kind: "attention" }>>();
+  const attentionFinal = new Map<string, Extract<LedgerEntry, { kind: "attention" }>>();
+  const approvalFinal = new Map<string, Extract<LedgerEntry, { kind: "approval" }>>();
+  const entryById = new Map<string, LedgerEntry>();
+  const threadLifecycleEntries: Extract<
+    LedgerEntry,
+    { kind: "thread_fork" | "thread_land" | "thread_discard" }
+  >[] = [];
+
+  for (let i = 0; i < ordered.length; i++) {
+    const entry = ordered[i]!;
+    entryById.set(entry.id, entry);
+    switch (entry.kind) {
+      case "thread_fork": {
+        if (entry.role === "reviewer") reviewerThreadIds.add(entry.threadId);
+        const entryOrigin = entry.origin?.trim();
+        if (entryOrigin && !forkOriginByThreadId.has(entry.threadId)) {
+          forkOriginByThreadId.set(entry.threadId, entryOrigin);
+        }
+        threadLifecycleEntries.push(entry);
+        break;
+      }
+      case "thread_land":
+      case "thread_discard":
+        threadLifecycleEntries.push(entry);
+        break;
+      case "attention":
+        if (!attentionFirst.has(entry.attentionId)) attentionFirst.set(entry.attentionId, entry);
+        attentionFinal.set(entry.attentionId, entry);
+        break;
+      case "approval":
+        approvalFinal.set(entry.approvalId, entry);
+        break;
+      default:
+        break;
     }
+  }
+  for (const tid in threads) {
+    if (threads[tid]?.role === "reviewer") reviewerThreadIds.add(tid);
   }
   const isReviewerEntry = (entry: LedgerEntry): boolean => {
     switch (entry.kind) {
@@ -871,18 +1275,7 @@ export function buildMainTimeline(input: MainTimelineInput): TimelineItem[] {
     }
   };
 
-  // Build Monologue thread ID set once from thread records + thread_fork entries
-  // so consecutive wakes, dispatched jobs, and /monologue/* wiki commits collapse
-  // into one quiet single-line row in Main Chat (while real surfaced outputs stay visible).
-  const forkOriginByThreadId = new Map<string, string>();
-  for (const entry of ordered) {
-    if (entry.kind === "thread_fork") {
-      const entryOrigin = entry.origin?.trim();
-      if (entryOrigin && !forkOriginByThreadId.has(entry.threadId)) {
-        forkOriginByThreadId.set(entry.threadId, entryOrigin);
-      }
-    }
-  }
+  // Build Monologue thread ID set once from thread records + collected lifecycle entries.
   const isLegacyForkMonologue = (entry: Extract<LedgerEntry, { kind: "thread_fork" }>): boolean => {
     const entryOrigin = entry.origin?.trim();
     if (entryOrigin) return isMonologueOrigin(entryOrigin);
@@ -894,8 +1287,9 @@ export function buildMainTimeline(input: MainTimelineInput): TimelineItem[] {
   const monologueThreadIds = new Set<string>();
   const monologueWakeIds = new Set<string>();
   const sealedMonologueIds = new Set<string>();
-  for (const [tid, thr] of Object.entries(threads)) {
+  for (const tid in threads) {
     if (reviewerThreadIds.has(tid)) continue;
+    const thr = threads[tid]!;
     const effectiveOrigin = thr.origin?.trim() || forkOriginByThreadId.get(tid) || "";
     const isMono = effectiveOrigin
       ? isMonologueOrigin(effectiveOrigin)
@@ -920,7 +1314,8 @@ export function buildMainTimeline(input: MainTimelineInput): TimelineItem[] {
       }
     }
   }
-  for (const entry of ordered) {
+  for (let i = 0; i < threadLifecycleEntries.length; i++) {
+    const entry = threadLifecycleEntries[i]!;
     if (entry.kind === "thread_fork") {
       if (reviewerThreadIds.has(entry.threadId)) continue;
       if (isLegacyForkMonologue(entry)) {
@@ -935,10 +1330,7 @@ export function buildMainTimeline(input: MainTimelineInput): TimelineItem[] {
           monologueWakeIds.add(entry.threadId);
         }
       }
-    } else if (
-      (entry.kind === "thread_land" || entry.kind === "thread_discard") &&
-      monologueThreadIds.has(entry.threadId)
-    ) {
+    } else if (monologueThreadIds.has(entry.threadId)) {
       sealedMonologueIds.add(entry.threadId);
     }
   }
@@ -959,9 +1351,20 @@ export function buildMainTimeline(input: MainTimelineInput): TimelineItem[] {
     entry.kind === "message" &&
     entry.role === "assistant" &&
     isStrictlySilentAssistantMessage(entry.text);
-  const visibleOrdered = ordered.filter(
-    (entry) => !isReviewerEntry(entry) && !isMonologueEntry(entry) && !isSilentEntry(entry),
+  const activeFilterIds = normalizeTopicFilters(
+    topicFilters && topicFilters.length > 0 ? topicFilters : topicFilter,
   );
+  const matchedFilters = activeFilterIds
+    .map((id) => topicById.get(id))
+    .filter((t): t is Topic => Boolean(t));
+  const hasTopicFilter = matchedFilters.length > 0;
+  const useSeams = hasTopicFilter && collapseSeams;
+  const visibleOrdered =
+    hasTopicFilter || useSeams
+      ? ordered.filter(
+          (entry) => !isReviewerEntry(entry) && !isMonologueEntry(entry) && !isSilentEntry(entry),
+        )
+      : ordered;
   const forkedMonologueIds = new Set<string>();
   let activityBuffer: ActivityGroupEntry[] = [];
   let monoBuffer: MonologueActivityEntry[] = [];
@@ -1171,13 +1574,6 @@ export function buildMainTimeline(input: MainTimelineInput): TimelineItem[] {
     return winTopicId ? topicById.get(winTopicId) : undefined;
   };
 
-  const activeFilterIds = normalizeTopicFilters(
-    topicFilters && topicFilters.length > 0 ? topicFilters : topicFilter,
-  );
-  const matchedFilters = activeFilterIds
-    .map((id) => topicById.get(id))
-    .filter((t): t is Topic => Boolean(t));
-  const hasTopicFilter = matchedFilters.length > 0;
   const filterIdSet = new Set(matchedFilters.map((t) => t.id));
   // Only bounded legacy windows [start, end) are eligible as a fallback for
   // older untagged messages; open-ended [ledgerSeq, Infinity) windows never
@@ -1317,30 +1713,11 @@ export function buildMainTimeline(input: MainTimelineInput): TimelineItem[] {
     .sort((a, b) => (a.ledgerSeq ?? 0) - (b.ledgerSeq ?? 0));
   let chapterIdx = 0;
 
-  // Collapse attention/approval lifecycle pairs into one row at their original creation event.
-  const attentionFirst = new Map<string, Extract<LedgerEntry, { kind: "attention" }>>();
-  const attentionFinal = new Map<string, Extract<LedgerEntry, { kind: "attention" }>>();
-  for (const entry of ordered) {
-    if (entry.kind === "attention") {
-      if (!attentionFirst.has(entry.attentionId)) attentionFirst.set(entry.attentionId, entry);
-      attentionFinal.set(entry.attentionId, entry);
-    }
-  }
-  const approvalFinal = new Map<string, Extract<LedgerEntry, { kind: "approval" }>>();
-  for (const entry of ordered) {
-    if (entry.kind === "approval") approvalFinal.set(entry.approvalId, entry);
-  }
-
-  // Index entries by id so `replies_to` refs resolve target seq & snippet in O(1).
-  const entryById = new Map<string, LedgerEntry>();
-  for (const entry of ordered) entryById.set(entry.id, entry);
-
   // Compute unread boundary index in `filteredEntries`:
   // - When `sinceYouLeftSeq` is a number, use the persisted server watermark verbatim.
   // - When `sinceYouLeftSeq === null`, the server reports caught up (suppress divider).
   // - When `sinceYouLeftSeq === undefined` (older daemon), fall back to local `lastSeenSeq` / idle gap.
-  const filteredEntries = selectFilteredEntries();
-  const useSeams = hasTopicFilter && collapseSeams;
+  const filteredEntries = hasTopicFilter ? selectFilteredEntries() : visibleOrdered;
   const keepSet = useSeams ? new Set<LedgerEntry>(filteredEntries) : null;
   const iterEntries: readonly LedgerEntry[] = useSeams ? visibleOrdered : filteredEntries;
   let unreadBoundarySeq: number | null = null;
@@ -1444,10 +1821,42 @@ export function buildMainTimeline(input: MainTimelineInput): TimelineItem[] {
 
     const chapterPending =
       chapterIdx < chapterQueue.length && (chapterQueue[chapterIdx]?.ledgerSeq ?? 0) <= entry.seq;
-    const isoPrefix = entry.createdAt.slice(0, 10);
-    const dayChanging = isoPrefix !== lastDayIsoPrefix;
+    const dayChanging = lastDayIsoPrefix === "" || !entry.createdAt.startsWith(lastDayIsoPrefix);
+    const isoPrefix = dayChanging ? entry.createdAt.slice(0, 10) : lastDayIsoPrefix;
     const unreadPending =
       !unreadInserted && unreadBoundarySeq !== null && entry.seq >= unreadBoundarySeq;
+
+    let mergedAssistantTools: LedgerToolCall[] | undefined;
+    if (
+      activityBuffer.length > 0 &&
+      !chapterPending &&
+      !dayChanging &&
+      !unreadPending &&
+      entry.kind === "message" &&
+      entry.role === "assistant" &&
+      !entry.monologueNotice &&
+      entry.visibility !== "quiet" &&
+      entry.quiet !== true &&
+      ledgerTags[entry.seq]?.reason !== "quiet_update"
+    ) {
+      const trace = entry as LedgerEntry & MessageTraceFields;
+      if (trace.toolCalls?.length) {
+        const absorbed = absorbActivityBufferIntoToolCalls(
+          trace.toolCalls,
+          activityBuffer,
+          threads,
+        );
+        if (absorbed.absorbedCount > 0) {
+          mergedAssistantTools = absorbed.mergedTools;
+          activityBuffer = absorbed.remaining;
+          // Remove absorbed worker IDs so later thread_land/thread_discard events
+          // emit their own visible rows instead of mutating an orphaned item.
+          for (const tid of absorbed.absorbedThreadIds) {
+            workerByThreadId.delete(tid);
+          }
+        }
+      }
+    }
 
     if (chapterPending || dayChanging || unreadPending || !isOperationalEntry) {
       flushActivityBuffer();
@@ -1496,12 +1905,8 @@ export function buildMainTimeline(input: MainTimelineInput): TimelineItem[] {
       });
     }
 
-    const base: Base = {
-      key: `e-${entry.seq}`,
-      seq: entry.seq,
-      at: entry.createdAt,
-      timeLabel: clockTime(entry.createdAt),
-    };
+    const baseKey = `e-${entry.seq}`;
+    const baseTimeLabel = clockTime(entry.createdAt);
 
     switch (entry.kind) {
       case "message": {
@@ -1509,7 +1914,10 @@ export function buildMainTimeline(input: MainTimelineInput): TimelineItem[] {
         const topic = resolveTopic(entry);
         if (entry.monologueNotice) {
           items.push({
-            ...base,
+            key: baseKey,
+            seq: entry.seq,
+            at: entry.createdAt,
+            timeLabel: baseTimeLabel,
             type: "attention_anchor",
             attentionId: entry.monologueNotice.noticeId,
             attentionKind: "notice",
@@ -1531,7 +1939,10 @@ export function buildMainTimeline(input: MainTimelineInput): TimelineItem[] {
           entry.visibility === "quiet" || entry.quiet === true || tag?.reason === "quiet_update";
         if (isQuietUpdate) {
           items.push({
-            ...base,
+            key: baseKey,
+            seq: entry.seq,
+            at: entry.createdAt,
+            timeLabel: baseTimeLabel,
             type: "quiet_update",
             entryId: entry.id,
             text: entry.text,
@@ -1580,40 +1991,74 @@ export function buildMainTimeline(input: MainTimelineInput): TimelineItem[] {
         const isExplicitTag = Boolean(tag && !tag.undone && tag.topicId);
         if (topic) lastMessageTopicId = topic.id;
 
-        const meta: MessageContextMeta = {
-          entryId: entry.id,
-          ...(showReplyTether && replyTargetId ? { replyToEntryId: replyTargetId } : {}),
-          ...(showReplyTether && replyTarget ? { replyToSeq: replyTarget.seq } : {}),
-          ...(entry.quotedText ? { quotedText: entry.quotedText } : {}),
-          ...(replyPreview ? { replyPreview } : {}),
-          ...(interleavedAssistant ? { concurrentReply: true } : {}),
-          ...(topic ? { topicId: topic.id, topicTitle: topic.title } : {}),
-          ...(isTopicClusterStart || isExplicitTag || hasRoutingChip
-            ? { showTopicPill: Boolean(topic) }
-            : {}),
-          ...(tag ? { tag } : {}),
-        };
-
         if (isHuman) {
-          items.push({
-            ...base,
-            ...meta,
+          const item: ItemOf<"user"> = {
+            key: baseKey,
+            seq: entry.seq,
+            at: entry.createdAt,
+            timeLabel: baseTimeLabel,
             type: "user",
+            entryId: entry.id,
             text: entry.text,
-            ...(entry.attachmentBlobs?.length ? { attachmentBlobs: entry.attachmentBlobs } : {}),
-          });
+          };
+          if (showReplyTether && replyTargetId) item.replyToEntryId = replyTargetId;
+          if (showReplyTether && replyTarget) item.replyToSeq = replyTarget.seq;
+          if (entry.quotedText) item.quotedText = entry.quotedText;
+          if (replyPreview) item.replyPreview = replyPreview;
+          if (topic) {
+            item.topicId = topic.id;
+            item.topicTitle = topic.title;
+            if (isTopicClusterStart || isExplicitTag || hasRoutingChip) item.showTopicPill = true;
+          }
+          if (tag) item.tag = tag;
+          if (entry.attachmentBlobs?.length) item.attachmentBlobs = entry.attachmentBlobs;
+          items.push(item);
         } else {
           const trace = entry as LedgerEntry & MessageTraceFields;
-          items.push({
-            ...base,
-            ...meta,
+          const rawTools = mergedAssistantTools ?? trace.toolCalls;
+          // Never leak internal `role === "reviewer"` tool calls into Main Chat or counts.
+          let finalToolCalls: readonly LedgerToolCall[] | undefined;
+          if (rawTools?.length) {
+            let dropped = false;
+            for (let ti = 0; ti < rawTools.length; ti++) {
+              const tc = rawTools[ti]!;
+              if (tc.role === "reviewer" || (tc.threadId && reviewerThreadIds.has(tc.threadId))) {
+                dropped = true;
+                break;
+              }
+            }
+            finalToolCalls = dropped
+              ? rawTools.filter(
+                  (tc) =>
+                    tc.role !== "reviewer" && !(tc.threadId && reviewerThreadIds.has(tc.threadId)),
+                )
+              : rawTools;
+          }
+          const item: ItemOf<"assistant"> = {
+            key: baseKey,
+            seq: entry.seq,
+            at: entry.createdAt,
+            timeLabel: baseTimeLabel,
             type: "assistant",
+            entryId: entry.id,
             text: cleanAssistantDisplayText(entry.text),
-            ...(entry.model ? { model: entry.model } : {}),
-            ...(entry.provider ? { provider: entry.provider } : {}),
-            ...(trace.toolCalls?.length ? { toolCalls: trace.toolCalls } : {}),
-            ...(trace.traceRef ? { traceRef: trace.traceRef } : {}),
-          });
+          };
+          if (showReplyTether && replyTargetId) item.replyToEntryId = replyTargetId;
+          if (showReplyTether && replyTarget) item.replyToSeq = replyTarget.seq;
+          if (entry.quotedText) item.quotedText = entry.quotedText;
+          if (replyPreview) item.replyPreview = replyPreview;
+          if (interleavedAssistant) item.concurrentReply = true;
+          if (topic) {
+            item.topicId = topic.id;
+            item.topicTitle = topic.title;
+            if (isTopicClusterStart || isExplicitTag || hasRoutingChip) item.showTopicPill = true;
+          }
+          if (tag) item.tag = tag;
+          if (entry.model) item.model = entry.model;
+          if (entry.provider) item.provider = entry.provider;
+          if (finalToolCalls?.length) item.toolCalls = finalToolCalls;
+          if (trace.traceRef) item.traceRef = trace.traceRef;
+          items.push(item);
         }
         lastMessageEntryId = entry.id;
         nonMessageSinceLastMessage = false;
@@ -1623,7 +2068,10 @@ export function buildMainTimeline(input: MainTimelineInput): TimelineItem[] {
         const thread = threads[entry.threadId];
         if (thread?.interactive)
           items.push({
-            ...base,
+            key: baseKey,
+            seq: entry.seq,
+            at: entry.createdAt,
+            timeLabel: baseTimeLabel,
             type: "branch",
             threadId: entry.threadId,
             title: entry.title,
@@ -1631,15 +2079,18 @@ export function buildMainTimeline(input: MainTimelineInput): TimelineItem[] {
           });
         else {
           const workerItem: ItemOf<"worker"> = {
-            ...base,
+            key: baseKey,
+            seq: entry.seq,
+            at: entry.createdAt,
+            timeLabel: baseTimeLabel,
             type: "worker",
             threadId: entry.threadId,
             title: entry.title,
             goal: entry.goal,
             role: entry.role,
             provider: entry.provider,
-            ...(entry.model ? { model: entry.model } : {}),
           };
+          if (entry.model) workerItem.model = entry.model;
           workerByThreadId.set(entry.threadId, workerItem);
           activityBuffer.push(workerItem);
         }
@@ -1652,10 +2103,13 @@ export function buildMainTimeline(input: MainTimelineInput): TimelineItem[] {
           existing.outcomeSummary = entry.summary;
           existing.outcomeAt = entry.createdAt;
           existing.outcomeSeq = entry.seq;
-          existing.outcomeTimeLabel = base.timeLabel;
+          existing.outcomeTimeLabel = baseTimeLabel;
         } else {
           activityBuffer.push({
-            ...base,
+            key: baseKey,
+            seq: entry.seq,
+            at: entry.createdAt,
+            timeLabel: baseTimeLabel,
             type: "land",
             threadId: entry.threadId,
             title: threads[entry.threadId]?.title ?? entry.threadId,
@@ -1671,10 +2125,13 @@ export function buildMainTimeline(input: MainTimelineInput): TimelineItem[] {
           existing.outcomeSummary = entry.reason;
           existing.outcomeAt = entry.createdAt;
           existing.outcomeSeq = entry.seq;
-          existing.outcomeTimeLabel = base.timeLabel;
+          existing.outcomeTimeLabel = baseTimeLabel;
         } else {
           activityBuffer.push({
-            ...base,
+            key: baseKey,
+            seq: entry.seq,
+            at: entry.createdAt,
+            timeLabel: baseTimeLabel,
             type: "discard",
             threadId: entry.threadId,
             title: threads[entry.threadId]?.title ?? entry.threadId,
@@ -1687,51 +2144,69 @@ export function buildMainTimeline(input: MainTimelineInput): TimelineItem[] {
         if (seenApprovals.has(entry.approvalId)) break;
         seenApprovals.add(entry.approvalId);
         const final = approvalFinal.get(entry.approvalId) ?? entry;
-        items.push({
-          ...base,
+        const item: ItemOf<"approval"> = {
+          key: baseKey,
+          seq: entry.seq,
+          at: entry.createdAt,
+          timeLabel: baseTimeLabel,
           type: "approval",
           approvalId: entry.approvalId,
           source: entry.source,
           summary: entry.summary,
           status: final.status,
-          ...(final.decision ? { decision: final.decision } : {}),
-        });
+        };
+        if (final.decision) item.decision = final.decision;
+        items.push(item);
         break;
       }
       case "attention": {
         const first = attentionFirst.get(entry.attentionId);
         if (!first || first.seq !== entry.seq) break; // one anchor per item, at original creation event
         const final = attentionFinal.get(entry.attentionId) ?? entry;
-        items.push({
-          ...base,
+        const item: ItemOf<"attention_anchor"> = {
+          key: baseKey,
+          seq: entry.seq,
+          at: entry.createdAt,
+          timeLabel: baseTimeLabel,
           type: "attention_anchor",
           attentionId: entry.attentionId,
           attentionKind: first.attentionKind,
           status: final.status,
-          ...((final.urgent ?? first.urgent) ? { urgent: true } : {}),
           summary: final.summary || first.summary,
-          ...(final.resolution ? { resolution: final.resolution } : {}),
-        });
+        };
+        if (final.urgent ?? first.urgent) item.urgent = true;
+        if (final.resolution) item.resolution = final.resolution;
+        items.push(item);
         break;
       }
-      case "wiki_commit":
-        activityBuffer.push({
-          ...base,
+      case "wiki_commit": {
+        const item: ItemOf<"wiki"> = {
+          key: baseKey,
+          seq: entry.seq,
+          at: entry.createdAt,
+          timeLabel: baseTimeLabel,
           type: "wiki",
           paths: entry.paths,
           commit: entry.gitCommit,
-          ...(entry.proposalId ? { proposalId: entry.proposalId } : {}),
-        });
+        };
+        if (entry.proposalId) item.proposalId = entry.proposalId;
+        activityBuffer.push(item);
         break;
-      case "segment_sealed":
-        items.push({
-          ...base,
+      }
+      case "segment_sealed": {
+        const item: ItemOf<"session"> = {
+          key: baseKey,
+          seq: entry.seq,
+          at: entry.createdAt,
+          timeLabel: baseTimeLabel,
           type: "session",
           provider: entry.provider,
-          ...(entry.model ? { model: entry.model } : {}),
           reason: entry.reason,
-        });
+        };
+        if (entry.model) item.model = entry.model;
+        items.push(item);
         break;
+      }
       default:
         break;
     }

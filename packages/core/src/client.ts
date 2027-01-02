@@ -58,6 +58,10 @@ export interface ActiveTurnToolSnapshot {
   readonly status: "pending" | "success" | "error";
   readonly summary?: string;
   readonly output?: string;
+  readonly threadId?: string;
+  readonly wikiPath?: string;
+  readonly gitCommit?: string;
+  readonly proposalId?: string;
 }
 
 export interface ActiveTurnSnapshot {
@@ -354,6 +358,10 @@ export type PitchforkClientEvent =
       readonly ok: boolean;
       readonly summary: string;
       readonly output?: string;
+      readonly threadId?: string;
+      readonly wikiPath?: string;
+      readonly gitCommit?: string;
+      readonly proposalId?: string;
     }
   | {
       readonly type: "usage";

@@ -520,4 +520,242 @@ describe("Always-Immediate Concurrent Main Fork-and-Merge", () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("isolates pending tool linkage per turn so concurrent Main turns with identical titles never cross-contaminate", async () => {
+    const dir = makeTempDir();
+    const store = openDataStore(dir);
+    const providers = new ProviderRegistry();
+    const primaryStarted = deferred();
+    const forkStarted = deferred();
+    const releasePrimary = deferred();
+    const releaseFork = deferred();
+
+    let callIndex = 0;
+    const adapter = new TrackingMockAdapter(async function* ({ input }) {
+      const idx = ++callIndex;
+      yield { kind: "turn_accepted", clientRequestId: input.clientRequestId };
+      if (idx === 1) {
+        primaryStarted.resolve();
+        await releasePrimary.promise;
+        yield {
+          kind: "tool_call",
+          callId: "p_fork",
+          tool: "thread_fork",
+          input: { title: "Identical worker" },
+        };
+        yield {
+          kind: "tool_result",
+          callId: "p_fork",
+          tool: "thread_fork",
+          ok: true,
+          summary: "Launched worker",
+        };
+        yield { kind: "turn_completed", status: "completed", finalText: "Primary done." };
+      } else {
+        forkStarted.resolve();
+        await releaseFork.promise;
+        yield {
+          kind: "tool_call",
+          callId: "f_fork",
+          tool: "thread_fork",
+          input: { title: "Identical worker" },
+        };
+        yield {
+          kind: "tool_result",
+          callId: "f_fork",
+          tool: "thread_fork",
+          ok: true,
+          summary: "Launched worker",
+        };
+        yield { kind: "turn_completed", status: "completed", finalText: "Fork done." };
+      }
+    });
+    providers.register(adapter);
+    const runtime = new PitchforkRuntime({
+      store,
+      providers,
+      wiki: new GitWikiStore(path.join(dir, "wiki")),
+      config: resolveRuntimeConfig({ defaultProvider: "mock" }),
+    });
+
+    try {
+      const primaryPromise = runtime.sendMainMessage("Primary turn");
+      await primaryStarted.promise;
+
+      const fork = await runtime.dispatchConcurrentMainTurn("Concurrent turn");
+      await forkStarted.promise;
+
+      const primaryThread = await runtime.forkThread(
+        { ownerId: "main", role: "supervisor", ownedWikiScopes: ["/*"] },
+        {
+          title: "Identical worker",
+          goal: "Primary goal",
+          role: "worker",
+          prompt: "p",
+          wikiPaths: [],
+          fromAgentTurn: true,
+        },
+      );
+      const forkThread = await runtime.forkThread(
+        {
+          ownerId: "main",
+          role: "supervisor",
+          ownedWikiScopes: ["/*"],
+          triggerEntryId: fork.entry.id,
+        },
+        {
+          title: "Identical worker",
+          goal: "Fork goal",
+          role: "worker",
+          prompt: "f",
+          wikiPaths: [],
+          fromAgentTurn: true,
+        },
+      );
+
+      // Finish concurrent fork first; it must link strictly to forkThread and not touch primaryThread.
+      releaseFork.resolve();
+      const forkReply = await fork.completion;
+      expect(forkReply.kind).toBe("message");
+      if (forkReply.kind === "message") {
+        expect(forkReply.toolCalls?.[0]?.threadId).toBe(forkThread.id);
+      }
+
+      // Finish primary second; it must link strictly to primaryThread.
+      releasePrimary.resolve();
+      const primaryReply = await primaryPromise;
+      expect(primaryReply.kind).toBe("message");
+      if (primaryReply.kind === "message") {
+        expect(primaryReply.toolCalls?.[0]?.threadId).toBe(primaryThread.id);
+      }
+    } finally {
+      await runtime.shutdown();
+      store.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("isolates pending wiki linkage per turn so concurrent Main turns proposing the exact same wiki path never cross-contaminate", async () => {
+    const dir = makeTempDir();
+    const store = openDataStore(dir);
+    const providers = new ProviderRegistry();
+    const primaryStarted = deferred();
+    const forkStarted = deferred();
+    const releasePrimary = deferred();
+    const releaseFork = deferred();
+    const sharedPath = "/projects/pitchfork/desktop.md";
+
+    let callIndex = 0;
+    const adapter = new TrackingMockAdapter(async function* ({ input }) {
+      const idx = ++callIndex;
+      yield { kind: "turn_accepted", clientRequestId: input.clientRequestId };
+      if (idx === 1) {
+        primaryStarted.resolve();
+        await releasePrimary.promise;
+        yield {
+          kind: "tool_call",
+          callId: "p_wiki",
+          tool: "wiki_propose",
+          input: { path: sharedPath, action: "upsert" },
+        };
+        yield {
+          kind: "tool_result",
+          callId: "p_wiki",
+          tool: "wiki_propose",
+          ok: true,
+          summary: "Committed",
+        };
+        yield { kind: "turn_completed", status: "completed", finalText: "Primary wiki done." };
+      } else {
+        forkStarted.resolve();
+        await releaseFork.promise;
+        yield {
+          kind: "tool_call",
+          callId: "f_wiki",
+          tool: "wiki_propose",
+          input: { path: sharedPath, action: "upsert" },
+        };
+        yield {
+          kind: "tool_result",
+          callId: "f_wiki",
+          tool: "wiki_propose",
+          ok: true,
+          summary: "Committed",
+        };
+        yield { kind: "turn_completed", status: "completed", finalText: "Fork wiki done." };
+      }
+    });
+    providers.register(adapter);
+    const runtime = new PitchforkRuntime({
+      store,
+      providers,
+      wiki: new GitWikiStore(path.join(dir, "wiki")),
+      config: resolveRuntimeConfig({ defaultProvider: "mock" }),
+    });
+
+    try {
+      const primaryPromise = runtime.sendMainMessage("Primary wiki turn");
+      await primaryStarted.promise;
+
+      const fork = await runtime.dispatchConcurrentMainTurn("Concurrent wiki turn");
+      await forkStarted.promise;
+
+      const primaryOutcome = runtime.proposeWikiChange(
+        { ownerId: "main", role: "supervisor", ownedWikiScopes: ["/projects/pitchfork/"] },
+        {
+          path: sharedPath,
+          action: "upsert",
+          content:
+            "---\ntitle: Desktop\nsummary: Primary wiki update.\n---\n\n## Rules\n- Keep primary clear.\n",
+          reason: "Primary update",
+          sourceEntries: ["system:bootstrap"],
+        },
+      );
+      const forkOutcome = runtime.proposeWikiChange(
+        {
+          ownerId: "main",
+          role: "supervisor",
+          ownedWikiScopes: ["/projects/pitchfork/"],
+          triggerEntryId: fork.entry.id,
+        },
+        {
+          path: sharedPath,
+          action: "upsert",
+          content:
+            "---\ntitle: Desktop\nsummary: Fork wiki update.\n---\n\n## Rules\n- Keep fork clear.\n",
+          reason: "Fork update",
+          sourceEntries: [fork.entry.id],
+        },
+      );
+      expect(primaryOutcome.status).toBe("committed");
+      expect(forkOutcome.status).toBe("committed");
+      expect(primaryOutcome.gitCommit).toBeTruthy();
+      expect(forkOutcome.gitCommit).toBeTruthy();
+      expect(forkOutcome.gitCommit).not.toBe(primaryOutcome.gitCommit);
+
+      // Finish concurrent fork first; it must link strictly to forkOutcome.gitCommit.
+      releaseFork.resolve();
+      const forkReply = await fork.completion;
+      expect(forkReply.kind).toBe("message");
+      if (forkReply.kind === "message") {
+        expect(forkReply.toolCalls?.[0]?.wikiPath).toBe(sharedPath);
+        expect(forkReply.toolCalls?.[0]?.gitCommit).toBe(forkOutcome.gitCommit);
+      }
+
+      // Finish primary second; it must link strictly to primaryOutcome.gitCommit.
+      releasePrimary.resolve();
+      const primaryReply = await primaryPromise;
+      expect(primaryReply.kind).toBe("message");
+      if (primaryReply.kind === "message") {
+        expect(primaryReply.toolCalls?.[0]?.wikiPath).toBe(sharedPath);
+        expect(primaryReply.toolCalls?.[0]?.gitCommit).toBe(primaryOutcome.gitCommit);
+      }
+    } finally {
+      releaseFork.resolve();
+      releasePrimary.resolve();
+      await runtime.shutdown();
+      store.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

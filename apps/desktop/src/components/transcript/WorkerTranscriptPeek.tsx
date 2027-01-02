@@ -26,6 +26,7 @@ import {
 import type { SegmentRecord, ThreadEvent, ThreadRecord } from "../../lib/types";
 import { cn } from "../ui/utils";
 import { MarkdownBody, TOOL_CATEGORY_ICONS, useToolEntityLookup } from "./shared";
+import { canonicalToolBareName, ToolTreeNodeRow } from "./ToolTree";
 
 export type WorkerPeekItem =
   | { kind: "message"; key: string; seq: number; actor: string; text: string }
@@ -39,6 +40,11 @@ export type WorkerPeekItem =
       status: "pending" | "success" | "error";
       summary?: string;
       output?: string;
+      threadId?: string;
+      role?: string;
+      wikiPath?: string;
+      gitCommit?: string;
+      proposalId?: string;
     }
   | { kind: "error"; key: string; seq: number; message: string }
   | { kind: "notice"; key: string; seq: number; label: string };
@@ -79,12 +85,19 @@ export function buildWorkerPeekItems(events: readonly ThreadEvent[]): WorkerPeek
       case "tool_result": {
         const existingIdx = toolIdxByCallId.get(event.callId);
         const existing = existingIdx !== undefined ? items[existingIdx] : undefined;
+        const linkage = {
+          ...(event.threadId ? { threadId: event.threadId } : {}),
+          ...(event.wikiPath ? { wikiPath: event.wikiPath } : {}),
+          ...(event.gitCommit ? { gitCommit: event.gitCommit } : {}),
+          ...(event.proposalId ? { proposalId: event.proposalId } : {}),
+        };
         if (existingIdx !== undefined && existing && existing.kind === "tool") {
           items[existingIdx] = {
             ...existing,
             status: event.ok ? "success" : "error",
             summary: event.summary,
             ...(event.output !== undefined ? { output: event.output } : {}),
+            ...linkage,
           };
         } else {
           items.push({
@@ -97,6 +110,58 @@ export function buildWorkerPeekItems(events: readonly ThreadEvent[]): WorkerPeek
             status: event.ok ? "success" : "error",
             summary: event.summary,
             ...(event.output !== undefined ? { output: event.output } : {}),
+            ...linkage,
+          });
+        }
+        break;
+      }
+      case "thread_fork": {
+        const wantedTitle = event.title.trim().toLowerCase();
+        let exactIdx: number | undefined;
+        let titleIdx: number | undefined;
+        let firstUnmatchedIdx: number | undefined;
+        for (let i = 0; i < items.length; i++) {
+          const cur = items[i];
+          if (cur?.kind !== "tool") continue;
+          if (canonicalToolBareName(cur.tool, cur.input, cur.summary) !== "thread_fork") continue;
+          if (cur.threadId === event.childId) {
+            exactIdx = i;
+            break;
+          }
+          if (!cur.threadId) {
+            if (firstUnmatchedIdx === undefined) firstUnmatchedIdx = i;
+            if (
+              titleIdx === undefined &&
+              wantedTitle &&
+              cur.input &&
+              typeof cur.input === "object" &&
+              String((cur.input as Record<string, unknown>)["title"] ?? "")
+                .trim()
+                .toLowerCase() === wantedTitle
+            ) {
+              titleIdx = i;
+            }
+          }
+        }
+        const matchedIdx = exactIdx ?? titleIdx ?? firstUnmatchedIdx;
+        if (matchedIdx !== undefined) {
+          const cur = items[matchedIdx] as Extract<WorkerPeekItem, { kind: "tool" }>;
+          items[matchedIdx] = {
+            ...cur,
+            threadId: event.childId,
+            role: cur.role ?? event.role,
+          };
+        } else {
+          items.push({
+            kind: "tool",
+            key: `wk-${event.seq}`,
+            seq: event.seq,
+            callId: `fork-${event.childId}`,
+            tool: "thread_fork",
+            input: { title: event.title, role: event.role },
+            status: "success",
+            threadId: event.childId,
+            role: event.role,
           });
         }
         break;
@@ -490,7 +555,6 @@ export const WorkerTranscriptPeek = memo(function WorkerTranscriptPeek({
   const [error, setError] = useState<string | null>(null);
   const [pinnedToBottom, setPinnedToBottom] = useState(true);
   const [showJumpLatest, setShowJumpLatest] = useState(false);
-  const [expandedChildId, setExpandedChildId] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const reqGenRef = useRef(0);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -534,7 +598,6 @@ export const WorkerTranscriptPeek = memo(function WorkerTranscriptPeek({
     setFetchedThread(undefined);
     setPinnedToBottom(true);
     setShowJumpLatest(false);
-    setExpandedChildId(null);
     void fetchEvents(false);
 
     const scheduleRefresh = () => {
@@ -568,6 +631,20 @@ export const WorkerTranscriptPeek = memo(function WorkerTranscriptPeek({
     if (!threadUpdatedAt && !liveSignature) return;
     void fetchEvents(true);
   }, [threadUpdatedAt, liveSignature, fetchEvents]);
+
+  const placedChildIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const ev of events) {
+      if (ev.kind === "thread_fork") ids.add(ev.childId);
+      else if (ev.kind === "tool_result" && ev.threadId) ids.add(ev.threadId);
+    }
+    return ids;
+  }, [events]);
+  const unplacedChildThreads = useMemo(
+    () => childThreads.filter((c) => !placedChildIds.has(c.id)),
+    [childThreads, placedChildIds],
+  );
+  const peekVisitedIds = useMemo(() => new Set([threadId]), [threadId]);
 
   const rawItems = useMemo(() => buildWorkerPeekItems(events), [events]);
   const { assignmentPrompt, streamItems } = useMemo(
@@ -690,39 +767,6 @@ export const WorkerTranscriptPeek = memo(function WorkerTranscriptPeek({
           </div>
         ) : null}
 
-        {childThreads.length > 0 ? (
-          <div data-sub-workers="" className="mb-2">
-            <div className="mb-0.5 text-[11px] font-medium text-subtle-foreground">
-              Sub-workers ({childThreads.length})
-            </div>
-            {childThreads.map((child) => (
-              <div key={child.id}>
-                <SubWorkerRow
-                  child={child}
-                  onOpenTab={() => stepIntoBranch(child.id)}
-                  onTogglePeek={
-                    // Recursion cap: only expand while depth < 2, so nested peeks
-                    // never exceed depth 2 and can never infinite-loop.
-                    depth < 2
-                      ? () => setExpandedChildId((prev) => (prev === child.id ? null : child.id))
-                      : undefined
-                  }
-                />
-                {expandedChildId === child.id && depth < 2 ? (
-                  <div className="mt-1 mb-1 pl-3">
-                    <WorkerTranscriptPeek
-                      threadId={child.id}
-                      goal={child.goal}
-                      depth={depth + 1}
-                      onOpenTab={() => stepIntoBranch(child.id)}
-                    />
-                  </div>
-                ) : null}
-              </div>
-            ))}
-          </div>
-        ) : null}
-
         {!loading && assignmentPrompt && assignmentPrompt.kind === "message" ? (
           <WorkerAssignmentPromptDisclosure text={assignmentPrompt.text} />
         ) : null}
@@ -774,7 +818,26 @@ export const WorkerTranscriptPeek = memo(function WorkerTranscriptPeek({
                 return <WorkerPeekToolGroupRow key={ev.key} tools={ev.tools} lookup={lookup} />;
               }
               if (ev.kind === "tool") {
-                return <WorkerPeekToolLine key={ev.key} item={ev} lookup={lookup} />;
+                return (
+                  <ToolTreeNodeRow
+                    key={ev.key}
+                    node={{
+                      id: ev.key,
+                      name: ev.tool,
+                      input: ev.input,
+                      status: ev.status,
+                      summary: ev.summary,
+                      output: ev.output,
+                      ...(ev.threadId ? { threadId: ev.threadId } : {}),
+                      ...(ev.role ? { role: ev.role } : {}),
+                      ...(ev.wikiPath ? { wikiPath: ev.wikiPath } : {}),
+                      ...(ev.gitCommit ? { gitCommit: ev.gitCommit } : {}),
+                      ...(ev.proposalId ? { proposalId: ev.proposalId } : {}),
+                    }}
+                    depth={depth + 1}
+                    visitedIds={peekVisitedIds}
+                  />
+                );
               }
               if (ev.kind === "error") {
                 return (
@@ -817,6 +880,29 @@ export const WorkerTranscriptPeek = memo(function WorkerTranscriptPeek({
             {liveCleanText ? (
               <div className="min-w-0 text-foreground/90">
                 <MarkdownBody text={liveCleanText} streaming />
+              </div>
+            ) : null}
+
+            {unplacedChildThreads.length > 0 ? (
+              <div
+                data-unplaced-sub-workers=""
+                className="mt-1 flex flex-col gap-0.5 border-t border-border-seam/50 pt-1"
+              >
+                {unplacedChildThreads.map((child) => (
+                  <ToolTreeNodeRow
+                    key={child.id}
+                    node={{
+                      id: `unplaced-${child.id}`,
+                      name: "thread_fork",
+                      label: child.title,
+                      threadId: child.id,
+                      role: child.role,
+                      status: "success",
+                    }}
+                    depth={depth + 1}
+                    visitedIds={peekVisitedIds}
+                  />
+                ))}
               </div>
             ) : null}
           </div>

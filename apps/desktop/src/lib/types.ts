@@ -171,6 +171,14 @@ export interface CompactToolCall {
   summary?: string;
   ok: boolean;
   durationMs?: number;
+  /** Spawned child thread ID when this tool call invoked `thread_fork`. */
+  threadId?: string;
+  /** Committed or proposed wiki node path when this tool call invoked `wiki_propose`. */
+  wikiPath?: string;
+  /** Git commit SHA when this tool call invoked `wiki_propose` and committed. */
+  gitCommit?: string;
+  /** Proposal ID when this tool call created a pending wiki proposal. */
+  proposalId?: string;
 }
 
 export type LedgerEntry = {
@@ -254,6 +262,10 @@ export type ThreadEvent = { seq: number; ts: string } & (
       ok: boolean;
       summary: string;
       output?: string;
+      threadId?: string;
+      wikiPath?: string;
+      gitCommit?: string;
+      proposalId?: string;
     }
   | { kind: "thread_fork"; childId: string; role: ThreadRole; title: string; goal: string }
   | { kind: "thread_land"; childId: string; summary: string }
@@ -294,6 +306,10 @@ export interface ActiveTurnTool {
   status: "pending" | "success" | "error";
   summary?: string;
   output?: string;
+  threadId?: string;
+  wikiPath?: string;
+  gitCommit?: string;
+  proposalId?: string;
 }
 
 export interface ActiveTurn {
@@ -1353,6 +1369,10 @@ export type ServerEvent =
       ok: boolean;
       summary: string;
       output?: string;
+      threadId?: string;
+      wikiPath?: string;
+      gitCommit?: string;
+      proposalId?: string;
     }
   | { type: "context_window"; ownerId: string; usedTokens: number; maxTokens?: number }
   | { type: "usage"; ownerId: string }
