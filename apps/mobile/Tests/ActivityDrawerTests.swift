@@ -536,6 +536,226 @@ final class ActivityDrawerTests: XCTestCase {
         XCTAssertEqual(items[2].text, "Use `<silent/>` for quiet wakes.")
     }
 
+    func testSilentDirectivesSuppressionAndStrippingParity() {
+        // Strictly-silent ::silent and ::silent{reason="..."} forms (case-insensitive, escaped quotes, bounds).
+        XCTAssertTrue(SilentOutputFilter.isStrictlySilent("::silent"))
+        XCTAssertTrue(SilentOutputFilter.isStrictlySilent("  ::SILENT  "))
+        XCTAssertTrue(SilentOutputFilter.isStrictlySilent("\u{FEFF}::silent\u{FEFF}"))
+        XCTAssertTrue(SilentOutputFilter.isStrictlySilent("::silent{}"))
+        XCTAssertTrue(SilentOutputFilter.isStrictlySilent("::silent{   }"))
+        XCTAssertTrue(SilentOutputFilter.isStrictlySilent("::silent{reason=\"waiting on 2 siblings (<16ms)\"}"))
+        XCTAssertTrue(SilentOutputFilter.isStrictlySilent("::SILENT{REASON = \"a \\\"b\\\" {c}\"}"))
+        XCTAssertTrue(SilentOutputFilter.isStrictlySilent("::silent{reason=\"line 1\nline 2\"}"))
+        XCTAssertTrue(SilentOutputFilter.isStrictlySilent("::silent{reason=\"foo\\\\\"}"))
+        XCTAssertFalse(SilentOutputFilter.isStrictlySilent("::silent{note=\"invalid\"}"))
+        XCTAssertFalse(SilentOutputFilter.isStrictlySilent("::silent{reason=\"a\"}::silent{reason=\"b\"}"))
+        XCTAssertFalse(SilentOutputFilter.isStrictlySilent("::silent{reason=\"Building...\"} Real update."))
+        XCTAssertFalse(SilentOutputFilter.isStrictlySilent("Use `::silent{reason=\"brief\"}` when nothing changed."))
+        XCTAssertFalse(SilentOutputFilter.isStrictlySilent("::silently"))
+        XCTAssertFalse(SilentOutputFilter.isStrictlySilent("::silent{reason=\"bad\\\nnewline\"}"))
+        let overCapDir = "::silent{reason=\"" + String(repeating: "a", count: SilentOutputFilter.maxLength) + "\"}"
+        XCTAssertFalse(SilentOutputFilter.isStrictlySilent(overCapDir))
+
+        // Exact UTF-16 length cap check with surrogate pair (emoji = 2 UTF-16 units).
+        let exactCapPrefix = "::silent{reason=\""
+        let exactCapSuffix = "\"}"
+        let remainingUnits = SilentOutputFilter.maxLength - exactCapPrefix.utf16.count - exactCapSuffix.utf16.count
+        XCTAssertTrue(SilentOutputFilter.isStrictlySilent(exactCapPrefix + String(repeating: "a", count: remainingUnits) + exactCapSuffix))
+        XCTAssertFalse(SilentOutputFilter.isStrictlySilent(exactCapPrefix + String(repeating: "a", count: remainingUnits + 1) + exactCapSuffix))
+        XCTAssertFalse(SilentOutputFilter.isStrictlySilent(exactCapPrefix + String(repeating: "a", count: remainingUnits - 1) + "😀" + exactCapSuffix))
+
+        // Leading, standalone, and multiline stripping.
+        XCTAssertEqual(
+            SilentOutputFilter.stripSilentDirectives("::silent{reason=\"Building packages/cli...\"} Everything from this morning is now shipped."),
+            "Everything from this morning is now shipped."
+        )
+        XCTAssertEqual(
+            SilentOutputFilter.stripSilentDirectives("<silent>waiting</silent>\n\nShipped cleanly."),
+            "Shipped cleanly."
+        )
+        XCTAssertEqual(
+            SilentOutputFilter.stripSilentDirectives("First.\n\n::silent{reason=\"checking\"}\n\nSecond."),
+            "First.\n\nSecond."
+        )
+        XCTAssertEqual(
+            SilentOutputFilter.stripSilentDirectives("Before.\n\n<silent>\nline one\nline two\n</silent>\n\nAfter."),
+            "Before.\n\nAfter."
+        )
+        XCTAssertEqual(
+            SilentOutputFilter.stripSilentDirectives("::silent{reason=\"line 1\nline 2\"}\n\nReal update."),
+            "Real update."
+        )
+        XCTAssertEqual(
+            SilentOutputFilter.stripSilentDirectives("First.\n\n<silent/>\n\n\nSecond."),
+            "First.\n\nSecond."
+        )
+        // CRLF handling.
+        XCTAssertEqual(
+            SilentOutputFilter.stripSilentDirectives("First.\r\n\r\n::silent{reason=\"ok\"}\r\n\r\nSecond."),
+            "First.\n\nSecond."
+        )
+        // Adjacent word/colon/slash guard.
+        XCTAssertEqual(
+            SilentOutputFilter.stripSilentDirectives("foo::silent and :::silent"),
+            "foo::silent and :::silent"
+        )
+
+        // Markdown code preservation: inline, multiline backtick span, fenced (``` and ~~~), indented (4-space & tab, incl. after blank line).
+        let codePreserved = "Use `::silent{reason=\"brief\"}` or fenced:\n\n```md\n::silent{reason=\"example\"}\n<silent/>\n```"
+        XCTAssertEqual(SilentOutputFilter.stripSilentDirectives(codePreserved), codePreserved)
+        let tildeFence = "~~~md\n::silent\n<silent>hi</silent>\n~~~"
+        XCTAssertEqual(SilentOutputFilter.stripSilentDirectives(tildeFence), tildeFence)
+        XCTAssertEqual(SilentOutputFilter.stripSilentDirectives("    ::silent\n    code"), "    ::silent\n    code")
+        XCTAssertEqual(SilentOutputFilter.stripSilentDirectives("\t::silent\n\tcode"), "\t::silent\n\tcode")
+        XCTAssertEqual(SilentOutputFilter.stripSilentDirectives("\n    ::silent\n    code"), "\n    ::silent\n    code")
+        XCTAssertEqual(SilentOutputFilter.stripSilentDirectives("::silent\n    ::silent\n    code"), "    ::silent\n    code")
+        XCTAssertEqual(
+            SilentOutputFilter.stripSilentDirectives("Here is `open\n::silent\nclose` end."),
+            "Here is `open\n::silent\nclose` end."
+        )
+
+        // Malformed nested `<silent>` blocks and unclosed `<silent>` preserve inner lines verbatim.
+        let nested = "Before.\n\n<silent>\n<silent>x</silent>\n</silent>\n\nAfter."
+        XCTAssertEqual(SilentOutputFilter.stripSilentDirectives(nested), nested)
+        let unclosedNested = "<silent>\nhello\n<silent>x</silent>"
+        XCTAssertEqual(SilentOutputFilter.stripSilentDirectives(unclosedNested), unclosedNested)
+
+        // Linear-time O(n) stress inputs (5,000 malformed ::silent lines + 8,000 unclosed <silent> lines).
+        let pathological = (0..<5_000).map { "::silent{reason=\"line \($0)" }.joined(separator: "\n")
+        let t0 = CFAbsoluteTimeGetCurrent()
+        XCTAssertEqual(SilentOutputFilter.stripSilentDirectives(pathological), pathological)
+        XCTAssertLessThan(CFAbsoluteTimeGetCurrent() - t0, 1.0)
+
+        let unclosed8k = Array(repeating: "<silent>", count: 8_000).joined(separator: "\n")
+        let t1 = CFAbsoluteTimeGetCurrent()
+        XCTAssertEqual(SilentOutputFilter.stripSilentDirectives(unclosed8k), unclosed8k)
+        XCTAssertLessThan(CFAbsoluteTimeGetCurrent() - t1, 1.0)
+
+        // Timeline builder: hides strict ::silent assistant rows, strips leading ::silent on assistant replies,
+        // cleans assistant reply preview, and leaves human messages & quiet updates untouched.
+        let entries: [LedgerEntry] = [
+            LedgerEntry(seq: 1, id: "h1", kind: "message", actor: "human", createdAt: baseTime, role: "human", text: "::silent{reason=\"human literal\"} Hi"),
+            LedgerEntry(seq: 2, id: "w1", kind: "thread_fork", actor: "main", createdAt: baseTime, threadId: "thr_s2", title: "Build"),
+            LedgerEntry(seq: 3, id: "sil_dir", kind: "message", actor: "main", createdAt: baseTime, role: "assistant", text: "::silent{reason=\"waiting on build\"}"),
+            LedgerEntry(seq: 4, id: "wk1", kind: "wiki_commit", actor: "main", createdAt: baseTime, paths: ["/projects/pitchfork/index.md"]),
+            LedgerEntry(seq: 5, id: "a1", kind: "message", actor: "main", createdAt: baseTime, role: "assistant", text: "::silent{reason=\"Building packages/cli...\"} Everything is shipped."),
+            LedgerEntry(seq: 6, id: "q1", kind: "message", actor: "main", createdAt: baseTime, role: "assistant", text: "::silent{reason=\"quiet\"} Kept verbatim", visibility: "quiet"),
+            LedgerEntry(seq: 7, id: "h2", kind: "message", actor: "human", createdAt: baseTime, refs: [LedgerRef(target: "a1", relation: "replies_to")], role: "human", text: "Thanks!"),
+            LedgerEntry(seq: 8, id: "h3", kind: "message", actor: "human", createdAt: baseTime, role: "human", text: "::silent"),
+        ]
+
+        let items = TimelineItem.build(from: entries, threads: [:], topics: [], ledgerTags: [:])
+        XCTAssertEqual(items.map(\.kind), [.user, .activityGroup, .assistant, .quietUpdate, .user, .user])
+        XCTAssertEqual(items[0].text, "::silent{reason=\"human literal\"} Hi")
+        XCTAssertEqual(items[1].activityEntries.count, 2)
+        XCTAssertEqual(items[2].text, "Everything is shipped.")
+        XCTAssertEqual(items[3].text, "::silent{reason=\"quiet\"} Kept verbatim")
+        XCTAssertEqual(items[4].replyPreview, "Everything is shipped.")
+        XCTAssertEqual(items[5].text, "::silent")
+    }
+
+    func testSilentEcmaScriptWhitespaceStreamingAndQuietUpdateIsolation() {
+        // 1. Exact ECMAScript \s: U+0085 (NEL) is NOT whitespace; U+00A0/U+3000/U+FEFF ARE.
+        XCTAssertFalse(SilentOutputFilter.isStrictlySilent("\u{0085}::silent"))
+        XCTAssertFalse(SilentOutputFilter.isStrictlySilent("::silent\u{0085}"))
+        XCTAssertFalse(SilentOutputFilter.isStrictlySilent("\u{0085}<silent/>"))
+        XCTAssertEqual(SilentOutputFilter.stripSilentDirectives("\u{0085}::silent"), "\u{0085}::silent")
+        XCTAssertTrue(SilentOutputFilter.isStrictlySilent("\u{00A0}::silent\u{3000}"))
+        XCTAssertTrue(SilentOutputFilter.isStrictlySilent("\u{2000}::SILENT\u{FEFF}"))
+
+        // 2. Live streaming text buffering and midstream stripping.
+        for partial in [
+            "::s",
+            "::silent",
+            "::silent{",
+            "::silent{r",
+            "::silent{reason",
+            "::silent{reason ",
+            "::silent{reason=",
+            "::silent{reason= ",
+            "::silent{reason=\"ok",
+            "::silent{reason=\"ok\"",
+            "::silent{reason=\"ok\" ",
+            "::silent{reason=\"Building...\"}",
+            "::silent{reason=\"esc\\",
+            "<s",
+            "<silent",
+            "<silent/",
+            "<silent>wait",
+            "<silent>wait</sil",
+        ] {
+            XCTAssertEqual(SilentOutputFilter.cleanAssistantStreamingText(partial), "", "partial: \(partial)")
+        }
+        XCTAssertEqual(
+            SilentOutputFilter.cleanAssistantStreamingText("::silent{reason=\"Building...\"} Done now."),
+            "Done now."
+        )
+        XCTAssertEqual(
+            SilentOutputFilter.cleanAssistantStreamingText("First\n::silent{reason=\"working\"}\nSecond"),
+            "First\nSecond"
+        )
+        XCTAssertEqual(
+            SilentOutputFilter.cleanAssistantStreamingText("Tip: `::silent{reason=\"brief\"}` works."),
+            "Tip: `::silent{reason=\"brief\"}` works."
+        )
+        XCTAssertEqual(
+            SilentOutputFilter.cleanAssistantStreamingText("::silent{note=\"invalid\""),
+            "::silent{note=\"invalid\""
+        )
+        XCTAssertEqual(
+            SilentOutputFilter.cleanAssistantStreamingText("::silent{reason=\"bad\\\n"),
+            "::silent{reason=\"bad\\\n"
+        )
+        // Trailing incomplete standalone silent candidate lines are hidden mid-stream,
+        // while fenced/indented/multiline-backtick code and completed lines stay untouched.
+        XCTAssertEqual(SilentOutputFilter.cleanAssistantStreamingText("Hello\n::sil"), "Hello")
+        XCTAssertEqual(SilentOutputFilter.cleanAssistantStreamingText("Hello\n::silent{reason=\"working\""), "Hello")
+        XCTAssertEqual(SilentOutputFilter.cleanAssistantStreamingText("Hello\n::silent{reason=\"working"), "Hello")
+        XCTAssertEqual(SilentOutputFilter.cleanAssistantStreamingText("Hello\n<sil"), "Hello")
+        XCTAssertEqual(SilentOutputFilter.cleanAssistantStreamingText("Hello\n\n::sil"), "Hello")
+        XCTAssertEqual(SilentOutputFilter.cleanAssistantStreamingText("::silent{reason=\"a\"}\n::sil"), "")
+        XCTAssertEqual(SilentOutputFilter.cleanAssistantStreamingText("Hello\n::sil\nWorld"), "Hello\n::sil\nWorld")
+        XCTAssertEqual(SilentOutputFilter.cleanAssistantStreamingText("```md\n::sil"), "```md\n::sil")
+        XCTAssertEqual(SilentOutputFilter.cleanAssistantStreamingText("    ::sil"), "    ::sil")
+        XCTAssertEqual(SilentOutputFilter.cleanAssistantStreamingText("Hello\n    ::sil"), "Hello\n    ::sil")
+        XCTAssertEqual(SilentOutputFilter.cleanAssistantStreamingText("Hello\n\t::sil"), "Hello\n\t::sil")
+        XCTAssertEqual(SilentOutputFilter.cleanAssistantStreamingText("Hello `open\n::sil"), "Hello `open\n::sil")
+        XCTAssertEqual(SilentOutputFilter.cleanAssistantStreamingText("Hello\n```md\n::sil\n```\n::sil"), "Hello\n```md\n::sil\n```")
+
+        // 3. Quiet-update isolation: strictly-silent quiet assistant rows stay visible AND
+        // replies pointing to quiet assistant rows preserve their raw ::silent text in previews.
+        let entries: [LedgerEntry] = [
+            LedgerEntry(seq: 1, id: "q_strict_vis", kind: "message", actor: "main", createdAt: baseTime, role: "assistant", text: "::silent", visibility: "quiet"),
+            LedgerEntry(seq: 2, id: "q_strict_flag", kind: "message", actor: "main", createdAt: baseTime, role: "assistant", text: "::silent{reason=\"quiet note\"}", quiet: true),
+            LedgerEntry(seq: 3, id: "q_strict_tag", kind: "message", actor: "main", createdAt: baseTime, role: "assistant", text: "<silent/>"),
+            LedgerEntry(seq: 4, id: "q_prefix", kind: "message", actor: "main", createdAt: baseTime, role: "assistant", text: "::silent{reason=\"quiet\"} Kept verbatim", visibility: "quiet"),
+            LedgerEntry(seq: 5, id: "h_reply", kind: "message", actor: "human", createdAt: baseTime, refs: [LedgerRef(target: "q_prefix", relation: "replies_to")], role: "human", text: "Noted"),
+        ]
+        let tags: [Int: LedgerTag] = [
+            3: LedgerTag(
+                ledgerSeq: 3,
+                topicId: nil,
+                threadId: nil,
+                routing: "quiet_update",
+                confidence: 1.0,
+                reason: "quiet_update",
+                source: "test",
+                undone: false,
+                shadowRouting: nil,
+                shadowForkTitle: nil,
+                updatedAt: baseTime
+            )
+        ]
+
+        let items = TimelineItem.build(from: entries, threads: [:], topics: [], ledgerTags: tags)
+        XCTAssertEqual(items.map(\.kind), [.quietUpdate, .quietUpdate, .quietUpdate, .quietUpdate, .user])
+        XCTAssertEqual(items[0].text, "::silent")
+        XCTAssertEqual(items[1].text, "::silent{reason=\"quiet note\"}")
+        XCTAssertEqual(items[2].text, "<silent/>")
+        XCTAssertEqual(items[3].text, "::silent{reason=\"quiet\"} Kept verbatim")
+        XCTAssertEqual(items[4].replyPreview, "::silent{reason=\"quiet\"} Kept verbatim")
+    }
+
     #if DEBUG || targetEnvironment(simulator)
     func testStressFixtureIncludesMixedOperationalDrawerBurst() {
         let snap = StressFixtures.snapshot()

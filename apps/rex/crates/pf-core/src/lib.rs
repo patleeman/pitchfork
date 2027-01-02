@@ -59,6 +59,7 @@ pub use state::{
 pub use timeline::{
     ACTIVITY_LIVE_GRACE_MS, ActivityGroupEntry, MAX_SILENT_MESSAGE_LENGTH, MainTimelineInput,
     TimelineItem, TimelineItemKind, activity_preview_indices, build_main_timeline,
-    is_strictly_silent_message, topic_windows,
+    clean_assistant_streaming_text, is_potential_silent_prefix, is_strictly_silent_message,
+    strip_silent_directives, topic_windows,
 };
 pub use types::*;

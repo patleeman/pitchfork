@@ -5254,39 +5254,1043 @@ public enum ActivityDrawerVisibility {
 
 public enum SilentOutputFilter {
     public static let maxLength = 512
+    private static let directiveToken: [UInt8] = Array("::silent".utf8)
+    private static let openTag: [UInt8] = Array("<silent".utf8)
+    private static let closeTag: [UInt8] = Array("</silent>".utf8)
+    private static let openTagFull: [UInt8] = Array("<silent>".utf8)
 
-    // Match JS String.prototype.trim() / /\s/, which includes UTF-8 BOM (U+FEFF).
-    private static let jsTrimCharacters: CharacterSet = {
-        var set = CharacterSet.whitespacesAndNewlines
-        set.insert(charactersIn: "\u{FEFF}")
-        return set
-    }()
-
-    /// Returns true when an assistant message is strictly `<silent/>`, `<silent />`,
-    /// or `<silent>...</silent>` (case-insensitive, bounded by `maxLength` on raw UTF-16
-    /// length, trimming JS whitespace including `\u{FEFF}` BOM, allowing `<` and `>`
-    /// inside the note while rejecting nested `<silent`/`</silent`).
-    public static func isStrictlySilent(_ text: String) -> Bool {
-        guard text.utf16.count <= maxLength else { return false }
-        let trimmed = text.trimmingCharacters(in: jsTrimCharacters)
-        guard !trimmed.isEmpty else { return false }
-        let lower = trimmed.lowercased()
-        if lower.hasPrefix("<silent"), lower.hasSuffix("/>") {
-            let mid = lower.dropFirst("<silent".count).dropLast(2)
-            if mid.unicodeScalars.allSatisfy({ jsTrimCharacters.contains($0) }) {
-                return true
-            }
-        }
-        guard lower.hasPrefix("<silent>"),
-              lower.hasSuffix("</silent>"),
-              lower.count >= "<silent></silent>".count
-        else {
+    // Exact ECMAScript \s (WhiteSpace + LineTerminator). Notably excludes U+0085 (NEL).
+    @inline(__always)
+    private static func isJsWhitespaceScalar(_ s: Unicode.Scalar) -> Bool {
+        switch s.value {
+        case 0x0009, 0x000A, 0x000B, 0x000C, 0x000D, 0x0020,
+             0x00A0, 0x1680, 0x2000...0x200A,
+             0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF:
+            return true
+        default:
             return false
         }
-        let bodyStart = lower.index(lower.startIndex, offsetBy: "<silent>".count)
-        let bodyEnd = lower.index(lower.endIndex, offsetBy: -"</silent>".count)
-        let body = lower[bodyStart..<bodyEnd]
-        return !body.contains("<silent") && !body.contains("</silent")
+    }
+
+    @inline(__always)
+    private static func asciiLower(_ b: UInt8) -> UInt8 {
+        (b >= 0x41 && b <= 0x5A) ? (b + 0x20) : b
+    }
+
+    @inline(__always)
+    private static func isAsciiWordSlashColon(_ b: UInt8) -> Bool {
+        (b >= 0x41 && b <= 0x5A)
+            || (b >= 0x61 && b <= 0x7A)
+            || (b >= 0x30 && b <= 0x39)
+            || b == 0x5F // _
+            || b == 0x3A // :
+            || b == 0x2F // /
+    }
+
+    @inline(__always)
+    private static func startsWithAsciiCI(_ bytes: [UInt8], at start: Int, pattern: [UInt8]) -> Bool {
+        guard start + pattern.count <= bytes.count else { return false }
+        for i in 0..<pattern.count {
+            if asciiLower(bytes[start + i]) != pattern[i] { return false }
+        }
+        return true
+    }
+
+    private static func containsAsciiCI(_ bytes: [UInt8], from start: Int, to end: Int, pattern: [UInt8]) -> Bool {
+        let pLen = pattern.count
+        guard pLen > 0, end - start >= pLen else { return false }
+        let limit = end - pLen
+        var i = start
+        while i <= limit {
+            if asciiLower(bytes[i]) == pattern[0] {
+                var ok = true
+                var j = 1
+                while j < pLen {
+                    if asciiLower(bytes[i + j]) != pattern[j] {
+                        ok = false
+                        break
+                    }
+                    j += 1
+                }
+                if ok { return true }
+            }
+            i += 1
+        }
+        return false
+    }
+
+    private static func indexOfAsciiCI(_ bytes: [UInt8], from start: Int, to end: Int, pattern: [UInt8]) -> Int? {
+        let pLen = pattern.count
+        guard pLen > 0, end - start >= pLen else { return nil }
+        let limit = end - pLen
+        var i = start
+        while i <= limit {
+            if asciiLower(bytes[i]) == pattern[0] {
+                var ok = true
+                var j = 1
+                while j < pLen {
+                    if asciiLower(bytes[i + j]) != pattern[j] {
+                        ok = false
+                        break
+                    }
+                    j += 1
+                }
+                if ok { return i }
+            }
+            i += 1
+        }
+        return nil
+    }
+
+    /// Decodes the Unicode scalar at `index` in `bytes`, returning `(scalar, nextIndex)`.
+    /// Falls back to a single-byte replacement scalar on invalid UTF-8.
+    @inline(__always)
+    private static func decodeScalar(_ bytes: [UInt8], at index: Int) -> (Unicode.Scalar, Int) {
+        let b0 = bytes[index]
+        if b0 < 0x80 {
+            return (Unicode.Scalar(b0), index + 1)
+        }
+        if b0 & 0xE0 == 0xC0, index + 1 < bytes.count {
+            let b1 = bytes[index + 1]
+            if b1 & 0xC0 == 0x80 {
+                let code = ((UInt32(b0 & 0x1F)) << 6) | UInt32(b1 & 0x3F)
+                if code >= 0x80, let s = Unicode.Scalar(code) { return (s, index + 2) }
+            }
+        } else if b0 & 0xF0 == 0xE0, index + 2 < bytes.count {
+            let b1 = bytes[index + 1]
+            let b2 = bytes[index + 2]
+            if b1 & 0xC0 == 0x80, b2 & 0xC0 == 0x80 {
+                let code = ((UInt32(b0 & 0x0F)) << 12) | (UInt32(b1 & 0x3F) << 6) | UInt32(b2 & 0x3F)
+                if code >= 0x800, let s = Unicode.Scalar(code) { return (s, index + 3) }
+            }
+        } else if b0 & 0xF8 == 0xF0, index + 3 < bytes.count {
+            let b1 = bytes[index + 1]
+            let b2 = bytes[index + 2]
+            let b3 = bytes[index + 3]
+            if b1 & 0xC0 == 0x80, b2 & 0xC0 == 0x80, b3 & 0xC0 == 0x80 {
+                let code = ((UInt32(b0 & 0x07)) << 18) | (UInt32(b1 & 0x3F) << 12) | (UInt32(b2 & 0x3F) << 6) | UInt32(b3 & 0x3F)
+                if code >= 0x10000, let s = Unicode.Scalar(code) { return (s, index + 4) }
+            }
+        }
+        return (Unicode.Scalar(0xFFFD)!, index + 1)
+    }
+
+    @inline(__always)
+    private static func jsWhitespaceLength(_ bytes: [UInt8], at index: Int) -> Int {
+        guard index < bytes.count else { return 0 }
+        let (scalar, next) = decodeScalar(bytes, at: index)
+        return isJsWhitespaceScalar(scalar) ? (next - index) : 0
+    }
+
+    private static func trimJsWhitespaceBounds(_ bytes: [UInt8], from start: Int, to end: Int) -> (Int, Int) {
+        var s = start
+        while s < end {
+            let (scalar, next) = decodeScalar(bytes, at: s)
+            if next <= end, isJsWhitespaceScalar(scalar) {
+                s = next
+            } else {
+                break
+            }
+        }
+        var e = end
+        while e > s {
+            var charStart = e - 1
+            while charStart > s && (bytes[charStart] & 0xC0) == 0x80 {
+                charStart -= 1
+            }
+            let (scalar, next) = decodeScalar(bytes, at: charStart)
+            if next == e, isJsWhitespaceScalar(scalar) {
+                e = charStart
+            } else {
+                break
+            }
+        }
+        return (s, e)
+    }
+
+    private static func isAllJsWhitespace(_ bytes: [UInt8], from start: Int, to end: Int) -> Bool {
+        var i = start
+        while i < end {
+            let (scalar, next) = decodeScalar(bytes, at: i)
+            if next > end || !isJsWhitespaceScalar(scalar) { return false }
+            i = next
+        }
+        return true
+    }
+
+    /// Matches JS `/^reason\s*=\s*"((?:\\.|[^"\\])*)"$/i` on the trimmed slice `[start, end)`.
+    private static func parseSilentDirectiveReasonOk(_ bytes: [UInt8], from start: Int, to end: Int) -> Bool {
+        let (s, e) = trimJsWhitespaceBounds(bytes, from: start, to: end)
+        if s == e { return true }
+        let reasonPat: [UInt8] = Array("reason".utf8)
+        guard s + reasonPat.count <= e, startsWithAsciiCI(bytes, at: s, pattern: reasonPat) else {
+            return false
+        }
+        var i = s + reasonPat.count
+        while i < e {
+            let (scalar, next) = decodeScalar(bytes, at: i)
+            if next <= e, isJsWhitespaceScalar(scalar) {
+                i = next
+            } else {
+                break
+            }
+        }
+        guard i < e, bytes[i] == 0x3D /* = */ else { return false }
+        i += 1
+        while i < e {
+            let (scalar, next) = decodeScalar(bytes, at: i)
+            if next <= e, isJsWhitespaceScalar(scalar) {
+                i = next
+            } else {
+                break
+            }
+        }
+        guard i < e, bytes[i] == 0x22 /* " */ else { return false }
+        i += 1
+        while i < e {
+            let b = bytes[i]
+            if b == 0x5C /* \ */ {
+                i += 1
+                guard i < e else { return false }
+                let (esc, next) = decodeScalar(bytes, at: i)
+                // Match JS regex `.` which excludes LF, CR, LS, PS.
+                if esc.value == 0x0A || esc.value == 0x0D || esc.value == 0x2028 || esc.value == 0x2029 {
+                    return false
+                }
+                i = next
+            } else if b == 0x22 /* " */ {
+                return i + 1 == e
+            } else {
+                let (_, next) = decodeScalar(bytes, at: i)
+                i = next
+            }
+        }
+        return false
+    }
+
+    private static func utf16Length(_ bytes: [UInt8], from start: Int, to end: Int) -> Int {
+        var count = 0
+        var i = start
+        while i < end {
+            let (scalar, next) = decodeScalar(bytes, at: i)
+            count += scalar.utf16.count
+            i = next
+        }
+        return count
+    }
+
+    /// Returns true when an assistant message is strictly `::silent`, `::silent{reason="..."}`,
+    /// or legacy `<silent/>`, `<silent />`, `<silent>...</silent>` (case-insensitive, bounded by
+    /// `maxLength` on raw UTF-16 length, trimming JS whitespace including `\u{FEFF}` BOM,
+    /// allowing escaped quotes inside `reason`, and rejecting nested `<silent`/`</silent`).
+    public static func isStrictlySilent(_ text: String) -> Bool {
+        guard text.utf16.count <= maxLength else { return false }
+        let bytes = Array(text.utf8)
+        let (s, e) = trimJsWhitespaceBounds(bytes, from: 0, to: bytes.count)
+        guard s < e else { return false }
+        let first = bytes[s]
+        if first == 0x3A /* : */ {
+            if e - s == directiveToken.count, startsWithAsciiCI(bytes, at: s, pattern: directiveToken) {
+                return true
+            }
+            if e - s >= directiveToken.count + 2,
+               startsWithAsciiCI(bytes, at: s, pattern: directiveToken),
+               bytes[s + directiveToken.count] == 0x7B /* { */,
+               bytes[e - 1] == 0x7D /* } */ {
+                return parseSilentDirectiveReasonOk(bytes, from: s + directiveToken.count + 1, to: e - 1)
+            }
+            return false
+        }
+        if first == 0x3C /* < */ {
+            if e - s >= openTag.count + 2,
+               startsWithAsciiCI(bytes, at: s, pattern: openTag),
+               bytes[e - 2] == 0x2F /* / */,
+               bytes[e - 1] == 0x3E /* > */ {
+                if isAllJsWhitespace(bytes, from: s + openTag.count, to: e - 2) {
+                    return true
+                }
+            }
+            guard e - s >= openTagFull.count + closeTag.count,
+                  startsWithAsciiCI(bytes, at: s, pattern: openTagFull),
+                  startsWithAsciiCI(bytes, at: e - closeTag.count, pattern: closeTag)
+            else {
+                return false
+            }
+            let bodyStart = s + openTagFull.count
+            let bodyEnd = e - closeTag.count
+            return !containsAsciiCI(bytes, from: bodyStart, to: bodyEnd, pattern: openTag)
+                && !containsAsciiCI(bytes, from: bodyStart, to: bodyEnd, pattern: Array("</silent".utf8))
+        }
+        return false
+    }
+
+    private static func mayContainSilentDirective(_ bytes: [UInt8]) -> Bool {
+        let len = bytes.count
+        var hasColonPair = false
+        var hasLt = false
+        var i = 0
+        while i < len {
+            let b = bytes[i]
+            if b == 0x3C /* < */ {
+                hasLt = true
+                if hasColonPair { break }
+            } else if b == 0x3A /* : */, i + 1 < len, bytes[i + 1] == 0x3A {
+                hasColonPair = true
+                if hasLt { break }
+            }
+            i += 1
+        }
+        if !hasColonPair && !hasLt { return false }
+        return (hasColonPair && containsAsciiCI(bytes, from: 0, to: len, pattern: directiveToken))
+            || (hasLt && containsAsciiCI(bytes, from: 0, to: len, pattern: openTag))
+    }
+
+    private static func hasIndentedCodePrefix(_ bytes: [UInt8], from start: Int, to end: Int) -> Bool {
+        var cols = 0
+        var i = start
+        while i < end {
+            let b = bytes[i]
+            if b == 0x20 /* space */ {
+                cols += 1
+            } else if b == 0x09 /* tab */ {
+                cols = (cols / 4) * 4 + 4
+            } else {
+                break
+            }
+            if cols >= 4 { return true }
+            i += 1
+        }
+        return false
+    }
+
+    private static func hasIndentedFirstNonBlankLine(_ bytes: [UInt8]) -> Bool {
+        var lineStart = 0
+        let len = bytes.count
+        while lineStart < len {
+            var pos = lineStart
+            while pos < len && (bytes[pos] == 0x20 || bytes[pos] == 0x09 || bytes[pos] == 0x0D) {
+                pos += 1
+            }
+            if pos >= len { return false }
+            if bytes[pos] == 0x0A {
+                lineStart = pos + 1
+                continue
+            }
+            return hasIndentedCodePrefix(bytes, from: lineStart, to: pos)
+        }
+        return false
+    }
+
+    private static func parseFenceOpen(_ bytes: [UInt8], from start: Int, to end: Int) -> (UInt8, Int)? {
+        var i = start
+        var indent = 0
+        while i < end && indent < 3 && (bytes[i] == 0x20 || bytes[i] == 0x09) {
+            indent += 1
+            i += 1
+        }
+        guard i < end else { return nil }
+        let ch = bytes[i]
+        guard ch == 0x60 /* ` */ || ch == 0x7E /* ~ */ else { return nil }
+        var count = 0
+        while i < end && bytes[i] == ch {
+            count += 1
+            i += 1
+        }
+        guard count >= 3 else { return nil }
+        if ch == 0x60 {
+            var j = i
+            while j < end {
+                if bytes[j] == 0x60 { return nil }
+                j += 1
+            }
+        }
+        return (ch, count)
+    }
+
+    private static func isFenceCloser(_ bytes: [UInt8], from start: Int, to end: Int, fenceChar: UInt8, fenceLen: Int) -> Bool {
+        var i = start
+        var indent = 0
+        while i < end && indent < 3 && (bytes[i] == 0x20 || bytes[i] == 0x09) {
+            indent += 1
+            i += 1
+        }
+        var count = 0
+        while i < end && bytes[i] == fenceChar {
+            count += 1
+            i += 1
+        }
+        guard count >= fenceLen else { return false }
+        while i < end {
+            if bytes[i] != 0x20 && bytes[i] != 0x09 { return false }
+            i += 1
+        }
+        return true
+    }
+
+    private static func advanceBacktickSpanOnLine(_ bytes: [UInt8], from start: Int, to end: Int, openTickLen: Int) -> Int {
+        var active = openTickLen
+        var i = start
+        while i < end {
+            if bytes[i] != 0x60 {
+                i += 1
+                continue
+            }
+            var count = 0
+            while i + count < end && bytes[i + count] == 0x60 {
+                count += 1
+            }
+            if active == 0 {
+                active = count
+            } else if count == active {
+                active = 0
+            }
+            i += count
+        }
+        return active
+    }
+
+    /// Matches one complete, bounded silent marker (`::silent`, `::silent{reason="..."}`,
+    /// `<silent/>`, `<silent />`, or `<silent>note</silent>`) starting at `start` within `bytes[..<end]`.
+    private static func matchSilentMarkerAt(_ bytes: [UInt8], at start: Int, limit end: Int) -> Int? {
+        if start > 0, isAsciiWordSlashColon(bytes[start - 1]) { return nil }
+        guard start < end else { return nil }
+
+        if startsWithAsciiCI(bytes, at: start, pattern: directiveToken), start + directiveToken.count <= end {
+            let after = start + directiveToken.count
+            if after == end {
+                return after
+            }
+            if bytes[after] == 0x7B /* { */ {
+                var depth = 0
+                var inQuotes = false
+                var escaped = false
+                var i = after
+                var utf16Count = directiveToken.count
+                while i < end {
+                    if utf16Count >= maxLength { return nil }
+                    let (scalar, next) = decodeScalar(bytes, at: i)
+                    let b = bytes[i]
+                    if inQuotes {
+                        if escaped {
+                            escaped = false
+                        } else if b == 0x5C /* \ */ {
+                            escaped = true
+                        } else if b == 0x22 /* " */ {
+                            inQuotes = false
+                        }
+                    } else if b == 0x22 /* " */ {
+                        inQuotes = true
+                    } else if b == 0x7B /* { */ {
+                        depth += 1
+                    } else if b == 0x7D /* } */ {
+                        depth -= 1
+                        if depth == 0 {
+                            return parseSilentDirectiveReasonOk(bytes, from: after + 1, to: i) ? (i + 1) : nil
+                        }
+                    }
+                    utf16Count += scalar.utf16.count
+                    i = next
+                }
+                return nil
+            }
+            return jsWhitespaceLength(bytes, at: after) > 0 ? after : nil
+        }
+
+        if startsWithAsciiCI(bytes, at: start, pattern: openTag), start + openTag.count <= end {
+            let after = start + openTag.count
+            var scan = after
+            var utf16Count = openTag.count
+            while scan < end {
+                if utf16Count > maxLength { return nil }
+                let (scalar, next) = decodeScalar(bytes, at: scan)
+                if next <= end, isJsWhitespaceScalar(scalar) {
+                    utf16Count += scalar.utf16.count
+                    scan = next
+                } else {
+                    break
+                }
+            }
+            if scan + 1 < end, bytes[scan] == 0x2F /* / */, bytes[scan + 1] == 0x3E /* > */ {
+                return utf16Count + 2 <= maxLength ? (scan + 2) : nil
+            }
+            if after < end, bytes[after] == 0x3E /* > */ {
+                let bodyStart = after + 1
+                // Bound search window in UTF-16 units so pathological unclosed `<silent>` stays O(1).
+                var maxByteEnd = bodyStart
+                var scanUnits = openTag.count + 1
+                while maxByteEnd < end && scanUnits <= maxLength {
+                    let (scalar, next) = decodeScalar(bytes, at: maxByteEnd)
+                    scanUnits += scalar.utf16.count
+                    maxByteEnd = next
+                }
+                guard let closeStart = indexOfAsciiCI(bytes, from: bodyStart, to: maxByteEnd, pattern: closeTag) else {
+                    return nil
+                }
+                if containsAsciiCI(bytes, from: bodyStart, to: closeStart, pattern: openTag)
+                    || containsAsciiCI(bytes, from: bodyStart, to: closeStart, pattern: Array("</silent".utf8)) {
+                    return nil
+                }
+                let markerEnd = closeStart + closeTag.count
+                return utf16Length(bytes, from: start, to: markerEnd) <= maxLength ? markerEnd : nil
+            }
+        }
+        return nil
+    }
+
+    private static func isStrictlySilentLine(_ bytes: [UInt8], from start: Int, to end: Int) -> Bool {
+        let (s, e) = trimJsWhitespaceBounds(bytes, from: start, to: end)
+        guard s < e else { return false }
+        var pos = s
+        while pos < e {
+            while pos < e {
+                let (scalar, next) = decodeScalar(bytes, at: pos)
+                if next <= e, isJsWhitespaceScalar(scalar) {
+                    pos = next
+                } else {
+                    break
+                }
+            }
+            if pos >= e { return true }
+            guard let markerEnd = matchSilentMarkerAt(bytes, at: pos, limit: e) else {
+                return false
+            }
+            pos = markerEnd
+        }
+        return true
+    }
+
+    /// Finds the exclusive end byte offset of a malformed nested `<silent>...</silent>` block
+    /// starting at `startPos` so inner lines are preserved verbatim.
+    private static func findMalformedSilentBlockEnd(_ bytes: [UInt8], at startPos: Int) -> Int? {
+        let len = bytes.count
+        guard startsWithAsciiCI(bytes, at: startPos, pattern: openTagFull) else { return nil }
+        var i = startPos + openTagFull.count
+        var depth = 1
+        while i < len {
+            if bytes[i] != 0x3C /* < */ {
+                i += 1
+                continue
+            }
+            if startsWithAsciiCI(bytes, at: i, pattern: closeTag) {
+                depth -= 1
+                let after = i + closeTag.count
+                if depth == 0 { return after }
+                i = after
+                continue
+            }
+            if startsWithAsciiCI(bytes, at: i, pattern: openTagFull) {
+                depth += 1
+                i += openTagFull.count
+                continue
+            }
+            i += 1
+        }
+        return nil
+    }
+
+    private static func sliceString(_ bytes: [UInt8], from start: Int, to end: Int) -> String {
+        String(decoding: bytes[start..<end], as: UTF8.self)
+    }
+
+    private static func isBlankJsLine(_ bytes: [UInt8], from start: Int, to end: Int) -> Bool {
+        isAllJsWhitespace(bytes, from: start, to: end)
+    }
+
+    /// Strips stray leading or standalone-line silent directives (`::silent`, `::silent{reason="..."}`,
+    /// `<silent/>`, `<silent>...</silent>`) when mixed with real prose, preserving fenced code blocks,
+    /// indented code blocks (including after leading blank lines), inline/multiline backtick spans,
+    /// and malformed nested/unclosed `<silent>` blocks verbatim in O(n) linear time.
+    public static func stripSilentDirectives(_ text: String) -> String {
+        let fullBytes = Array(text.utf8)
+        guard mayContainSilentDirective(fullBytes) else { return text }
+
+        var cursor = 0
+        var strippedLeading = false
+        let fullLen = fullBytes.count
+        while cursor < fullLen {
+            var lineStart = cursor
+            var pos = cursor
+            while pos < fullLen {
+                let b = fullBytes[pos]
+                if b == 0x20 || b == 0x09 || b == 0x0D {
+                    pos += 1
+                } else if b == 0x0A {
+                    pos += 1
+                    lineStart = pos
+                } else {
+                    break
+                }
+            }
+            if pos >= fullLen { break }
+            let atLineStart = lineStart == 0 || fullBytes[lineStart - 1] == 0x0A
+            if atLineStart && hasIndentedCodePrefix(fullBytes, from: lineStart, to: pos) { break }
+            guard let end = matchSilentMarkerAt(fullBytes, at: pos, limit: fullLen) else { break }
+            cursor = end
+            strippedLeading = true
+        }
+
+        var workingStart = 0
+        if strippedLeading {
+            var afterLineStart = cursor
+            var scan = cursor
+            while scan < fullLen {
+                let b = fullBytes[scan]
+                if b == 0x20 || b == 0x09 || b == 0x0D {
+                    scan += 1
+                } else if b == 0x0A {
+                    scan += 1
+                    afterLineStart = scan
+                } else {
+                    break
+                }
+            }
+            let atNewLineStart = afterLineStart > cursor || afterLineStart == 0 || fullBytes[afterLineStart - 1] == 0x0A
+            if atNewLineStart && hasIndentedCodePrefix(fullBytes, from: afterLineStart, to: scan) {
+                workingStart = afterLineStart
+            } else {
+                workingStart = scan
+            }
+            if workingStart >= fullLen { return "" }
+        }
+
+        let working: [UInt8] = workingStart == 0 ? fullBytes : Array(fullBytes[workingStart..<fullLen])
+        let workingString = workingStart == 0 ? text : sliceString(working, from: 0, to: working.count)
+        guard mayContainSilentDirective(working) else { return workingString }
+
+        let wLen = working.count
+        var outLines: [(Int, Int)] = []
+        var fenceChar: UInt8? = nil
+        var fenceLen = 0
+        var backtickSpanLen = 0
+        var removedLine = false
+        var justRemoved = false
+        var lineStart = 0
+
+        let findNewline: (Int) -> Int? = { from in
+            var p = from
+            while p < wLen {
+                if working[p] == 0x0A { return p }
+                p += 1
+            }
+            return nil
+        }
+
+        while lineStart < wLen {
+            let nlIdx = findNewline(lineStart)
+            let rawLineEnd = nlIdx ?? wLen
+            let lineEnd = (rawLineEnd > lineStart && working[rawLineEnd - 1] == 0x0D) ? (rawLineEnd - 1) : rawLineEnd
+            let nextLineStart = nlIdx.map { $0 + 1 } ?? wLen
+
+            if let activeFence = fenceChar {
+                outLines.append((lineStart, lineEnd))
+                justRemoved = false
+                if isFenceCloser(working, from: lineStart, to: lineEnd, fenceChar: activeFence, fenceLen: fenceLen) {
+                    fenceChar = nil
+                    fenceLen = 0
+                }
+                lineStart = nextLineStart
+                continue
+            }
+
+            if backtickSpanLen > 0 {
+                outLines.append((lineStart, lineEnd))
+                justRemoved = false
+                backtickSpanLen = advanceBacktickSpanOnLine(working, from: lineStart, to: lineEnd, openTickLen: backtickSpanLen)
+                lineStart = nextLineStart
+                continue
+            }
+
+            if let (ch, count) = parseFenceOpen(working, from: lineStart, to: lineEnd) {
+                fenceChar = ch
+                fenceLen = count
+                outLines.append((lineStart, lineEnd))
+                justRemoved = false
+                lineStart = nextLineStart
+                continue
+            }
+
+            if !hasIndentedCodePrefix(working, from: lineStart, to: lineEnd) {
+                if isStrictlySilentLine(working, from: lineStart, to: lineEnd) {
+                    removedLine = true
+                    justRemoved = true
+                    lineStart = nextLineStart
+                    continue
+                }
+                let (trimStart, _) = trimJsWhitespaceBounds(working, from: lineStart, to: lineEnd)
+                let startsDirectiveBrace = startsWithAsciiCI(working, at: trimStart, pattern: Array("::silent{".utf8))
+                let startsOpenSilent = startsWithAsciiCI(working, at: trimStart, pattern: openTagFull)
+                if startsDirectiveBrace || startsOpenSilent {
+                    if let endPos = matchSilentMarkerAt(working, at: trimStart, limit: wLen) {
+                        let nlAfter = findNewline(endPos)
+                        let endLineEnd = nlAfter ?? wLen
+                        if isAllJsWhitespace(working, from: endPos, to: endLineEnd) {
+                            lineStart = nlAfter.map { $0 + 1 } ?? wLen
+                            removedLine = true
+                            justRemoved = true
+                            continue
+                        }
+                    } else if startsOpenSilent {
+                        if let nestedEnd = findMalformedSilentBlockEnd(working, at: trimStart) {
+                            let nlAfter = findNewline(nestedEnd)
+                            let blockEnd = nlAfter ?? wLen
+                            var cur = lineStart
+                            while cur <= blockEnd {
+                                let nl = findNewline(cur)
+                                let rawEnd = nl.map { min($0, blockEnd) } ?? blockEnd
+                                let segEnd = (rawEnd > cur && working[rawEnd - 1] == 0x0D) ? (rawEnd - 1) : rawEnd
+                                outLines.append((cur, segEnd))
+                                guard let found = nl, found < blockEnd else { break }
+                                cur = found + 1
+                            }
+                            justRemoved = false
+                            lineStart = nlAfter.map { $0 + 1 } ?? wLen
+                            continue
+                        }
+                        // Unclosed `<silent>` reaches EOF: preserve the remainder verbatim in O(n).
+                        if !removedLine { return workingString }
+                        var cur = lineStart
+                        while cur < wLen {
+                            let nl = findNewline(cur)
+                            let rawEnd = nl ?? wLen
+                            let segEnd = (rawEnd > cur && working[rawEnd - 1] == 0x0D) ? (rawEnd - 1) : rawEnd
+                            outLines.append((cur, segEnd))
+                            guard let found = nl else { break }
+                            cur = found + 1
+                        }
+                        break
+                    }
+                }
+            }
+
+            if justRemoved,
+               isBlankJsLine(working, from: lineStart, to: lineEnd),
+               outLines.isEmpty || isBlankJsLine(working, from: outLines.last!.0, to: outLines.last!.1) {
+                lineStart = nextLineStart
+                continue
+            }
+            justRemoved = false
+            if !hasIndentedCodePrefix(working, from: lineStart, to: lineEnd) {
+                backtickSpanLen = advanceBacktickSpanOnLine(working, from: lineStart, to: lineEnd, openTickLen: 0)
+            }
+            outLines.append((lineStart, lineEnd))
+            lineStart = nextLineStart
+        }
+
+        if !removedLine { return workingString }
+        var outEnd = outLines.count
+        while outEnd > 0 && isBlankJsLine(working, from: outLines[outEnd - 1].0, to: outLines[outEnd - 1].1) {
+            outEnd -= 1
+        }
+        var outStart = 0
+        if !hasIndentedFirstNonBlankLine(working) {
+            while outStart < outEnd && isBlankJsLine(working, from: outLines[outStart].0, to: outLines[outStart].1) {
+                outStart += 1
+            }
+        }
+        guard outStart < outEnd else { return "" }
+        var result = ""
+        for idx in outStart..<outEnd {
+            if idx > outStart { result.append("\n") }
+            result.append(sliceString(working, from: outLines[idx].0, to: outLines[idx].1))
+        }
+        return result
+    }
+
+    private static func trimStartJsWhitespace(_ bytes: [UInt8], from start: Int, to end: Int) -> Int {
+        var s = start
+        while s < end {
+            let (scalar, next) = decodeScalar(bytes, at: s)
+            if next <= end, isJsWhitespaceScalar(scalar) {
+                s = next
+            } else {
+                break
+            }
+        }
+        return s
+    }
+
+    /// Returns true while streaming output could still complete as strictly `::silent`,
+    /// `::silent{reason="..."}`, or legacy `<silent/>` / `<silent>note</silent>`, bounded by
+    /// `maxLength` UTF-16 code units so real replies never stall.
+    public static func isPotentialSilentPrefix(_ accumulatedText: String) -> Bool {
+        let totalUnits = accumulatedText.utf16.count
+        guard totalUnits <= maxLength else { return false }
+        let bytes = Array(accumulatedText.utf8)
+        if hasIndentedFirstNonBlankLine(bytes) { return false }
+        let len = bytes.count
+        let trimStart = trimStartJsWhitespace(bytes, from: 0, to: len)
+        if trimStart >= len {
+            return totalUnits + directiveToken.count <= maxLength
+        }
+        let first = bytes[trimStart]
+        if first == 0x3A /* : */ {
+            let trimmedUnits = utf16Length(bytes, from: trimStart, to: len)
+            if trimmedUnits < directiveToken.count {
+                for idx in 0..<(len - trimStart) {
+                    if idx >= directiveToken.count || asciiLower(bytes[trimStart + idx]) != directiveToken[idx] {
+                        return false
+                    }
+                }
+                return totalUnits + (directiveToken.count - trimmedUnits) <= maxLength
+            }
+            guard startsWithAsciiCI(bytes, at: trimStart, pattern: directiveToken) else {
+                return false
+            }
+            let restStart = trimStart + directiveToken.count
+            if restStart >= len || isAllJsWhitespace(bytes, from: restStart, to: len) {
+                return true
+            }
+            guard bytes[restStart] == 0x7B /* { */ else { return false }
+            let innerStart = restStart + 1
+            var inQuotes = false
+            var escaped = false
+            var closeIdx: Int? = nil
+            var i = innerStart
+            while i < len {
+                let b = bytes[i]
+                if inQuotes {
+                    if escaped {
+                        escaped = false
+                    } else if b == 0x5C /* \ */ {
+                        escaped = true
+                    } else if b == 0x22 /* " */ {
+                        inQuotes = false
+                    }
+                } else if b == 0x22 /* " */ {
+                    inQuotes = true
+                } else if b == 0x7D /* } */ {
+                    closeIdx = i
+                    break
+                }
+                i += 1
+            }
+            if let close = closeIdx {
+                return isAllJsWhitespace(bytes, from: close + 1, to: len)
+                    && parseSilentDirectiveReasonOk(bytes, from: innerStart, to: close)
+            }
+            let prefixStart = trimStartJsWhitespace(bytes, from: innerStart, to: len)
+            if prefixStart >= len {
+                return totalUnits + 1 <= maxLength
+            }
+            let reasonPat: [UInt8] = Array("reason".utf8)
+            let prefixLen = len - prefixStart
+            if prefixLen < reasonPat.count {
+                for j in 0..<prefixLen {
+                    if asciiLower(bytes[prefixStart + j]) != reasonPat[j] { return false }
+                }
+                return totalUnits + max(1, 7 - prefixLen) <= maxLength
+            }
+            guard startsWithAsciiCI(bytes, at: prefixStart, pattern: reasonPat) else {
+                return false
+            }
+            var p = trimStartJsWhitespace(bytes, from: prefixStart + reasonPat.count, to: len)
+            if p >= len {
+                return totalUnits + 1 <= maxLength
+            }
+            guard bytes[p] == 0x3D /* = */ else { return false }
+            p = trimStartJsWhitespace(bytes, from: p + 1, to: len)
+            if p >= len {
+                return totalUnits + (inQuotes ? 2 : 1) <= maxLength
+            }
+            guard bytes[p] == 0x22 /* " */ else { return false }
+            p += 1
+            while p < len {
+                let b = bytes[p]
+                if b == 0x5C /* \ */ {
+                    p += 1
+                    if p >= len {
+                        // Trailing backslash inside open quotes is still a valid partial escape.
+                        return totalUnits + (inQuotes ? 2 : 1) <= maxLength
+                    }
+                    let (esc, next) = decodeScalar(bytes, at: p)
+                    if esc.value == 0x0A || esc.value == 0x0D || esc.value == 0x2028 || esc.value == 0x2029 {
+                        return false
+                    }
+                    p = next
+                } else if b == 0x22 /* " */ {
+                    return isAllJsWhitespace(bytes, from: p + 1, to: len)
+                        && totalUnits + (inQuotes ? 2 : 1) <= maxLength
+                } else {
+                    let (_, next) = decodeScalar(bytes, at: p)
+                    p = next
+                }
+            }
+            return totalUnits + (inQuotes ? 2 : 1) <= maxLength
+        }
+        if first == 0x3C /* < */ {
+            let trimmedUnits = utf16Length(bytes, from: trimStart, to: len)
+            if trimmedUnits < openTag.count {
+                for idx in 0..<(len - trimStart) {
+                    if idx >= openTag.count || asciiLower(bytes[trimStart + idx]) != openTag[idx] {
+                        return false
+                    }
+                }
+                return totalUnits + 9 - trimmedUnits <= maxLength
+            }
+            guard startsWithAsciiCI(bytes, at: trimStart, pattern: openTag) else {
+                return false
+            }
+            let restStart = trimStart + openTag.count
+            if restStart >= len || isAllJsWhitespace(bytes, from: restStart, to: len) {
+                return totalUnits + 2 <= maxLength
+            }
+            let afterWs = trimStartJsWhitespace(bytes, from: restStart, to: len)
+            if afterWs < len, bytes[afterWs] == 0x2F /* / */ {
+                if afterWs + 1 == len {
+                    return totalUnits + 1 <= maxLength
+                }
+                if bytes[afterWs + 1] == 0x3E /* > */ {
+                    return isAllJsWhitespace(bytes, from: afterWs + 2, to: len)
+                }
+                return false
+            }
+            guard bytes[restStart] == 0x3E /* > */ else { return false }
+            let innerStart = restStart + 1
+            if let closePos = indexOfAsciiCI(bytes, from: innerStart, to: len, pattern: closeTag) {
+                return !containsAsciiCI(bytes, from: innerStart, to: closePos, pattern: openTag)
+                    && !containsAsciiCI(bytes, from: innerStart, to: closePos, pattern: Array("</silent".utf8))
+                    && isAllJsWhitespace(bytes, from: closePos + closeTag.count, to: len)
+            }
+            if containsAsciiCI(bytes, from: innerStart, to: len, pattern: openTag) {
+                return false
+            }
+            var remaining = closeTag.count
+            if let partialPos = indexOfAsciiCI(bytes, from: innerStart, to: len, pattern: Array("</silent".utf8)) {
+                let tailLen = len - partialPos
+                guard tailLen <= closeTag.count else { return false }
+                for j in 0..<tailLen {
+                    if asciiLower(bytes[partialPos + j]) != closeTag[j] { return false }
+                }
+                remaining = closeTag.count - tailLen
+            } else {
+                let maxSuffix = min(len - innerStart, closeTag.count - 1)
+                if maxSuffix >= 1 {
+                    for suffixLen in stride(from: maxSuffix, through: 1, by: -1) {
+                        let start = len - suffixLen
+                        var ok = true
+                        for j in 0..<suffixLen {
+                            if asciiLower(bytes[start + j]) != closeTag[j] {
+                                ok = false
+                                break
+                            }
+                        }
+                        if ok {
+                            remaining = closeTag.count - suffixLen
+                            break
+                        }
+                    }
+                }
+            }
+            return totalUnits + remaining <= maxLength
+        }
+        return false
+    }
+
+    /// Strips a trailing incomplete standalone silent candidate (e.g. `Hello\n::sil` or
+    /// `Hello\n::silent{reason="working"`) when outside fenced code blocks, indented code
+    /// blocks, multiline backtick spans, and malformed nested `<silent>` tails.
+    private static func stripTrailingIncompleteSilentLine(_ text: String) -> String {
+        let bytes = Array(text.utf8)
+        let len = bytes.count
+        guard len > 0, bytes.contains(0x0A) else { return text }
+        guard bytes.contains(0x3A /* : */) || bytes.contains(0x3C /* < */) else { return text }
+
+        var fenceChar: UInt8? = nil
+        var fenceLen = 0
+        var backtickSpanLen = 0
+        var lineStart = 0
+
+        while lineStart < len {
+            var nlIdx: Int? = nil
+            var p = lineStart
+            while p < len {
+                if bytes[p] == 0x0A {
+                    nlIdx = p
+                    break
+                }
+                p += 1
+            }
+            let rawLineEnd = nlIdx ?? len
+            let lineEnd = (rawLineEnd > lineStart && bytes[rawLineEnd - 1] == 0x0D) ? (rawLineEnd - 1) : rawLineEnd
+            let nextLineStart = nlIdx.map { $0 + 1 } ?? len
+
+            if let activeFence = fenceChar {
+                if isFenceCloser(bytes, from: lineStart, to: lineEnd, fenceChar: activeFence, fenceLen: fenceLen) {
+                    fenceChar = nil
+                    fenceLen = 0
+                }
+                lineStart = nextLineStart
+                continue
+            }
+
+            if backtickSpanLen > 0 {
+                backtickSpanLen = advanceBacktickSpanOnLine(bytes, from: lineStart, to: lineEnd, openTickLen: backtickSpanLen)
+                lineStart = nextLineStart
+                continue
+            }
+
+            if let (ch, count) = parseFenceOpen(bytes, from: lineStart, to: lineEnd) {
+                fenceChar = ch
+                fenceLen = count
+                lineStart = nextLineStart
+                continue
+            }
+
+            if !hasIndentedCodePrefix(bytes, from: lineStart, to: lineEnd) {
+                if lineStart > 0 {
+                    let trimStart = trimStartJsWhitespace(bytes, from: lineStart, to: lineEnd)
+                    if trimStart < lineEnd, bytes[trimStart] == 0x3A /* : */ || bytes[trimStart] == 0x3C /* < */ {
+                        let tailLen = len - lineStart
+                        if tailLen <= maxLength * 4 {
+                            let tail = sliceString(bytes, from: lineStart, to: len)
+                            if isPotentialSilentPrefix(tail) {
+                                var cut = lineStart
+                                while cut > 0 {
+                                    var prevEnd = cut
+                                    if bytes[prevEnd - 1] == 0x0A { prevEnd -= 1 }
+                                    if prevEnd > 0, bytes[prevEnd - 1] == 0x0D { prevEnd -= 1 }
+                                    var prevLineStart = prevEnd
+                                    while prevLineStart > 0, bytes[prevLineStart - 1] != 0x0A {
+                                        prevLineStart -= 1
+                                    }
+                                    if isBlankJsLine(bytes, from: prevLineStart, to: prevEnd) {
+                                        cut = prevLineStart
+                                    } else {
+                                        cut = prevEnd
+                                        break
+                                    }
+                                }
+                                return cut == 0 ? "" : sliceString(bytes, from: 0, to: cut)
+                            }
+                        }
+                        if startsWithAsciiCI(bytes, at: trimStart, pattern: openTagFull),
+                           containsAsciiCI(bytes, from: trimStart + openTagFull.count, to: len, pattern: openTag) {
+                            return text
+                        }
+                    }
+                }
+                backtickSpanLen = advanceBacktickSpanOnLine(bytes, from: lineStart, to: lineEnd, openTickLen: 0)
+            }
+            lineStart = nextLineStart
+        }
+        return text
+    }
+
+    /// Cleans live streaming assistant text by buffering potential silent prefixes,
+    /// stripping completed leading/standalone silent directives, and hiding trailing
+    /// incomplete silent candidate lines while preserving Markdown code.
+    public static func cleanAssistantStreamingText(_ text: String) -> String {
+        if isPotentialSilentPrefix(text) { return "" }
+        let stripped = stripSilentDirectives(text)
+        if isPotentialSilentPrefix(stripped) { return "" }
+        return stripTrailingIncompleteSilentLine(stripped)
+    }
+
+    /// Cleans stray silent directives from assistant display text, falling back to the
+    /// original text if stripping would leave an empty string.
+    public static func cleanAssistantDisplayText(_ text: String) -> String {
+        let stripped = stripSilentDirectives(text)
+        return stripped.isEmpty ? text : stripped
     }
 }
 
@@ -5444,7 +6448,11 @@ public struct TimelineItem: Identifiable, Sendable, Equatable {
         }
 
         func preview(for entry: LedgerEntry?) -> String? {
-            let cleaned = PitchforkMarkdownPlainText.preview(for: entry?.text, maxLength: 96)
+            let isQuiet = entry.map { $0.isQuietUpdate || ledgerTags[$0.seq]?.reason == "quiet_update" } ?? false
+            let raw: String? = (!isQuiet && entry?.role == "assistant")
+                ? SilentOutputFilter.cleanAssistantDisplayText(entry?.text ?? "")
+                : entry?.text
+            let cleaned = PitchforkMarkdownPlainText.preview(for: raw, maxLength: 96)
             return cleaned.isEmpty ? nil : cleaned
         }
 
@@ -5489,10 +6497,10 @@ public struct TimelineItem: Identifiable, Sendable, Equatable {
 
             switch entry.kind {
             case "message":
-                if entry.role == "assistant", SilentOutputFilter.isStrictlySilent(entry.text ?? "") {
+                let isQuiet = entry.isQuietUpdate || tag?.reason == "quiet_update"
+                if !isQuiet, entry.role == "assistant", SilentOutputFilter.isStrictlySilent(entry.text ?? "") {
                     break
                 }
-                let isQuiet = entry.isQuietUpdate || tag?.reason == "quiet_update"
                 if isQuiet {
                     rawItems.append(TimelineItem(
                         key: "e-\(entry.seq)",
@@ -5546,7 +6554,9 @@ public struct TimelineItem: Identifiable, Sendable, Equatable {
                     seq: entry.seq,
                     entryId: entry.id,
                     kind: isHuman ? .user : .assistant,
-                    text: entry.text ?? "",
+                    text: entry.role == "assistant"
+                        ? SilentOutputFilter.cleanAssistantDisplayText(entry.text ?? "")
+                        : (entry.text ?? ""),
                     at: entry.createdAt,
                     timeLabel: timeLabel,
                     provider: entry.provider,

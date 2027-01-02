@@ -614,8 +614,8 @@ fn render_chat_body(
             label,
             Style::default().fg(theme.info).add_modifier(Modifier::BOLD),
         )));
-        for sline in turn
-            .streaming_text
+        let display_streaming = pf_core::clean_assistant_streaming_text(&turn.streaming_text);
+        for sline in display_streaming
             .lines()
             .rev()
             .take(6)

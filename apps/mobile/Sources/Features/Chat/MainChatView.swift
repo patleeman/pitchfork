@@ -3051,8 +3051,9 @@ struct ActiveTurnBubble: View {
                     }
                 }
             }
-            if !turn.streamingText.isEmpty {
-                StreamingMarkdownView(markdown: turn.streamingText)
+            let displayStreaming = SilentOutputFilter.cleanAssistantStreamingText(turn.streamingText)
+            if !displayStreaming.isEmpty {
+                StreamingMarkdownView(markdown: displayStreaming)
             }
         }
 

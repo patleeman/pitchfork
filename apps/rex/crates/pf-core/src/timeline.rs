@@ -8,14 +8,105 @@ use crate::types::{CompactToolCall, LedgerEntry, LedgerPayload, LedgerTag, Threa
 
 const IDLE_GAP_MS: i64 = 30 * 60_000;
 pub const MAX_SILENT_MESSAGE_LENGTH: usize = 512;
+const DIRECTIVE_SILENT_TOKEN: &[u8] = b"::silent";
+const SILENT_OPEN_TAG: &[u8] = b"<silent";
+const SILENT_OPEN_FULL: &[u8] = b"<silent>";
+const SILENT_CLOSE_TAG: &[u8] = b"</silent>";
+const SILENT_CLOSE_PREFIX: &[u8] = b"</silent";
 
+/// Exact ECMAScript `\s` (WhiteSpace + LineTerminator). Notably excludes U+0085 (NEL).
 fn is_js_whitespace(c: char) -> bool {
-    c.is_whitespace() || c == '\u{FEFF}'
+    matches!(
+        c,
+        '\u{0009}'
+            | '\u{000A}'
+            | '\u{000B}'
+            | '\u{000C}'
+            | '\u{000D}'
+            | '\u{0020}'
+            | '\u{00A0}'
+            | '\u{1680}'
+            | '\u{2000}'
+            ..='\u{200A}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202F}'
+                | '\u{205F}'
+                | '\u{3000}'
+                | '\u{FEFF}'
+    )
 }
 
-/// Returns true when text is strictly `<silent/>`, `<silent />`, or `<silent>...</silent>`
-/// (case-insensitive, bounded by 512 UTF-16 units on the raw string, trimming JS whitespace
-/// including UTF-8 BOM `\u{FEFF}`, allowing `<` and `>` inside the note while rejecting
+fn is_ascii_word_slash_colon(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b':' || b == b'/'
+}
+
+fn starts_with_ascii_ci(bytes: &[u8], pattern: &[u8]) -> bool {
+    bytes.len() >= pattern.len() && bytes[..pattern.len()].eq_ignore_ascii_case(pattern)
+}
+
+fn contains_ascii_ci(haystack: &[u8], needle: &[u8]) -> bool {
+    find_ascii_ci(haystack, needle).is_some()
+}
+
+fn find_ascii_ci(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    let first = needle[0].to_ascii_lowercase();
+    let limit = haystack.len() - needle.len();
+    let mut i = 0;
+    while i <= limit {
+        if haystack[i].to_ascii_lowercase() == first
+            && haystack[i..i + needle.len()].eq_ignore_ascii_case(needle)
+        {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Matches JS `/^reason\s*=\s*"((?:\\.|[^"\\])*)"$/i` on the trimmed string.
+fn parse_silent_directive_reason_ok(inner: &str) -> bool {
+    let trimmed = inner.trim_matches(is_js_whitespace);
+    if trimmed.is_empty() {
+        return true;
+    }
+    let rest = if starts_with_ascii_ci(trimmed.as_bytes(), b"reason") {
+        &trimmed[6..]
+    } else {
+        return false;
+    };
+    let rest = rest.trim_start_matches(is_js_whitespace);
+    let Some(rest) = rest.strip_prefix('=') else {
+        return false;
+    };
+    let rest = rest.trim_start_matches(is_js_whitespace);
+    let Some(rest) = rest.strip_prefix('"') else {
+        return false;
+    };
+    let mut chars = rest.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            let Some(esc) = chars.next() else {
+                return false;
+            };
+            // Match JS regex `.` which excludes LF, CR, LS, PS.
+            if matches!(esc, '\n' | '\r' | '\u{2028}' | '\u{2029}') {
+                return false;
+            }
+        } else if ch == '"' {
+            return chars.as_str().is_empty();
+        }
+    }
+    false
+}
+
+/// Returns true when text is strictly `::silent`, `::silent{reason="..."}`,
+/// or legacy `<silent/>`, `<silent />`, `<silent>...</silent>` (case-insensitive,
+/// bounded by 512 UTF-16 units on the raw string, trimming JS whitespace including
+/// UTF-8 BOM `\u{FEFF}`, allowing escaped quotes inside `reason`, and rejecting
 /// nested `<silent`/`</silent` tags).
 pub fn is_strictly_silent_message(text: &str) -> bool {
     if text.encode_utf16().count() > MAX_SILENT_MESSAGE_LENGTH {
@@ -25,24 +116,847 @@ pub fn is_strictly_silent_message(text: &str) -> bool {
     if trimmed.is_empty() {
         return false;
     }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("<silent") && lower.ends_with("/>") {
-        let mid = &lower["<silent".len()..lower.len() - 2];
-        if mid.chars().all(is_js_whitespace) {
+    let bytes = trimmed.as_bytes();
+    if bytes[0] == b':' {
+        if bytes.eq_ignore_ascii_case(DIRECTIVE_SILENT_TOKEN) {
             return true;
         }
+        if bytes.len() >= DIRECTIVE_SILENT_TOKEN.len() + 2
+            && starts_with_ascii_ci(bytes, DIRECTIVE_SILENT_TOKEN)
+            && bytes[DIRECTIVE_SILENT_TOKEN.len()] == b'{'
+            && bytes[bytes.len() - 1] == b'}'
+        {
+            let inner = &trimmed[DIRECTIVE_SILENT_TOKEN.len() + 1..trimmed.len() - 1];
+            return parse_silent_directive_reason_ok(inner);
+        }
+        return false;
     }
-    if lower.starts_with("<silent>")
-        && lower.ends_with("</silent>")
-        && lower.len() >= "<silent></silent>".len()
-    {
-        let body = &lower["<silent>".len()..lower.len() - "</silent>".len()];
-        return !body.contains("<silent") && !body.contains("</silent");
+    if bytes[0] == b'<' {
+        if bytes.len() >= SILENT_OPEN_TAG.len() + 2
+            && starts_with_ascii_ci(bytes, SILENT_OPEN_TAG)
+            && bytes.ends_with(b"/>")
+        {
+            let mid = &trimmed[SILENT_OPEN_TAG.len()..trimmed.len() - 2];
+            if mid.chars().all(is_js_whitespace) {
+                return true;
+            }
+        }
+        if bytes.len() >= SILENT_OPEN_FULL.len() + SILENT_CLOSE_TAG.len()
+            && starts_with_ascii_ci(bytes, SILENT_OPEN_FULL)
+            && bytes[bytes.len() - SILENT_CLOSE_TAG.len()..].eq_ignore_ascii_case(SILENT_CLOSE_TAG)
+        {
+            let body = &bytes[SILENT_OPEN_FULL.len()..bytes.len() - SILENT_CLOSE_TAG.len()];
+            return !contains_ascii_ci(body, SILENT_OPEN_TAG)
+                && !contains_ascii_ci(body, SILENT_CLOSE_PREFIX);
+        }
     }
     false
 }
 
+fn may_contain_silent_directive(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let has_colons = bytes.windows(2).any(|w| w == b"::");
+    let has_lt = bytes.contains(&b'<');
+    (has_colons && contains_ascii_ci(bytes, DIRECTIVE_SILENT_TOKEN))
+        || (has_lt && contains_ascii_ci(bytes, SILENT_OPEN_TAG))
+}
+
+fn has_indented_code_prefix(line: &str) -> bool {
+    let mut cols = 0usize;
+    for b in line.bytes() {
+        if b == b' ' {
+            cols += 1;
+        } else if b == b'\t' {
+            cols = (cols / 4) * 4 + 4;
+        } else {
+            break;
+        }
+        if cols >= 4 {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_indented_first_non_blank_line(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut line_start = 0usize;
+    while line_start < bytes.len() {
+        let mut pos = line_start;
+        while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t' | b'\r') {
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            return false;
+        }
+        if bytes[pos] == b'\n' {
+            line_start = pos + 1;
+            continue;
+        }
+        return has_indented_code_prefix(&text[line_start..pos]);
+    }
+    false
+}
+
+fn parse_fence_open(line: &str) -> Option<(u8, usize)> {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && i < 3 && matches!(bytes[i], b' ' | b'\t') {
+        i += 1;
+    }
+    let ch = *bytes.get(i)?;
+    if ch != b'`' && ch != b'~' {
+        return None;
+    }
+    let mut count = 0usize;
+    while i < bytes.len() && bytes[i] == ch {
+        count += 1;
+        i += 1;
+    }
+    if count < 3 {
+        return None;
+    }
+    if ch == b'`' && bytes[i..].contains(&b'`') {
+        return None;
+    }
+    Some((ch, count))
+}
+
+fn is_fence_closer(line: &str, fence_char: u8, fence_len: usize) -> bool {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && i < 3 && matches!(bytes[i], b' ' | b'\t') {
+        i += 1;
+    }
+    let mut count = 0usize;
+    while i < bytes.len() && bytes[i] == fence_char {
+        count += 1;
+        i += 1;
+    }
+    if count < fence_len {
+        return false;
+    }
+    bytes[i..].iter().all(|&b| b == b' ' || b == b'\t')
+}
+
+fn advance_backtick_span_on_line(line: &str, open_tick_len: usize) -> usize {
+    let bytes = line.as_bytes();
+    let mut active = open_tick_len;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] != b'`' {
+            i += 1;
+            continue;
+        }
+        let mut count = 0usize;
+        while i + count < bytes.len() && bytes[i + count] == b'`' {
+            count += 1;
+        }
+        if active == 0 {
+            active = count;
+        } else if count == active {
+            active = 0;
+        }
+        i += count;
+    }
+    active
+}
+
+/// Matches one complete, bounded silent marker (`::silent`, `::silent{reason="..."}`,
+/// `<silent/>`, `<silent />`, or `<silent>note</silent>`) starting at byte offset `start`.
+/// Returns the exclusive end byte offset, or `None` if invalid or exceeding
+/// `MAX_SILENT_MESSAGE_LENGTH` UTF-16 code units.
+fn match_silent_marker_at(text: &str, start: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    if start > 0 && is_ascii_word_slash_colon(bytes[start - 1]) {
+        return None;
+    }
+    if start >= bytes.len() {
+        return None;
+    }
+    let tail = &text[start..];
+    let tail_bytes = tail.as_bytes();
+
+    if starts_with_ascii_ci(tail_bytes, DIRECTIVE_SILENT_TOKEN) {
+        let after = DIRECTIVE_SILENT_TOKEN.len();
+        if after == tail_bytes.len() {
+            return Some(start + after);
+        }
+        if tail_bytes[after] == b'{' {
+            let mut depth = 0usize;
+            let mut in_quotes = false;
+            let mut escaped = false;
+            let mut utf16_count = DIRECTIVE_SILENT_TOKEN.len();
+            for (rel_idx, ch) in tail[after..].char_indices() {
+                if utf16_count >= MAX_SILENT_MESSAGE_LENGTH {
+                    return None;
+                }
+                let abs_rel = after + rel_idx;
+                if in_quotes {
+                    if escaped {
+                        escaped = false;
+                    } else if ch == '\\' {
+                        escaped = true;
+                    } else if ch == '"' {
+                        in_quotes = false;
+                    }
+                } else if ch == '"' {
+                    in_quotes = true;
+                } else if ch == '{' {
+                    depth += 1;
+                } else if ch == '}' {
+                    depth -= 1;
+                    if depth == 0 {
+                        let inner = &tail[after + 1..abs_rel];
+                        return parse_silent_directive_reason_ok(inner)
+                            .then_some(start + abs_rel + 1);
+                    }
+                }
+                utf16_count += ch.len_utf16();
+            }
+            return None;
+        }
+        return tail[after..]
+            .chars()
+            .next()
+            .is_some_and(is_js_whitespace)
+            .then_some(start + after);
+    }
+
+    if starts_with_ascii_ci(tail_bytes, SILENT_OPEN_TAG) {
+        let after = SILENT_OPEN_TAG.len();
+        let mut scan = after;
+        let mut utf16_count = after;
+        for ch in tail[after..].chars() {
+            if utf16_count > MAX_SILENT_MESSAGE_LENGTH {
+                return None;
+            }
+            if is_js_whitespace(ch) {
+                utf16_count += ch.len_utf16();
+                scan += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if tail_bytes[scan..].starts_with(b"/>") {
+            return (utf16_count + 2 <= MAX_SILENT_MESSAGE_LENGTH).then_some(start + scan + 2);
+        }
+        if tail_bytes.get(after) == Some(&b'>') {
+            let body_start = after + 1;
+            let mut max_byte_end = body_start;
+            let mut scan_units = SILENT_OPEN_FULL.len();
+            for ch in tail[body_start..].chars() {
+                if scan_units > MAX_SILENT_MESSAGE_LENGTH {
+                    break;
+                }
+                scan_units += ch.len_utf16();
+                max_byte_end += ch.len_utf8();
+            }
+            let close_rel = find_ascii_ci(&tail_bytes[body_start..max_byte_end], SILENT_CLOSE_TAG)?;
+            let body = &tail_bytes[body_start..body_start + close_rel];
+            if contains_ascii_ci(body, SILENT_OPEN_TAG)
+                || contains_ascii_ci(body, SILENT_CLOSE_PREFIX)
+            {
+                return None;
+            }
+            let marker_end_rel = body_start + close_rel + SILENT_CLOSE_TAG.len();
+            let marker_utf16 = tail[..marker_end_rel].encode_utf16().count();
+            return (marker_utf16 <= MAX_SILENT_MESSAGE_LENGTH).then_some(start + marker_end_rel);
+        }
+    }
+
+    None
+}
+
+fn is_strictly_silent_line(line: &str) -> bool {
+    let trimmed = line.trim_matches(is_js_whitespace);
+    if trimmed.is_empty() {
+        return false;
+    }
+    let mut pos = 0usize;
+    while pos < trimmed.len() {
+        let rest = &trimmed[pos..];
+        let trimmed_rest = rest.trim_start_matches(is_js_whitespace);
+        pos += rest.len() - trimmed_rest.len();
+        if pos >= trimmed.len() {
+            return true;
+        }
+        let Some(end) = match_silent_marker_at(trimmed, pos) else {
+            return false;
+        };
+        pos = end;
+    }
+    true
+}
+
+/// Finds the exclusive end byte offset of a malformed nested `<silent>...</silent>` block
+/// starting at `start_pos` so inner lines are preserved verbatim.
+fn find_malformed_silent_block_end(text: &str, start_pos: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    if !starts_with_ascii_ci(&bytes[start_pos..], SILENT_OPEN_FULL) {
+        return None;
+    }
+    let mut i = start_pos + SILENT_OPEN_FULL.len();
+    let mut depth = 1usize;
+    while i < bytes.len() {
+        if bytes[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        if starts_with_ascii_ci(&bytes[i..], SILENT_CLOSE_TAG) {
+            depth -= 1;
+            let after = i + SILENT_CLOSE_TAG.len();
+            if depth == 0 {
+                return Some(after);
+            }
+            i = after;
+            continue;
+        }
+        if starts_with_ascii_ci(&bytes[i..], SILENT_OPEN_FULL) {
+            depth += 1;
+            i += SILENT_OPEN_FULL.len();
+            continue;
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Strips stray leading or standalone-line silent directives (`::silent`, `::silent{reason="..."}`,
+/// `<silent/>`, `<silent>...</silent>`) when mixed with real prose, preserving fenced code blocks,
+/// indented code blocks (including after leading blank lines), inline/multiline backtick spans,
+/// and malformed nested/unclosed `<silent>` blocks verbatim in O(n) linear time.
+pub fn strip_silent_directives(text: &str) -> String {
+    if !may_contain_silent_directive(text) {
+        return text.to_string();
+    }
+
+    let bytes = text.as_bytes();
+    let mut cursor = 0usize;
+    let mut stripped_leading = false;
+    while cursor < bytes.len() {
+        let mut line_start = cursor;
+        let mut pos = cursor;
+        while pos < bytes.len() {
+            match bytes[pos] {
+                b' ' | b'\t' | b'\r' => pos += 1,
+                b'\n' => {
+                    pos += 1;
+                    line_start = pos;
+                }
+                _ => break,
+            }
+        }
+        if pos >= bytes.len() {
+            break;
+        }
+        let at_line_start = line_start == 0 || bytes[line_start - 1] == b'\n';
+        if at_line_start && has_indented_code_prefix(&text[line_start..pos]) {
+            break;
+        }
+        let Some(end) = match_silent_marker_at(text, pos) else {
+            break;
+        };
+        cursor = end;
+        stripped_leading = true;
+    }
+
+    let working: &str = if stripped_leading {
+        let mut after_line_start = cursor;
+        let mut scan = cursor;
+        while scan < bytes.len() {
+            match bytes[scan] {
+                b' ' | b'\t' | b'\r' => scan += 1,
+                b'\n' => {
+                    scan += 1;
+                    after_line_start = scan;
+                }
+                _ => break,
+            }
+        }
+        let at_new_line_start = after_line_start > cursor
+            || after_line_start == 0
+            || bytes[after_line_start - 1] == b'\n';
+        let slice = if at_new_line_start && has_indented_code_prefix(&text[after_line_start..scan])
+        {
+            &text[after_line_start..]
+        } else {
+            &text[scan..]
+        };
+        if slice.is_empty() {
+            return String::new();
+        }
+        slice
+    } else {
+        text
+    };
+
+    if !may_contain_silent_directive(working) {
+        return working.to_string();
+    }
+
+    let w_bytes = working.as_bytes();
+    let mut out_lines: Vec<&str> = Vec::new();
+    let mut fence_char: Option<u8> = None;
+    let mut fence_len = 0usize;
+    let mut backtick_span_len = 0usize;
+    let mut removed_line = false;
+    let mut just_removed = false;
+    let mut line_start = 0usize;
+
+    while line_start < working.len() {
+        let nl_idx = w_bytes[line_start..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map(|rel| line_start + rel);
+        let raw_line_end = nl_idx.unwrap_or(working.len());
+        let line_end = if raw_line_end > line_start && w_bytes[raw_line_end - 1] == b'\r' {
+            raw_line_end - 1
+        } else {
+            raw_line_end
+        };
+        let line = &working[line_start..line_end];
+        let next_line_start = nl_idx.map(|n| n + 1).unwrap_or(working.len());
+
+        if let Some(active_fence) = fence_char {
+            out_lines.push(line);
+            just_removed = false;
+            if is_fence_closer(line, active_fence, fence_len) {
+                fence_char = None;
+                fence_len = 0;
+            }
+            line_start = next_line_start;
+            continue;
+        }
+
+        if backtick_span_len > 0 {
+            out_lines.push(line);
+            just_removed = false;
+            backtick_span_len = advance_backtick_span_on_line(line, backtick_span_len);
+            line_start = next_line_start;
+            continue;
+        }
+
+        if let Some((ch, count)) = parse_fence_open(line) {
+            fence_char = Some(ch);
+            fence_len = count;
+            out_lines.push(line);
+            just_removed = false;
+            line_start = next_line_start;
+            continue;
+        }
+
+        if !has_indented_code_prefix(line) {
+            if is_strictly_silent_line(line) {
+                removed_line = true;
+                just_removed = true;
+                line_start = next_line_start;
+                continue;
+            }
+            let trimmed = line.trim_start_matches(is_js_whitespace);
+            let starts_dir_brace = starts_with_ascii_ci(trimmed.as_bytes(), b"::silent{");
+            let starts_open_silent = starts_with_ascii_ci(trimmed.as_bytes(), SILENT_OPEN_FULL);
+            if starts_dir_brace || starts_open_silent {
+                let start_pos = line_start + (line.len() - trimmed.len());
+                if let Some(end_pos) = match_silent_marker_at(working, start_pos) {
+                    let nl_after = w_bytes[end_pos..]
+                        .iter()
+                        .position(|&b| b == b'\n')
+                        .map(|rel| end_pos + rel);
+                    let end_line_end = nl_after.unwrap_or(working.len());
+                    if working[end_pos..end_line_end].chars().all(is_js_whitespace) {
+                        line_start = nl_after.map(|n| n + 1).unwrap_or(working.len());
+                        removed_line = true;
+                        just_removed = true;
+                        continue;
+                    }
+                } else if starts_open_silent {
+                    if let Some(nested_end) = find_malformed_silent_block_end(working, start_pos) {
+                        let nl_after = w_bytes[nested_end..]
+                            .iter()
+                            .position(|&b| b == b'\n')
+                            .map(|rel| nested_end + rel);
+                        let block_end = nl_after.unwrap_or(working.len());
+                        let mut cur = line_start;
+                        while cur <= block_end {
+                            let nl = w_bytes[cur..]
+                                .iter()
+                                .position(|&b| b == b'\n')
+                                .map(|rel| cur + rel);
+                            let raw_end = nl.map(|n| n.min(block_end)).unwrap_or(block_end);
+                            let seg_end = if raw_end > cur && w_bytes[raw_end - 1] == b'\r' {
+                                raw_end - 1
+                            } else {
+                                raw_end
+                            };
+                            out_lines.push(&working[cur..seg_end]);
+                            match nl {
+                                Some(n) if n < block_end => cur = n + 1,
+                                _ => break,
+                            }
+                        }
+                        just_removed = false;
+                        line_start = nl_after.map(|n| n + 1).unwrap_or(working.len());
+                        continue;
+                    }
+                    // Unclosed `<silent>` reaches EOF: preserve the remainder verbatim in O(n).
+                    if !removed_line {
+                        return working.to_string();
+                    }
+                    let mut cur = line_start;
+                    while cur < working.len() {
+                        let nl = w_bytes[cur..]
+                            .iter()
+                            .position(|&b| b == b'\n')
+                            .map(|rel| cur + rel);
+                        let raw_end = nl.unwrap_or(working.len());
+                        let seg_end = if raw_end > cur && w_bytes[raw_end - 1] == b'\r' {
+                            raw_end - 1
+                        } else {
+                            raw_end
+                        };
+                        out_lines.push(&working[cur..seg_end]);
+                        match nl {
+                            Some(n) => cur = n + 1,
+                            None => break,
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+
+        if just_removed
+            && line.chars().all(is_js_whitespace)
+            && out_lines
+                .last()
+                .is_none_or(|prev| prev.chars().all(is_js_whitespace))
+        {
+            line_start = next_line_start;
+            continue;
+        }
+        just_removed = false;
+        if !has_indented_code_prefix(line) {
+            backtick_span_len = advance_backtick_span_on_line(line, 0);
+        }
+        out_lines.push(line);
+        line_start = next_line_start;
+    }
+
+    if !removed_line {
+        return working.to_string();
+    }
+    let mut out_end = out_lines.len();
+    while out_end > 0 && out_lines[out_end - 1].chars().all(is_js_whitespace) {
+        out_end -= 1;
+    }
+    let mut out_start = 0usize;
+    if !has_indented_first_non_blank_line(working) {
+        while out_start < out_end && out_lines[out_start].chars().all(is_js_whitespace) {
+            out_start += 1;
+        }
+    }
+    out_lines[out_start..out_end].join("\n")
+}
+
+/// Returns true while streaming output could still complete as strictly `::silent`,
+/// `::silent{reason="..."}`, or legacy `<silent/>` / `<silent>note</silent>`, bounded by
+/// `MAX_SILENT_MESSAGE_LENGTH` UTF-16 code units so real replies never stall.
+pub fn is_potential_silent_prefix(accumulated_text: &str) -> bool {
+    let total_units = accumulated_text.encode_utf16().count();
+    if total_units > MAX_SILENT_MESSAGE_LENGTH {
+        return false;
+    }
+    if has_indented_first_non_blank_line(accumulated_text) {
+        return false;
+    }
+    let trimmed = accumulated_text.trim_start_matches(is_js_whitespace);
+    if trimmed.is_empty() {
+        return total_units + DIRECTIVE_SILENT_TOKEN.len() <= MAX_SILENT_MESSAGE_LENGTH;
+    }
+    let t_bytes = trimmed.as_bytes();
+    if t_bytes[0] == b':' {
+        let trimmed_units = trimmed.encode_utf16().count();
+        if trimmed_units < DIRECTIVE_SILENT_TOKEN.len() {
+            return t_bytes.len() <= DIRECTIVE_SILENT_TOKEN.len()
+                && DIRECTIVE_SILENT_TOKEN[..t_bytes.len()].eq_ignore_ascii_case(t_bytes)
+                && total_units + (DIRECTIVE_SILENT_TOKEN.len() - trimmed_units)
+                    <= MAX_SILENT_MESSAGE_LENGTH;
+        }
+        if !starts_with_ascii_ci(t_bytes, DIRECTIVE_SILENT_TOKEN) {
+            return false;
+        }
+        let rest = &trimmed[DIRECTIVE_SILENT_TOKEN.len()..];
+        if rest.is_empty() || rest.chars().all(is_js_whitespace) {
+            return true;
+        }
+        let Some(inner) = rest.strip_prefix('{') else {
+            return false;
+        };
+        let mut in_quotes = false;
+        let mut escaped = false;
+        let mut close_idx: Option<usize> = None;
+        for (idx, ch) in inner.char_indices() {
+            if in_quotes {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    in_quotes = false;
+                }
+            } else if ch == '"' {
+                in_quotes = true;
+            } else if ch == '}' {
+                close_idx = Some(idx);
+                break;
+            }
+        }
+        if let Some(close) = close_idx {
+            return inner[close + 1..].chars().all(is_js_whitespace)
+                && parse_silent_directive_reason_ok(&inner[..close]);
+        }
+        let prefix = inner.trim_start_matches(is_js_whitespace);
+        if prefix.is_empty() {
+            return total_units < MAX_SILENT_MESSAGE_LENGTH;
+        }
+        let p_bytes = prefix.as_bytes();
+        if p_bytes.len() < 6 {
+            return b"reason"[..p_bytes.len()].eq_ignore_ascii_case(p_bytes)
+                && total_units + (7 - p_bytes.len()).max(1) <= MAX_SILENT_MESSAGE_LENGTH;
+        }
+        if !starts_with_ascii_ci(p_bytes, b"reason") {
+            return false;
+        }
+        let after_reason = prefix[6..].trim_start_matches(is_js_whitespace);
+        if after_reason.is_empty() {
+            return total_units < MAX_SILENT_MESSAGE_LENGTH;
+        }
+        let Some(after_eq) = after_reason.strip_prefix('=') else {
+            return false;
+        };
+        let after_eq = after_eq.trim_start_matches(is_js_whitespace);
+        let pad = if in_quotes { 2 } else { 1 };
+        if after_eq.is_empty() {
+            return total_units + pad <= MAX_SILENT_MESSAGE_LENGTH;
+        }
+        let Some(quoted) = after_eq.strip_prefix('"') else {
+            return false;
+        };
+        let mut chars = quoted.chars();
+        while let Some(ch) = chars.next() {
+            if ch == '\\' {
+                let Some(esc) = chars.next() else {
+                    return total_units + pad <= MAX_SILENT_MESSAGE_LENGTH;
+                };
+                if matches!(esc, '\n' | '\r' | '\u{2028}' | '\u{2029}') {
+                    return false;
+                }
+            } else if ch == '"' {
+                return chars.as_str().chars().all(is_js_whitespace)
+                    && total_units + pad <= MAX_SILENT_MESSAGE_LENGTH;
+            }
+        }
+        return total_units + pad <= MAX_SILENT_MESSAGE_LENGTH;
+    }
+    if t_bytes[0] == b'<' {
+        let trimmed_units = trimmed.encode_utf16().count();
+        if trimmed_units < SILENT_OPEN_TAG.len() {
+            return t_bytes.len() <= SILENT_OPEN_TAG.len()
+                && SILENT_OPEN_TAG[..t_bytes.len()].eq_ignore_ascii_case(t_bytes)
+                && total_units + 9 - trimmed_units <= MAX_SILENT_MESSAGE_LENGTH;
+        }
+        if !starts_with_ascii_ci(t_bytes, SILENT_OPEN_TAG) {
+            return false;
+        }
+        let rest = &trimmed[SILENT_OPEN_TAG.len()..];
+        if rest.is_empty() || rest.chars().all(is_js_whitespace) {
+            return total_units + 2 <= MAX_SILENT_MESSAGE_LENGTH;
+        }
+        let after_ws = rest.trim_start_matches(is_js_whitespace);
+        if let Some(after_slash) = after_ws.strip_prefix('/') {
+            if after_slash.is_empty() {
+                return total_units < MAX_SILENT_MESSAGE_LENGTH;
+            }
+            if let Some(after_gt) = after_slash.strip_prefix('>') {
+                return after_gt.chars().all(is_js_whitespace);
+            }
+            return false;
+        }
+        let Some(inner) = rest.strip_prefix('>') else {
+            return false;
+        };
+        let i_bytes = inner.as_bytes();
+        if let Some(close_pos) = find_ascii_ci(i_bytes, SILENT_CLOSE_TAG) {
+            let body = &i_bytes[..close_pos];
+            return !contains_ascii_ci(body, SILENT_OPEN_TAG)
+                && !contains_ascii_ci(body, SILENT_CLOSE_PREFIX)
+                && inner[close_pos + SILENT_CLOSE_TAG.len()..]
+                    .chars()
+                    .all(is_js_whitespace);
+        }
+        if contains_ascii_ci(i_bytes, SILENT_OPEN_TAG) {
+            return false;
+        }
+        let mut remaining = SILENT_CLOSE_TAG.len();
+        if let Some(partial_pos) = find_ascii_ci(i_bytes, SILENT_CLOSE_PREFIX) {
+            let tail = &i_bytes[partial_pos..];
+            if tail.len() > SILENT_CLOSE_TAG.len()
+                || !SILENT_CLOSE_TAG[..tail.len()].eq_ignore_ascii_case(tail)
+            {
+                return false;
+            }
+            remaining = SILENT_CLOSE_TAG.len() - tail.len();
+        } else {
+            let max_suffix = i_bytes.len().min(SILENT_CLOSE_TAG.len() - 1);
+            for suffix_len in (1..=max_suffix).rev() {
+                let tail = &i_bytes[i_bytes.len() - suffix_len..];
+                if SILENT_CLOSE_TAG[..suffix_len].eq_ignore_ascii_case(tail) {
+                    remaining = SILENT_CLOSE_TAG.len() - suffix_len;
+                    break;
+                }
+            }
+        }
+        return total_units + remaining <= MAX_SILENT_MESSAGE_LENGTH;
+    }
+    false
+}
+
+/// Strips a trailing incomplete standalone silent candidate (e.g. `Hello\n::sil` or
+/// `Hello\n::silent{reason="working"`) when outside fenced code blocks, indented code
+/// blocks, multiline backtick spans, and malformed nested `<silent>` tails.
+fn strip_trailing_incomplete_silent_line(text: &str) -> String {
+    let bytes = text.as_bytes();
+    if bytes.is_empty() || !bytes.contains(&b'\n') {
+        return text.to_string();
+    }
+    if !bytes.contains(&b':') && !bytes.contains(&b'<') {
+        return text.to_string();
+    }
+
+    let mut fence_char: Option<u8> = None;
+    let mut fence_len = 0usize;
+    let mut backtick_span_len = 0usize;
+    let mut line_start = 0usize;
+
+    while line_start < bytes.len() {
+        let nl_idx = bytes[line_start..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map(|rel| line_start + rel);
+        let raw_line_end = nl_idx.unwrap_or(bytes.len());
+        let line_end = if raw_line_end > line_start && bytes[raw_line_end - 1] == b'\r' {
+            raw_line_end - 1
+        } else {
+            raw_line_end
+        };
+        let line = &text[line_start..line_end];
+        let next_line_start = nl_idx.map(|n| n + 1).unwrap_or(bytes.len());
+
+        if let Some(active_fence) = fence_char {
+            if is_fence_closer(line, active_fence, fence_len) {
+                fence_char = None;
+                fence_len = 0;
+            }
+            line_start = next_line_start;
+            continue;
+        }
+
+        if backtick_span_len > 0 {
+            backtick_span_len = advance_backtick_span_on_line(line, backtick_span_len);
+            line_start = next_line_start;
+            continue;
+        }
+
+        if let Some((ch, count)) = parse_fence_open(line) {
+            fence_char = Some(ch);
+            fence_len = count;
+            line_start = next_line_start;
+            continue;
+        }
+
+        if !has_indented_code_prefix(line) {
+            if line_start > 0 {
+                let trimmed = line.trim_start_matches(is_js_whitespace);
+                let t_bytes = trimmed.as_bytes();
+                if let Some(&first) = t_bytes.first()
+                    && (first == b':' || first == b'<')
+                {
+                    let tail = &text[line_start..];
+                    if tail.len() <= MAX_SILENT_MESSAGE_LENGTH * 4
+                        && is_potential_silent_prefix(tail)
+                    {
+                        let mut cut = line_start;
+                        while cut > 0 {
+                            let mut prev_end = cut;
+                            if bytes[prev_end - 1] == b'\n' {
+                                prev_end -= 1;
+                            }
+                            if prev_end > 0 && bytes[prev_end - 1] == b'\r' {
+                                prev_end -= 1;
+                            }
+                            let mut prev_line_start = prev_end;
+                            while prev_line_start > 0 && bytes[prev_line_start - 1] != b'\n' {
+                                prev_line_start -= 1;
+                            }
+                            if text[prev_line_start..prev_end]
+                                .chars()
+                                .all(is_js_whitespace)
+                            {
+                                cut = prev_line_start;
+                            } else {
+                                cut = prev_end;
+                                break;
+                            }
+                        }
+                        return text[..cut].to_string();
+                    }
+                    let trim_pos = line_start + (line.len() - trimmed.len());
+                    if starts_with_ascii_ci(t_bytes, SILENT_OPEN_FULL)
+                        && contains_ascii_ci(
+                            &bytes[trim_pos + SILENT_OPEN_FULL.len()..],
+                            SILENT_OPEN_TAG,
+                        )
+                    {
+                        return text.to_string();
+                    }
+                }
+            }
+            backtick_span_len = advance_backtick_span_on_line(line, 0);
+        }
+        line_start = next_line_start;
+    }
+
+    text.to_string()
+}
+
+/// Cleans live streaming assistant text by buffering potential silent prefixes,
+/// stripping completed leading/standalone silent directives, and hiding trailing
+/// incomplete silent candidate lines while preserving Markdown code.
+pub fn clean_assistant_streaming_text(text: &str) -> String {
+    if is_potential_silent_prefix(text) {
+        return String::new();
+    }
+    let stripped = strip_silent_directives(text);
+    if is_potential_silent_prefix(&stripped) {
+        return String::new();
+    }
+    strip_trailing_incomplete_silent_line(&stripped)
+}
+
+fn clean_assistant_display_text(text: &str) -> String {
+    let stripped = strip_silent_directives(text);
+    if stripped.is_empty() {
+        text.to_string()
+    } else {
+        stripped
+    }
+}
+
 fn is_silent_assistant_entry(entry: &LedgerEntry) -> bool {
+    if entry.is_quiet_message() {
+        return false;
+    }
     matches!(
         &entry.payload,
         LedgerPayload::Message { role, text, .. }
@@ -1246,7 +2160,11 @@ pub fn build_main_timeline(
                     entry.created_at.clone(),
                     time_label,
                 );
-                item.text = text.clone();
+                item.text = if kind == TimelineItemKind::Assistant && role == "assistant" {
+                    clean_assistant_display_text(text)
+                } else {
+                    text.clone()
+                };
                 item.actor = Some(entry.actor.clone());
                 item.topic_id = topic_id;
                 item.topic_title = topic_title;

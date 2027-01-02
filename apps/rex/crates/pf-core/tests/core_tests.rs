@@ -2017,6 +2017,539 @@ fn hides_leaked_silent_assistant_messages_without_splitting_activity_group() {
 }
 
 #[test]
+fn silent_directives_suppression_stripping_and_linear_time_parity() {
+    // Strictly-silent ::silent and ::silent{reason="..."} forms (case-insensitive, escaped quotes, bounds).
+    assert!(pf_core::is_strictly_silent_message("::silent"));
+    assert!(pf_core::is_strictly_silent_message("  ::SILENT  "));
+    assert!(pf_core::is_strictly_silent_message(
+        "\u{FEFF}::silent\u{FEFF}"
+    ));
+    assert!(pf_core::is_strictly_silent_message("::silent{}"));
+    assert!(pf_core::is_strictly_silent_message("::silent{   }"));
+    assert!(pf_core::is_strictly_silent_message(
+        "::silent{reason=\"waiting on 2 siblings (<16ms)\"}"
+    ));
+    assert!(pf_core::is_strictly_silent_message(
+        "::SILENT{REASON = \"a \\\"b\\\" {c}\"}"
+    ));
+    assert!(pf_core::is_strictly_silent_message(
+        "::silent{reason=\"line 1\nline 2\"}"
+    ));
+    assert!(pf_core::is_strictly_silent_message(
+        "::silent{reason=\"foo\\\\\"}"
+    ));
+    assert!(!pf_core::is_strictly_silent_message(
+        "::silent{note=\"invalid\"}"
+    ));
+    assert!(!pf_core::is_strictly_silent_message(
+        "::silent{reason=\"a\"}::silent{reason=\"b\"}"
+    ));
+    assert!(!pf_core::is_strictly_silent_message(
+        "::silent{reason=\"Building...\"} Real update."
+    ));
+    assert!(!pf_core::is_strictly_silent_message(
+        "Use `::silent{reason=\"brief\"}` when nothing changed."
+    ));
+    assert!(!pf_core::is_strictly_silent_message("::silently"));
+    assert!(!pf_core::is_strictly_silent_message(
+        "::silent{reason=\"bad\\\nnewline\"}"
+    ));
+    let over_cap_dir = format!(
+        "::silent{{reason=\"{}\"}}",
+        "a".repeat(pf_core::MAX_SILENT_MESSAGE_LENGTH)
+    );
+    assert!(!pf_core::is_strictly_silent_message(&over_cap_dir));
+
+    // Exact UTF-16 length cap check with surrogate pair (emoji = 2 UTF-16 units).
+    let prefix = "::silent{reason=\"";
+    let suffix = "\"}";
+    let remaining = pf_core::MAX_SILENT_MESSAGE_LENGTH - prefix.len() - suffix.len();
+    assert!(pf_core::is_strictly_silent_message(&format!(
+        "{prefix}{}{suffix}",
+        "a".repeat(remaining)
+    )));
+    assert!(!pf_core::is_strictly_silent_message(&format!(
+        "{prefix}{}{suffix}",
+        "a".repeat(remaining + 1)
+    )));
+    assert!(!pf_core::is_strictly_silent_message(&format!(
+        "{prefix}{}😀{suffix}",
+        "a".repeat(remaining - 1)
+    )));
+
+    // Leading, standalone, multiline, and CRLF stripping.
+    assert_eq!(
+        pf_core::strip_silent_directives(
+            "::silent{reason=\"Building packages/cli...\"} Everything from this morning is now shipped."
+        ),
+        "Everything from this morning is now shipped."
+    );
+    assert_eq!(
+        pf_core::strip_silent_directives("<silent>waiting</silent>\n\nShipped cleanly."),
+        "Shipped cleanly."
+    );
+    assert_eq!(
+        pf_core::strip_silent_directives("First.\n\n::silent{reason=\"checking\"}\n\nSecond."),
+        "First.\n\nSecond."
+    );
+    assert_eq!(
+        pf_core::strip_silent_directives(
+            "Before.\n\n<silent>\nline one\nline two\n</silent>\n\nAfter."
+        ),
+        "Before.\n\nAfter."
+    );
+    assert_eq!(
+        pf_core::strip_silent_directives("::silent{reason=\"line 1\nline 2\"}\n\nReal update."),
+        "Real update."
+    );
+    assert_eq!(
+        pf_core::strip_silent_directives("First.\n\n<silent/>\n\n\nSecond."),
+        "First.\n\nSecond."
+    );
+    assert_eq!(
+        pf_core::strip_silent_directives("First.\r\n\r\n::silent{reason=\"ok\"}\r\n\r\nSecond."),
+        "First.\n\nSecond."
+    );
+    assert_eq!(
+        pf_core::strip_silent_directives("foo::silent and :::silent"),
+        "foo::silent and :::silent"
+    );
+
+    // Markdown code preservation: inline, multiline backtick span, fenced (``` and ~~~),
+    // and indented (4-space & tab, including after leading blank line).
+    let code_preserved = "Use `::silent{reason=\"brief\"}` or fenced:\n\n```md\n::silent{reason=\"example\"}\n<silent/>\n```";
+    assert_eq!(
+        pf_core::strip_silent_directives(code_preserved),
+        code_preserved
+    );
+    let tilde_fence = "~~~md\n::silent\n<silent>hi</silent>\n~~~";
+    assert_eq!(pf_core::strip_silent_directives(tilde_fence), tilde_fence);
+    assert_eq!(
+        pf_core::strip_silent_directives("    ::silent\n    code"),
+        "    ::silent\n    code"
+    );
+    assert_eq!(
+        pf_core::strip_silent_directives("\t::silent\n\tcode"),
+        "\t::silent\n\tcode"
+    );
+    assert_eq!(
+        pf_core::strip_silent_directives("\n    ::silent\n    code"),
+        "\n    ::silent\n    code"
+    );
+    assert_eq!(
+        pf_core::strip_silent_directives("::silent\n    ::silent\n    code"),
+        "    ::silent\n    code"
+    );
+    assert_eq!(
+        pf_core::strip_silent_directives("Here is `open\n::silent\nclose` end."),
+        "Here is `open\n::silent\nclose` end."
+    );
+
+    // Malformed nested `<silent>` and unclosed outer `<silent>` preserve inner lines verbatim.
+    let nested = "Before.\n\n<silent>\n<silent>x</silent>\n</silent>\n\nAfter.";
+    assert_eq!(pf_core::strip_silent_directives(nested), nested);
+    let unclosed_nested = "<silent>\nhello\n<silent>x</silent>";
+    assert_eq!(
+        pf_core::strip_silent_directives(unclosed_nested),
+        unclosed_nested
+    );
+
+    // O(n) linear-time stress tests: 5,000 malformed ::silent lines + 8,000 unclosed <silent> lines.
+    let pathological = (0..5_000)
+        .map(|i| format!("::silent{{reason=\"line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let t0 = std::time::Instant::now();
+    assert_eq!(
+        pf_core::strip_silent_directives(&pathological),
+        pathological
+    );
+    assert!(
+        t0.elapsed() < std::time::Duration::from_millis(500),
+        "5k malformed ::silent took {:?}",
+        t0.elapsed()
+    );
+
+    let unclosed_8k = vec!["<silent>"; 8_000].join("\n");
+    let t1 = std::time::Instant::now();
+    assert_eq!(pf_core::strip_silent_directives(&unclosed_8k), unclosed_8k);
+    assert!(
+        t1.elapsed() < std::time::Duration::from_millis(250),
+        "8k unclosed <silent> took {:?}",
+        t1.elapsed()
+    );
+
+    // Timeline builder: hides strict ::silent assistant messages, strips stray leading ::silent
+    // on assistant messages only, leaves human messages and quiet updates untouched.
+    let msg = |seq: u64, id: &str, role: &str, text: &str, visibility: Option<&str>| {
+        pf_core::LedgerEntry {
+            seq,
+            id: id.to_string(),
+            actor: if role == "human" { "human" } else { "main" }.to_string(),
+            created_at: format!("2026-12-31T22:2{}:00Z", seq.min(9)),
+            refs: vec![],
+            payload: pf_core::LedgerPayload::Message {
+                role: role.to_string(),
+                text: text.to_string(),
+                quoted_text: None,
+                reply_to_entry_id: None,
+                concurrent_fork: None,
+                provider: None,
+                model: None,
+                tool_calls: vec![],
+                attachment_blobs: vec![],
+                visibility: visibility.map(ToOwned::to_owned),
+                quiet: None,
+                topic_id: None,
+                trace_ref: None,
+            },
+        }
+    };
+
+    let ledger = vec![
+        msg(
+            1,
+            "h1",
+            "human",
+            "::silent{reason=\"human literal\"} Hi",
+            None,
+        ),
+        pf_core::LedgerEntry {
+            seq: 2,
+            id: "w1".to_string(),
+            actor: "main".to_string(),
+            created_at: "2026-12-31T22:21:00Z".to_string(),
+            refs: vec![],
+            payload: pf_core::LedgerPayload::ThreadFork {
+                origin: None,
+                thread_id: "thr_s2".to_string(),
+                title: "Build".to_string(),
+                goal: "Build CLI.".to_string(),
+                role: "worker".to_string(),
+                provider: "antigravity".to_string(),
+                model: None,
+                host: "local".to_string(),
+                cwd: None,
+            },
+        },
+        msg(
+            3,
+            "sil_dir",
+            "assistant",
+            "::silent{reason=\"waiting on build\"}",
+            None,
+        ),
+        pf_core::LedgerEntry {
+            seq: 4,
+            id: "wk1".to_string(),
+            actor: "main".to_string(),
+            created_at: "2026-12-31T22:23:00Z".to_string(),
+            refs: vec![],
+            payload: pf_core::LedgerPayload::WikiCommit {
+                git_commit: "def".to_string(),
+                paths: vec!["/projects/pitchfork/index.md".to_string()],
+                source_entries: vec![],
+                proposal_id: None,
+            },
+        },
+        msg(
+            5,
+            "a1",
+            "assistant",
+            "::silent{reason=\"Building packages/cli...\"} Everything is shipped.",
+            None,
+        ),
+        msg(
+            6,
+            "q1",
+            "assistant",
+            "::silent{reason=\"quiet\"} Kept verbatim",
+            Some("quiet"),
+        ),
+        msg(7, "h2", "human", "::silent", None),
+    ];
+
+    let mut clock = pf_core::ClockCache::new();
+    let tl = pf_core::build_main_timeline(
+        pf_core::MainTimelineInput {
+            ledger: &ledger,
+            threads: &HashMap::new(),
+            topics: &[],
+            topic_filters: &[],
+            ledger_tags: &HashMap::new(),
+            last_seen_seq: None,
+            now_ms: Some(1_798_756_200_000),
+        },
+        &mut clock,
+    );
+    let kinds: Vec<_> = tl.iter().map(|i| i.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            pf_core::TimelineItemKind::Day,
+            pf_core::TimelineItemKind::User,
+            pf_core::TimelineItemKind::ActivityGroup,
+            pf_core::TimelineItemKind::Assistant,
+            pf_core::TimelineItemKind::QuietUpdate,
+            pf_core::TimelineItemKind::User,
+        ]
+    );
+    assert_eq!(tl[1].text, "::silent{reason=\"human literal\"} Hi");
+    assert_eq!(tl[2].activity_entries.len(), 2);
+    assert_eq!(tl[3].text, "Everything is shipped.");
+    assert_eq!(tl[4].text, "::silent{reason=\"quiet\"} Kept verbatim");
+    assert_eq!(tl[5].text, "::silent");
+}
+
+#[test]
+fn silent_ecmascript_whitespace_streaming_and_quiet_update_isolation() {
+    // 1. Exact ECMAScript \s: U+0085 (NEL) is NOT whitespace; U+00A0/U+2000/U+3000/U+FEFF ARE.
+    assert!(!pf_core::is_strictly_silent_message("\u{0085}::silent"));
+    assert!(!pf_core::is_strictly_silent_message("::silent\u{0085}"));
+    assert!(!pf_core::is_strictly_silent_message("\u{0085}<silent/>"));
+    assert_eq!(
+        pf_core::strip_silent_directives("\u{0085}::silent"),
+        "\u{0085}::silent"
+    );
+    assert!(pf_core::is_strictly_silent_message(
+        "\u{00A0}::silent\u{3000}"
+    ));
+    assert!(pf_core::is_strictly_silent_message(
+        "\u{2000}::SILENT\u{FEFF}"
+    ));
+
+    // 2. Live streaming text buffering and midstream stripping.
+    for partial in [
+        "::s",
+        "::silent",
+        "::silent{",
+        "::silent{r",
+        "::silent{reason",
+        "::silent{reason ",
+        "::silent{reason=",
+        "::silent{reason= ",
+        "::silent{reason=\"ok",
+        "::silent{reason=\"ok\"",
+        "::silent{reason=\"ok\" ",
+        "::silent{reason=\"Building...\"}",
+        "::silent{reason=\"esc\\",
+        "<s",
+        "<silent",
+        "<silent/",
+        "<silent>wait",
+        "<silent>wait</sil",
+    ] {
+        assert_eq!(
+            pf_core::clean_assistant_streaming_text(partial),
+            "",
+            "partial: {partial}"
+        );
+    }
+    assert_eq!(
+        pf_core::clean_assistant_streaming_text("::silent{reason=\"Building...\"} Done now."),
+        "Done now."
+    );
+    assert_eq!(
+        pf_core::clean_assistant_streaming_text("First\n::silent{reason=\"working\"}\nSecond"),
+        "First\nSecond"
+    );
+    assert_eq!(
+        pf_core::clean_assistant_streaming_text("Tip: `::silent{reason=\"brief\"}` works."),
+        "Tip: `::silent{reason=\"brief\"}` works."
+    );
+    assert_eq!(
+        pf_core::clean_assistant_streaming_text("::silent{note=\"invalid\""),
+        "::silent{note=\"invalid\""
+    );
+    assert_eq!(
+        pf_core::clean_assistant_streaming_text("::silent{reason=\"bad\\\n"),
+        "::silent{reason=\"bad\\\n"
+    );
+    // Trailing incomplete standalone silent candidate lines are hidden mid-stream,
+    // while fenced/indented/multiline-backtick code and completed lines stay untouched.
+    assert_eq!(
+        pf_core::clean_assistant_streaming_text("Hello\n::sil"),
+        "Hello"
+    );
+    assert_eq!(
+        pf_core::clean_assistant_streaming_text("Hello\n::silent{reason=\"working\""),
+        "Hello"
+    );
+    assert_eq!(
+        pf_core::clean_assistant_streaming_text("Hello\n::silent{reason=\"working"),
+        "Hello"
+    );
+    assert_eq!(
+        pf_core::clean_assistant_streaming_text("Hello\n<sil"),
+        "Hello"
+    );
+    assert_eq!(
+        pf_core::clean_assistant_streaming_text("Hello\n\n::sil"),
+        "Hello"
+    );
+    assert_eq!(
+        pf_core::clean_assistant_streaming_text("::silent{reason=\"a\"}\n::sil"),
+        ""
+    );
+    assert_eq!(
+        pf_core::clean_assistant_streaming_text("Hello\n::sil\nWorld"),
+        "Hello\n::sil\nWorld"
+    );
+    assert_eq!(
+        pf_core::clean_assistant_streaming_text("```md\n::sil"),
+        "```md\n::sil"
+    );
+    assert_eq!(
+        pf_core::clean_assistant_streaming_text("    ::sil"),
+        "    ::sil"
+    );
+    assert_eq!(
+        pf_core::clean_assistant_streaming_text("Hello\n    ::sil"),
+        "Hello\n    ::sil"
+    );
+    assert_eq!(
+        pf_core::clean_assistant_streaming_text("Hello\n\t::sil"),
+        "Hello\n\t::sil"
+    );
+    assert_eq!(
+        pf_core::clean_assistant_streaming_text("Hello `open\n::sil"),
+        "Hello `open\n::sil"
+    );
+    assert_eq!(
+        pf_core::clean_assistant_streaming_text("Hello\n```md\n::sil\n```\n::sil"),
+        "Hello\n```md\n::sil\n```"
+    );
+
+    // 3. Quiet-update isolation in BOTH unfiltered and topic-filtered timelines.
+    let quiet_msg = |seq: u64,
+                     id: &str,
+                     text: &str,
+                     visibility: Option<&str>,
+                     quiet: Option<bool>,
+                     topic_id: Option<&str>| pf_core::LedgerEntry {
+        seq,
+        id: id.to_string(),
+        actor: "main".to_string(),
+        created_at: format!("2026-12-31T22:2{}:00Z", seq.min(9)),
+        refs: vec![],
+        payload: pf_core::LedgerPayload::Message {
+            role: "assistant".to_string(),
+            text: text.to_string(),
+            quoted_text: None,
+            reply_to_entry_id: None,
+            concurrent_fork: None,
+            provider: None,
+            model: None,
+            tool_calls: vec![],
+            attachment_blobs: vec![],
+            visibility: visibility.map(ToOwned::to_owned),
+            quiet,
+            topic_id: topic_id.map(ToOwned::to_owned),
+            trace_ref: None,
+        },
+    };
+
+    let topic = pf_core::Topic {
+        id: "top_q".to_string(),
+        title: "Quiet Topic".to_string(),
+        status: "active".to_string(),
+        ledger_seq: Some(1),
+        ..pf_core::Topic::default()
+    };
+
+    let ledger = vec![
+        quiet_msg(1, "q1", "::silent", Some("quiet"), None, Some("top_q")),
+        quiet_msg(
+            2,
+            "q2",
+            "::silent{reason=\"quiet note\"}",
+            None,
+            Some(true),
+            Some("top_q"),
+        ),
+        quiet_msg(3, "q3", "<silent/>", Some("quiet"), None, Some("top_q")),
+        quiet_msg(
+            4,
+            "q4",
+            "::silent{reason=\"quiet\"} Kept verbatim",
+            Some("quiet"),
+            None,
+            Some("top_q"),
+        ),
+        // Rex TimelineItem does not render reply previews, but a human reply referencing a quiet
+        // assistant target must leave the quiet target entry intact in both timelines.
+        pf_core::LedgerEntry {
+            seq: 5,
+            id: "h_reply_q4".to_string(),
+            actor: "human".to_string(),
+            created_at: "2026-12-31T22:25:00Z".to_string(),
+            refs: vec![pf_core::EntryRef {
+                target: "q4".to_string(),
+                relation: "replies_to".to_string(),
+            }],
+            payload: pf_core::LedgerPayload::Message {
+                role: "human".to_string(),
+                text: "Noted".to_string(),
+                quoted_text: None,
+                reply_to_entry_id: Some("q4".to_string()),
+                concurrent_fork: None,
+                provider: None,
+                model: None,
+                tool_calls: vec![],
+                attachment_blobs: vec![],
+                visibility: None,
+                quiet: None,
+                topic_id: Some("top_q".to_string()),
+                trace_ref: None,
+            },
+        },
+    ];
+
+    let mut clock = pf_core::ClockCache::new();
+    let unfiltered = pf_core::build_main_timeline(
+        pf_core::MainTimelineInput {
+            ledger: &ledger,
+            threads: &HashMap::new(),
+            topics: std::slice::from_ref(&topic),
+            topic_filters: &[],
+            ledger_tags: &HashMap::new(),
+            last_seen_seq: None,
+            now_ms: Some(1_798_756_200_000),
+        },
+        &mut clock,
+    );
+    assert_eq!(unfiltered.len(), 6); // Day + 4 QuietUpdate + User
+    assert_eq!(unfiltered[1].kind, pf_core::TimelineItemKind::QuietUpdate);
+    assert_eq!(unfiltered[1].text, "::silent");
+    assert_eq!(unfiltered[2].text, "::silent{reason=\"quiet note\"}");
+    assert_eq!(unfiltered[3].text, "<silent/>");
+    assert_eq!(
+        unfiltered[4].text,
+        "::silent{reason=\"quiet\"} Kept verbatim"
+    );
+    assert_eq!(unfiltered[5].kind, pf_core::TimelineItemKind::User);
+
+    let filtered = pf_core::build_main_timeline(
+        pf_core::MainTimelineInput {
+            ledger: &ledger,
+            threads: &HashMap::new(),
+            topics: std::slice::from_ref(&topic),
+            topic_filters: &["top_q".to_string()],
+            ledger_tags: &HashMap::new(),
+            last_seen_seq: None,
+            now_ms: Some(1_798_756_200_000),
+        },
+        &mut clock,
+    );
+    assert_eq!(filtered.len(), 6); // Day + 4 QuietUpdate + User
+    assert_eq!(filtered[1].text, "::silent");
+    assert_eq!(filtered[2].text, "::silent{reason=\"quiet note\"}");
+    assert_eq!(filtered[3].text, "<silent/>");
+    assert_eq!(filtered[4].text, "::silent{reason=\"quiet\"} Kept verbatim");
+    assert_eq!(filtered[5].kind, pf_core::TimelineItemKind::User);
+}
+
+#[test]
 fn filtered_topics_block_recent_grace_undone_tags_tail_windows_cross_replies_and_queue_bleed() {
     let older = "2027-01-01T03:40:00Z";
     let fresh = "2027-01-01T03:57:10Z";
