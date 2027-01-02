@@ -96,7 +96,7 @@ In `setup(api)`, an extension can use:
 - `api.ai.register({ id, displayName, complete?, transcribe?, status? })` for helper AI services (`ai:register`, 5s text/status and 10s transcribe timeouts).
 - `api.net.fetch(url, init?)` for outbound HTTP(S) through Pitchfork's SSRF-checked proxy (`network:outbound`): blocks private, loopback, link-local, metadata IPv4/IPv6 ranges, pins DNS IPs against rebinding, validates redirects manually (max 5), and caps timeouts (30s) and response size (10 MiB).
 - `api.registerService` with `start()` and `stop()`.
-- `api.onHook(hook, handler, options?)` (`turn.before_dispatch`, `turn.after_finish`, `thread.before_fork`, `thread.before_land`, `thread.after_seal`, `hydration.extend`, `tool.before_call`). Trusted built-in policy hooks default to `failPolicy: "closed"`. External extensions default to `failPolicy: "open"` with per-hook timeouts and a per-extension circuit breaker (trips after 5 consecutive failures, emits a Tier-2 notice, and resets on reload or re-enable).
+- `api.onHook(hook, handler, options?)` (`turn.before_dispatch`, `turn.after_finish`, `thread.before_fork`, `thread.before_land`, `thread.after_seal`, `hydration.extend`, `tool.before_call`). Trusted built-in policy hooks default to `failPolicy: "closed"`. External extensions default to `failPolicy: "open"` with per-hook timeouts and a per-extension circuit breaker (trips after 5 consecutive failures, routes an operational alert through Main first with a plain-English Attention Dock fallback if Main is unavailable or retries are exhausted, and resets on reload or re-enable).
 
 Manifest assets validated strictly before `import()`:
 

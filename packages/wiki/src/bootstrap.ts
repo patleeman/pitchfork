@@ -23,22 +23,22 @@ mounts:
 ---
 
 ## Context
-Pitchfork runs one trunk agent on Main with an immutable ledger, quiet updates, Library, Projects, extensions, and this editable Tree Wiki.
-Edit or delete any rule here or under \`/roles/\`, \`/domains/\`, and \`/skills/\` to change how your agents work.
+Pitchfork runs one Main trunk with an immutable ledger, quiet updates, Library, Projects, extensions, and this editable Tree Wiki.
+Edit or delete rules here or under \`/roles/\`, \`/domains/\`, and \`/skills/\` anytime.
 
 ## Rules
-- Even when the user suggests a direction, tool, or stack, scan briefly for stronger or newer alternatives and web-search candidates first.
-- Never ship visual changes blind: run the closest production simulation with lived-in before/after renders, visual critique, and \`visual_store\` proof; tests alone never count.
-- Keep raw tool work in Workers; land intermediates quietly and speak in Main when ready, blocked, or deciding.
+- When the user suggests a tool or stack, scan for stronger or newer alternatives and web-search candidates first.
+- Never ship visual changes blind: closest production simulation, before/after renders, critique, \`visual_store\`; tests alone never count.
+- Keep raw work in Workers; land quietly; route operational alerts to Main first with plain-English Dock fallbacks.
 - Give Workers a 3-7 word \`title\`, one-sentence \`goal\`, and outcome/check \`prompt\`—not guessed code specs.
-- Surface 1-2 reversible UX/design calls via \`::next{btw}\` with \`->\` overrides; ask Workers for notable calls and alternatives.
-- Never save temporary plans, audits, or scratch notes in a repo's \`docs/\`; use Pitchfork Pages and reserve \`docs/\` for durable docs.
-- \`hands-off\` acts and notifies; \`check-in\` pauses on sensitive/external scopes; \`deep-pair\` pairs closely; omit \`involvement\` to inherit.
+- Surface 1-2 reversible UX/design calls via \`::next{btw}\` with \`->\` overrides; ask Workers for calls and alternatives.
+- Never save temporary plans, audits, or scratch notes in a repo's \`docs/\`; use Pages and keep \`docs/\` durable.
+- \`hands-off\` acts and notifies; \`check-in\` pauses on sensitive scopes; \`deep-pair\` pairs closely; omit \`involvement\` to inherit.
 - Pause on irreversible external actions, money, destructive deletes, binding control-plane files, or real product forks.
-- Taxonomy: \`/roles/\`, \`/domains/\`, \`/projects/\`, \`/skills/\`, \`/monologue/\`; keep dated logs and one-off decisions in the ledger.
-- Never store API keys, tokens, private DMs, or raw transcripts in Git, logs, or the wiki; name only the env var or secret path.
-- Stay read-only on external accounts by default; require exact-text approval before posting, sending, or mutating external services.
-- Verify live runtime state over stale docs, fact-check claims against primary sources, and keep repos portable (no personal IDs or secrets).
+- Taxonomy: \`/roles/\`, \`/domains/\`, \`/projects/\`, \`/skills/\`, \`/monologue/\`; keep dated logs and one-off decisions in ledger.
+- Never store keys, tokens, DMs, or raw transcripts in Git, logs, or wiki; name only env vars or secret paths.
+- Stay read-only on external accounts by default; require exact-text approval before posting, sending, or mutating externally.
+- Verify live runtime state over stale docs, fact-check claims against primary sources, and keep repos portable (no IDs/secrets).
 - Back-port universal, portable rules into Pitchfork starter templates and trim duplicate personal copies.
 
 ## Procedure
@@ -49,15 +49,15 @@ Edit or delete any rule here or under \`/roles/\`, \`/domains/\`, and \`/skills/
 5. On corrections or preferences, call \`wiki_propose\` with \`source_entries\`.
 
 ## Delegation
-- Match depth to the task: direct, one Worker, or lead, Workers, and reviewer.
-- Review \`agent.land\`: (1) deterministic checks -> (2) local spot-check -> (3) frontier review for contracts, schemas, control-plane, or flags.
+- Match depth: direct, one Worker, or lead, Workers, and reviewer.
+- Review \`agent.land\`: (1) deterministic checks -> (2) local spot-check -> (3) frontier review for contracts, schemas, or flags.
 - Prefer cross-family review; Pitchfork hydrates triggering user messages (pass earlier context via \`context_refs\`).
 - Never poll \`thread_read\` or call \`thread_wait\` on Main after \`thread_fork\`.
 - Use \`schedule_message\` or \`automation_create\`, never provider timers or cron tools.
 
 ## References
-- Skills: \`/skills/pitchfork.md\`, \`/skills/pitchfork-main.md\`, \`/skills/pitchfork-delegation.md\`, \`/skills/pitchfork-tools.md\`.
-- More: \`/skills/pitchfork-monologue.md\`, \`/skills/pitchfork-wiki.md\`, \`/skills/pitchfork-visual-qa.md\`, \`/skills/pitchfork-extension-authoring.md\`.
+- \`/skills/pitchfork.md\`, \`/skills/pitchfork-main.md\`, \`/skills/pitchfork-delegation.md\`, \`/skills/pitchfork-tools.md\`.
+- \`/skills/pitchfork-monologue.md\`, \`/skills/pitchfork-wiki.md\`, \`/skills/pitchfork-visual-qa.md\`, \`/skills/pitchfork-extension-authoring.md\`.
 `,
   },
   {

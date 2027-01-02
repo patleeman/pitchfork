@@ -14,7 +14,11 @@ const forkThread = vi.fn(
   async (_caller: unknown, _input: { onAutomationCreated: (value: typeof thread) => void }) =>
     thread,
 );
-const wakeAutomationFailure = vi.fn(async () => {});
+const routeOperationalAlert = vi.fn(() => ({
+  status: "woke_main" as const,
+  reason: "main_woken" as const,
+  attempts: 1,
+}));
 const askHuman = vi.fn(async () => {});
 const interruptOwner = vi.fn(async () => ({ interrupted: true }));
 
@@ -31,15 +35,24 @@ function boot() {
       forkThread,
       askHuman,
       interruptOwner,
-      wakeAutomationFailure,
+      routeOperationalAlert,
       store: {
         ledger: { getThread: () => thread },
         threadLogs: {
-          getEvent: () => ({
-            kind: "message",
-            actor: "supervisor",
-            automationTrigger: thread.trigger,
-          }),
+          countEvents: () => 1,
+          getEvent: () =>
+            typeof thread.finalText === "string"
+              ? {
+                  kind: "message",
+                  actor: "assistant",
+                  text: thread.finalText,
+                  automationTrigger: thread.trigger,
+                }
+              : {
+                  kind: "message",
+                  actor: "supervisor",
+                  automationTrigger: thread.trigger,
+                },
         },
       },
     } as unknown as ExtensionApi["runtime"],
@@ -162,17 +175,18 @@ it("migrates existing rows in place and round-trips tiers through tools, command
   );
 });
 
-it("wakes main once on restart before fork publication with notifications off", async () => {
+it("routes restart before fork publication through the shared router once with notifications off", async () => {
   const api = boot();
   api.call("create", { ...scheduled, notify_on_error: false });
   await vi.advanceTimersByTimeAsync(50);
   service.stop();
   db.exec("UPDATE automation_runs SET thread_id = NULL");
+  routeOperationalAlert.mockClear();
   const recovered = boot();
   expect(recovered.call("runs", { id: "check" })).toMatchObject({ runs: [{ status: "failed" }] });
   service.stop();
   boot();
-  expect(wakeAutomationFailure).toHaveBeenCalledTimes(1);
+  expect(routeOperationalAlert).toHaveBeenCalledTimes(1);
   expect(askHuman).not.toHaveBeenCalled();
 });
 
@@ -214,7 +228,7 @@ it.each(["failed", "timed_out", "interrupted", "fork error", "ready_to_land"])(
     for (const notify of [true, false]) {
       const api = boot();
       thread.status = "active";
-      wakeAutomationFailure.mockClear();
+      routeOperationalAlert.mockClear();
       if (status === "fork error") forkThread.mockRejectedValueOnce(new Error("fork error"));
       api.call("create", { ...scheduled, timeout_sec: 1, notify_on_error: notify });
       await vi.advanceTimersByTimeAsync(50);
@@ -226,8 +240,10 @@ it.each(["failed", "timed_out", "interrupted", "fork error", "ready_to_land"])(
       expect(api.call("runs", { id: "check" })).toMatchObject({
         runs: [{ status: expected, stdout: expect.not.stringContaining("[PASS]") }],
       });
-      expect(wakeAutomationFailure).toHaveBeenCalledTimes(status === "fork error" ? 1 : 0);
-      expect(askHuman).toHaveBeenCalledTimes(notify && expected !== "succeeded" ? 1 : 0);
+      expect(routeOperationalAlert).toHaveBeenCalledTimes(
+        expected !== "succeeded" && (notify || status === "fork error") ? 1 : 0,
+      );
+      expect(askHuman).not.toHaveBeenCalled();
       expect(interruptOwner).toHaveBeenCalledTimes(status === "timed_out" ? 1 : 0);
       if (status === "timed_out")
         expect(interruptOwner).toHaveBeenCalledWith("thr_test", "automation_timeout");
@@ -246,12 +262,14 @@ it("records a recovered failed worker once and preserves manual timeout monitori
   thread.status = "failed";
   const recovered = boot();
   expect(recovered.call("runs", { id: "check" })).toMatchObject({ runs: [{ status: "failed" }] });
-  expect(askHuman).toHaveBeenCalledTimes(1);
+  expect(routeOperationalAlert).toHaveBeenCalledTimes(1);
+  expect(askHuman).not.toHaveBeenCalled();
   thread.status = "active";
   await recovered.call("run", { id: "check" });
   await vi.advanceTimersByTimeAsync(1000);
   expect(interruptOwner).toHaveBeenCalledWith("thr_test", "automation_timeout");
-  expect(askHuman).toHaveBeenCalledTimes(2);
+  expect(routeOperationalAlert).toHaveBeenCalledTimes(2);
+  expect(askHuman).not.toHaveBeenCalled();
 });
 
 it("starts the timeout at fork publication even when provider startup stalls", async () => {
@@ -267,4 +285,29 @@ it("starts the timeout at fork publication even when provider startup stalls", a
   startup.resolve(thread);
   await vi.advanceTimersByTimeAsync(1);
   expect(api.call("runs", { id: "check" })).toMatchObject({ runs: [{ status: "timed_out" }] });
+});
+
+it("sanitizes [ESCALATE] agent output and keeps human fallback body free of untrusted text", async () => {
+  const api = boot();
+  api.call("create", { ...scheduled, delivery: "chat", timeout_sec: 1, notify_on_error: true });
+  await vi.advanceTimersByTimeAsync(50);
+  routeOperationalAlert.mockClear();
+  thread.status = "ready_to_land";
+  thread.finalText =
+    "[ESCALATE] Bearer topsecret.jwt.token API_KEY=hunter2 /home/alice/key.pem failed";
+  api.emit();
+  await vi.advanceTimersByTimeAsync(50);
+  expect(routeOperationalAlert).toHaveBeenCalledTimes(1);
+  const call = routeOperationalAlert.mock.calls[0]?.[0] as {
+    detail: string;
+    humanBody: string;
+  };
+  expect(call.detail).not.toContain("topsecret.jwt.token");
+  expect(call.detail).not.toContain("hunter2");
+  expect(call.detail).not.toContain("/home/alice/key.pem");
+  expect(call.humanBody).toContain("Open Automations to inspect the latest run");
+  expect(call.humanBody).not.toContain("topsecret.jwt.token");
+  expect(call.humanBody).not.toContain("hunter2");
+  expect(call.humanBody).not.toContain("ESCALATE");
+  delete thread.finalText;
 });

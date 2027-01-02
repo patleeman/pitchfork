@@ -34,6 +34,29 @@ flowchart LR
 Workers cannot open Dock items directly. A post-turn check catches
 replies that forgot to ask and judges urgency.
 
+## Operational alerts
+
+Background operational alerts do not post raw errors straight to your
+Attention Dock. Instead, Pitchfork routes them through Main first so
+Main can inspect, steer, or fix the issue quietly:
+
+- Worker circuit breakers, failed reconciler workers, and hop/budget caps
+- Failed or timed-out automations (when `notify_on_error` is enabled) and `[ESCALATE]` markers
+- Tripped extension hook circuit breakers
+- Daily and per-thread token budget warnings
+
+Each alert key uses cooldown spacing and a bounded retry cap (default:
+2 attempts per hour, 5-minute spacing, persisted across restarts) so
+Main cannot spin forever. Main replies silently if it fixes the issue.
+A plain-English `notice` card lands in the Attention Dock only when:
+
+- Main is unavailable (shutting down is ignored; auto-wake off, provider missing, or Main crashed)
+- Main's recovery wakeup turn fails
+- The retry cap is exhausted without resolving the alert
+
+Genuine human-required gates (`approval`, `secret`, `decision`, and
+explicit `ask_human` calls) always go straight to the Attention Dock.
+
 ## Attention Dock
 
 Desktop, Mobile, and the terminal client all show the same Attention

@@ -1,6 +1,11 @@
 import crypto from "node:crypto";
 import type { ExtensionViewItem, ExtensionViewPayload, SegmentId } from "@pitchfork/core";
-import type { ExtensionApi, PitchforkExtension, RuntimeEvent } from "@pitchfork/runtime";
+import {
+  dispatchOperationalAlert,
+  type ExtensionApi,
+  type PitchforkExtension,
+  type RuntimeEvent,
+} from "@pitchfork/runtime";
 
 export interface UsageConfig {
   readonly dailyTokenBudget: number;
@@ -32,17 +37,6 @@ export interface UsageBreakdownRow {
   readonly cachedTokens: number;
   readonly totalTokens: number;
   readonly events: number;
-}
-
-interface BudgetNoticeRow {
-  readonly id: string;
-  readonly day: string;
-  readonly scope_key: string;
-  readonly severity: "warn" | "urgent";
-  readonly title: string;
-  readonly body: string;
-  readonly dismissed: number;
-  readonly created_at: string;
 }
 
 function fmtTokens(n: number): string {
@@ -110,6 +104,14 @@ export function createUsageExtension(options?: { readonly now?: () => Date }): P
       }>;
       if (!usageEventCols.some((c) => c.name === "segment_id")) {
         db.exec("ALTER TABLE usage_events ADD COLUMN segment_id TEXT");
+      }
+      const usageNoticeCols = db
+        .prepare("PRAGMA table_info(usage_notices)")
+        .all() as unknown as Array<{
+        readonly name: string;
+      }>;
+      if (!usageNoticeCols.some((c) => c.name === "routed_at")) {
+        db.exec("ALTER TABLE usage_notices ADD COLUMN routed_at TEXT");
       }
 
       api.settings.define(
@@ -330,27 +332,43 @@ export function createUsageExtension(options?: { readonly now?: () => Date }): P
         severity: "warn" | "urgent",
         title: string,
         body: string,
+        humanTitle: string,
+        humanBody: string,
       ): void => {
         const existing = db
-          .prepare("SELECT id FROM usage_notices WHERE scope_key = ?")
-          .get(scopeKey) as { id?: string } | undefined;
-        if (existing?.id) return;
-        const id = `ubg_${crypto.randomBytes(5).toString("hex")}`;
-        db.prepare(
-          `INSERT INTO usage_notices (id, day, scope_key, severity, title, body, dismissed, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
-        ).run(id, day, scopeKey, severity, title, body, nowFn().toISOString());
-        api.runtime.createAttention({
-          kind: "notice",
+          .prepare("SELECT id, dismissed FROM usage_notices WHERE scope_key = ?")
+          .get(scopeKey) as { id?: string; dismissed?: number } | undefined;
+        let id = existing?.id;
+        if (!id) {
+          id = `ubg_${crypto.randomBytes(5).toString("hex")}`;
+          db.prepare(
+            `INSERT INTO usage_notices (id, day, scope_key, severity, title, body, dismissed, created_at, routed_at)
+             VALUES (?, ?, ?, ?, ?, ?, 0, ?, NULL)`,
+          ).run(id, day, scopeKey, severity, title, body, nowFn().toISOString());
+        } else if (existing?.dismissed === 1) {
+          return;
+        }
+        const routed = dispatchOperationalAlert(api.runtime, {
+          key: `usage:${scopeKey}`,
           source: "usage",
           threadId: "main",
+          severity,
+          maxAttempts: 1,
           title,
-          body,
-          blocking: false,
-          urgent: severity === "urgent",
-          dedupeKey: `usage:${scopeKey}`,
+          detail: body,
+          inspectHint:
+            "Inspect token usage via usage_summary, check for runaway background workers, and pause or adjust budgets if needed.",
+          humanTitle,
+          humanBody,
           legacyRef: `usage:${id}`,
+          nowMs: nowFn().getTime(),
         });
+        if (routed.status === "woke_main" || routed.status === "escalated_to_human") {
+          db.prepare("UPDATE usage_notices SET routed_at = ? WHERE id = ?").run(
+            nowFn().toISOString(),
+            id,
+          );
+        }
         api.emitUpdate("usage");
       };
 
@@ -639,6 +657,8 @@ export function createUsageExtension(options?: { readonly now?: () => Date }): P
               "urgent",
               `Daily token budget reached (${pct}%)`,
               `Used ${fmtTokens(total)} of ${fmtTokens(cfg.dailyTokenBudget)} daily token budget on ${day}.`,
+              "Daily token budget reached",
+              `Today's token usage has reached ${pct}% of your configured daily limit (${fmtTokens(total)} of ${fmtTokens(cfg.dailyTokenBudget)}). Review Usage settings to raise the limit or pause background work.`,
             );
           } else if (pct >= cfg.warnPercent) {
             recordBudgetNotice(
@@ -647,6 +667,8 @@ export function createUsageExtension(options?: { readonly now?: () => Date }): P
               "warn",
               `Daily token budget at ${pct}%`,
               `Used ${fmtTokens(total)} of ${fmtTokens(cfg.dailyTokenBudget)} daily token budget on ${day}.`,
+              `Daily token budget at ${pct}%`,
+              `Today's token usage is at ${pct}% of your daily limit (${fmtTokens(total)} of ${fmtTokens(cfg.dailyTokenBudget)}). Check Usage if you want to slow down background work.`,
             );
           }
         }
@@ -665,6 +687,8 @@ export function createUsageExtension(options?: { readonly now?: () => Date }): P
               "warn",
               `Thread token budget exceeded (${event.ownerId})`,
               `Thread ${event.ownerId} used ${fmtTokens(total)} tokens (limit ${fmtTokens(cfg.threadTokenBudget)}).`,
+              "Background task hit its token budget",
+              `A background task used ${fmtTokens(total)} tokens, which exceeds your ${fmtTokens(cfg.threadTokenBudget)} per-task limit. Check Usage or open the task to decide whether to continue.`,
             );
           }
         }
@@ -672,25 +696,43 @@ export function createUsageExtension(options?: { readonly now?: () => Date }): P
         api.emitUpdate("usage");
       });
 
-      // One-time startup migration: copy open legacy usage_notices into attention_items.
       api.registerService({
         start() {
           usageGuards.set(api.runtime, guardHandle);
-          const rows = db
-            .prepare("SELECT * FROM usage_notices WHERE dismissed = 0 ORDER BY created_at ASC")
-            .all() as unknown as BudgetNoticeRow[];
-          for (const r of rows) {
-            api.runtime.createAttention({
-              kind: "notice",
+          // Safely migrate any pre-existing unrouted open usage_notices through the Main-first router.
+          const unrouted = db
+            .prepare(
+              "SELECT id, scope_key, severity, title, body FROM usage_notices WHERE dismissed = 0 AND routed_at IS NULL ORDER BY created_at ASC",
+            )
+            .all() as unknown as Array<{
+            id: string;
+            scope_key: string;
+            severity: string;
+            title: string;
+            body: string;
+          }>;
+          for (const row of unrouted) {
+            const routed = dispatchOperationalAlert(api.runtime, {
+              key: `usage:${row.scope_key}`,
               source: "usage",
               threadId: "main",
-              title: r.title,
-              body: r.body,
-              blocking: false,
-              urgent: r.severity === "urgent",
-              dedupeKey: `usage:${r.scope_key}`,
-              legacyRef: `usage:${r.id}`,
+              severity: row.severity === "urgent" ? "urgent" : "warn",
+              maxAttempts: 1,
+              title: row.title,
+              detail: row.body,
+              inspectHint:
+                "Inspect token usage via usage_summary, check for runaway background workers, and pause or adjust budgets if needed.",
+              humanTitle: row.title,
+              humanBody: "Review Usage settings if you want to adjust your limits or pause work.",
+              legacyRef: `usage:${row.id}`,
+              nowMs: nowFn().getTime(),
             });
+            if (routed.status === "woke_main" || routed.status === "escalated_to_human") {
+              db.prepare("UPDATE usage_notices SET routed_at = ? WHERE id = ?").run(
+                nowFn().toISOString(),
+                row.id,
+              );
+            }
           }
         },
         stop() {

@@ -410,6 +410,7 @@ export class ExtensionHost {
       }
     }
     this.#runtime.hooks.resetHealth(rec.id);
+    this.#runtime.resolveOperationalAlert(`ext-cb:${rec.id}`);
     delete rec.tasksSummaryProvider;
   }
 
@@ -1599,5 +1600,6 @@ export class ExtensionHost {
 
   resetHookHealth(extensionId: string): void {
     this.#runtime.hooks.resetHealth(extensionId);
+    this.#runtime.resolveOperationalAlert(`ext-cb:${extensionId}`);
   }
 }

@@ -9,6 +9,7 @@ export * from "./extensions.js";
 export * from "./hooks.js";
 export * from "./hydration.js";
 export * from "./mcp.js";
+export * from "./operational-alerts.js";
 export * from "./registry.js";
 export * from "./skills-materialize.js";
 export * from "./tokens.js";

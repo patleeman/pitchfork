@@ -730,8 +730,9 @@ process.exit(7);
         ledgerAfterFail.entries.some((e) => JSON.stringify(e).includes("fail-notify-binary")),
       ).toBe(true);
 
-      // Verify zero leaked ephemeral tokens (only our manual `supTok` remains)
+      // Verify zero leaked ephemeral tokens after revoking our manual `supTok` and Main's alert segment token.
       daemon.runtime.tokens.revokeToken(supTok);
+      daemon.runtime.tokens.revokeOwner("main");
       expect(daemon.runtime.tokens.activeCount()).toBe(0);
     } finally {
       await client.close();

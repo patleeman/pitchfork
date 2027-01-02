@@ -1694,4 +1694,82 @@ describe("Defensive idle tracking", () => {
       store.close();
     }
   });
+
+  it("routes breaker trips and failed reconciler workers through Main first without re-dumping legacy notices on start", async () => {
+    const dir = makeTempDir();
+    const store = openDataStore(path.join(dir, "data"));
+    const routeOperationalAlert = vi.fn(() => ({
+      status: "woke_main" as const,
+      reason: "main_woken" as const,
+      attempts: 1,
+    }));
+    const createAttention = vi.fn();
+    const fakeRuntime = {
+      store,
+      inboxChanged() {},
+      cancelOpenBlockingAttentionForThread() {},
+      routeOperationalAlert,
+      createAttention,
+      suspendThread: vi.fn(async () => {
+        throw new Error("cannot reach worker");
+      }),
+    } as unknown as PitchforkRuntime;
+    const ext = createReconcilerExtension();
+    const harness = createFakeExtensionApi(fakeRuntime, path.join(dir, "reconciler-route.db"));
+    await ext.setup(harness.api as never);
+
+    try {
+      // Seed an open legacy breaker notice: service start routes it through Main once
+      // (never raw createAttention), marks routed_at, and does not re-route on restart.
+      harness.db
+        .prepare(
+          `INSERT INTO breaker_notices (id, thread_id, topic_id, severity, title, body, dismissed, created_at)
+           VALUES ('brk_legacy', NULL, NULL, 'urgent', 'Legacy notice', 'Raw error', 0, ?)`,
+        )
+        .run(new Date().toISOString());
+      for (const svc of harness.services) svc.start?.();
+      expect(createAttention).not.toHaveBeenCalled();
+      expect(routeOperationalAlert).toHaveBeenCalledTimes(1);
+      expect(routeOperationalAlert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          key: "breaker:brk_legacy",
+          source: "reconciler",
+        }),
+      );
+      // Restarting must not re-route the already-routed legacy notice.
+      for (const svc of harness.services) svc.stop?.();
+      for (const svc of harness.services) svc.start?.();
+      expect(routeOperationalAlert).toHaveBeenCalledTimes(1);
+      routeOperationalAlert.mockClear();
+
+      const recThr = store.ledger.createThread({
+        id: newThreadId(),
+        parentId: "main",
+        forkRef: "test",
+        title: "Auto maintenance",
+        goal: "Check health",
+        role: "worker",
+        origin: "reconciler",
+        status: "failed",
+        wikiCommit: "abc",
+        wikiPaths: ["/root.md"],
+        involvement: "hands-off",
+        logPath: "threads/rec-route.jsonl",
+      });
+      harness.emit({ type: "thread_updated", thread: recThr });
+      expect(routeOperationalAlert).toHaveBeenCalledTimes(1);
+      expect(routeOperationalAlert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          key: `reconciler_failed:${recThr.id}`,
+          source: "reconciler",
+          maxAttempts: 1,
+        }),
+      );
+      expect(createAttention).not.toHaveBeenCalled();
+    } finally {
+      for (const svc of harness.services) svc.stop?.();
+      harness.db.close();
+      store.close();
+    }
+  });
 });

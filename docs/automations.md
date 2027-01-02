@@ -43,9 +43,13 @@ that may need a decision.
 ## The [PASS] landing
 
 An agent automation that finishes cleanly can auto-land. The run
-writes `[PASS]` and lands without a human step. A failed run does
-not land. It reports the failure and waits. This keeps routine
-passes quiet while failures still surface.
+writes `[PASS]` and lands without a human step. A failed or timed-out
+run does not land. When `notify_on_error` is enabled, it routes an
+operational alert through Main first (with bounded retries and a
+plain-English Attention Dock fallback if Main is down or retries run
+out). Agent runs that emit `[ESCALATE]` follow the same Main-first
+routing instead of blocking on a raw prompt. This keeps routine passes
+quiet while real failures still surface cleanly.
 
 ## Schedule a one-time message
 

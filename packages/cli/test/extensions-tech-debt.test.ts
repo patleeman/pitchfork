@@ -184,7 +184,6 @@ function createHarnessApi(opts: {
     emitLedgerTagged: () => {},
     emitQueueAutoForked: () => {},
     emitStatusBoardUpdated: () => {},
-    wakeAutomationFailure: async () => {},
     config: { defaultCwd: opts.dataDir },
   } as unknown as PitchforkRuntime;
 

@@ -1215,13 +1215,13 @@ rl.on("line", (line) => {
       await daemon.runtime.waitForThreads([revThread.id], 3000);
       expect(usedProviders).toContain("antigravity");
 
-      // C. Usage budgets + cumulative delta tracking + expired Wiki health -> all appear in GET /api/v1/inbox!
+      // C. Cumulative delta tracking (no double-counting) + usage budget routes through Main first.
       await client.runExtensionCommand!("usage", "usage", [
         "config",
         "--daily-tokens",
-        "1000",
+        "10000",
         "--warn-pct",
-        "50",
+        "80",
       ]);
       await client.sendMain("Trigger usage tracking");
       const usageSum = await client.runExtensionCommand!("usage", "usage", ["summary"]);
@@ -1230,6 +1230,21 @@ rl.on("line", (line) => {
         .totalTokens;
       // 2 turns (reviewer + main) * 1200 tokens each = 2400 (NOT double-counted as 3600!)
       expect(todayTotal).toBe(2400);
+
+      // Now lower the daily budget below current usage and trigger one more turn;
+      // the budget alert should wake Main first instead of posting a raw usage card straight to Inbox.
+      await client.runExtensionCommand!("usage", "usage", [
+        "config",
+        "--daily-tokens",
+        "1000",
+        "--warn-pct",
+        "50",
+      ]);
+      await client.sendMain("Exceed budget to wake Main");
+      const usageSumAfter = await client.runExtensionCommand!("usage", "usage", ["summary"]);
+      const todayAfter = (usageSumAfter.data as { todayTokens: { totalTokens: number } })
+        .todayTokens.totalTokens;
+      expect(todayAfter).toBeGreaterThanOrEqual(3600);
 
       // Seed an expired wiki node (`expires_at: 2020-01-01`)
       daemon.runtime.wiki.applyCommit(
@@ -1254,7 +1269,7 @@ rl.on("line", (line) => {
       const inboxJson = (await inboxResp.json()) as {
         canonicalItems: { sourceKind: string; title: string }[];
       };
-      expect(inboxJson.canonicalItems.some((i) => i.sourceKind === "usage")).toBe(true);
+      expect(inboxJson.canonicalItems.some((i) => i.sourceKind === "usage")).toBe(false);
       expect(
         daemon.runtime.wiki.lintNode(
           "/domains/temp-freeze.md",

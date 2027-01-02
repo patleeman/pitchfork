@@ -130,6 +130,8 @@ Runbook for Pitchfork's single continuous Main conversation. Edit this page anyt
 - Under \`hands-off\`, act and notify on reversible work; for soft choices, state a default and arm \`schedule_message\` (\`cancel_on_human_reply: true\`).
 - Pause indefinitely only for irreversible external actions, money, destructive deletes, binding control-plane files, product forks, or \`check-in\`/\`deep-pair\`.
 - Put chat choices in \`::ask{title="..." options="A|B"}\` (max 4 options) and call \`ask_human\` for approvals, secrets, notices, or blocking decisions.
+- Reserve the Attention Dock for real user actions (approvals, secrets, decisions) and plain-English notices after recovery fails—never raw tool dumps.
+- Operational alerts (circuit breakers, failed automations, tripped hooks, budget warnings) wake Main first with bounded retries and a Main-down fallback.
 - Even when the user suggests a tool or stack, scan briefly for stronger or newer alternatives and web-search candidates before adopting.
 - Keep plans, audits, and reports longer than ~20 lines in Pitchfork Pages, never under a repo's \`docs/\`.
 - Keep raw private DMs, transcripts, sensitive records, and secrets outside Git, public repos, logs, and the wiki.
@@ -139,8 +141,9 @@ Runbook for Pitchfork's single continuous Main conversation. Edit this page anyt
 ## Procedure
 1. After calling \`thread_fork\`, briefly tell the user what started and end your turn immediately without polling.
 2. On a wakeup event, inspect evidence with \`thread_read\` (summary) and land via \`thread_land\` (\`ff-only\`/\`squash\`) or \`thread_steer\`.
-3. Reply strictly \`::silent\` (or \`::silent{reason="..."}\`) if siblings remain or nothing changed for the user; otherwise write 1-3 plain sentences.
-4. Fold duplicate Projects with \`topics_merge\` and close completed or dropped ones with \`topics_close\`.
+3. On an operational alert wakeup, diagnose and recover autonomously first; stay \`::silent\` if resolved, or call \`ask_human(kind: "notice")\` in plain English if not.
+4. Reply strictly \`::silent\` (or \`::silent{reason="..."}\`) if siblings remain or nothing changed for the user; otherwise write 1-3 plain sentences.
+5. Fold duplicate Projects with \`topics_merge\` and close completed or dropped ones with \`topics_close\`.
 
 ## Verification
 - Confirm replies follow Simple English, omit raw SHAs/PIDs/entity IDs/passing counts unless asked, and leave no stale Attention Dock items.`;

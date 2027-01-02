@@ -13,7 +13,11 @@ import type {
   WakeTier,
 } from "@pitchfork/core";
 import type { ExtensionApi, PitchforkExtension } from "@pitchfork/runtime";
-import { deriveOwnedWikiScopes } from "@pitchfork/runtime";
+import {
+  deriveOwnedWikiScopes,
+  dispatchOperationalAlert,
+  redactOperationalText,
+} from "@pitchfork/runtime";
 import { nextCronTime, parseCronExpression } from "./cron.js";
 import { topicsStoreFor } from "./topics.js";
 
@@ -835,6 +839,7 @@ export function createAutomationsExtension(
         exitCode: number | null,
         stdout: string,
         stderr: string,
+        options?: { readonly forceAlert?: boolean },
       ): AutomationRunRecord => {
         runningIds.delete(auto.id);
         const endedAt = new Date();
@@ -884,23 +889,33 @@ export function createAutomationsExtension(
           return syntheticRun;
         }
 
-        if ((status === "failed" || status === "timed_out") && auto.notifyOnError) {
-          const errPreview = (stderr || stdout || `exit ${String(exitCode)}`).trim().slice(0, 300);
-          void api.runtime
-            .askHuman(
-              { ownerId: "main", role: "supervisor", ownedWikiScopes: ["/"] },
-              {
-                kind: "notice",
-                title: `Automation '${auto.name}' ${status}`,
-                body: `Duration ${durationMs}ms: ${errPreview}`,
-                blocking: false,
-                urgent: true,
-                dedupeKey: `automation:${auto.id}:${status}`,
-                cooldownHours: 1,
-                metadata: { source: "automation", automationId: auto.id },
-              },
-            )
-            .catch(() => {});
+        if (
+          (status === "failed" || status === "timed_out") &&
+          (auto.notifyOnError || options?.forceAlert)
+        ) {
+          const errPreview = redactOperationalText(
+            (stderr || stdout || `exit ${String(exitCode)}`).trim(),
+            300,
+          );
+          dispatchOperationalAlert(api.runtime, {
+            key: `automation:${auto.id}:${status}`,
+            source: "automation",
+            threadId: "main",
+            severity: "urgent",
+            maxAttempts: 2,
+            title: `Automation '${auto.name}' ${status}`,
+            detail: `Automation '${auto.name}' (${auto.id}) ${status} after ${durationMs}ms: ${errPreview}`,
+            inspectHint: `Inspect recent runs for automation '${auto.name}' (${auto.id}), diagnose the failure or timeout, fix or pause it if needed.`,
+            humanTitle:
+              status === "timed_out"
+                ? `Scheduled job timed out: ${auto.name}`
+                : `Scheduled job failed: ${auto.name}`,
+            humanBody:
+              status === "timed_out"
+                ? `The "${auto.name}" automation ran past its time limit and was stopped. Open Automations to review the last run and adjust its timeout or schedule.`
+                : `The "${auto.name}" automation failed and could not be recovered automatically. Open Automations to review the last run, fix it, or pause it.`,
+            metadata: { automationId: auto.id, runId, status, durationMs },
+          });
         }
 
         notifyViewChanged();
@@ -963,7 +978,11 @@ export function createAutomationsExtension(
           role: "supervisor" as const,
           ownedWikiScopes: ["/"],
         };
-        const finish = (status: AutomationRunStatus, message: string): void => {
+        const finish = (
+          status: AutomationRunStatus,
+          message: string,
+          opts?: { readonly forceAlert?: boolean },
+        ): void => {
           const entry = pending.get(threadId);
           if (!entry) return;
           clearTimeout(entry.timer);
@@ -980,6 +999,7 @@ export function createAutomationsExtension(
             ok ? 0 : -1,
             ok ? message + "\n" + row.stdout : row.stdout,
             ok ? "" : message,
+            opts,
           );
         };
         const handleFeedDelivery = async (thread: ThreadRecord): Promise<void> => {
@@ -1012,23 +1032,23 @@ export function createAutomationsExtension(
             }
 
             if (hasEscalationMarker(finalText)) {
-              const preview = summarizeQuietUpdate(finalText, 240);
-              if (typeof api.runtime.askHuman === "function") {
-                await api.runtime
-                  .askHuman(mainCaller, {
-                    question: `[${auto.name}] ${preview}`,
-                    blocking: true,
-                  })
-                  .catch((err) => {
-                    console.warn(
-                      `[automations] askHuman escalation failed for ${auto.name}:`,
-                      err instanceof Error ? err.message : String(err),
-                    );
-                  });
-              }
-              if (typeof api.runtime.wakeAutomationFailure === "function") {
-                void api.runtime.wakeAutomationFailure(auto.name, preview);
-              }
+              const sanitizedPreview = redactOperationalText(
+                summarizeQuietUpdate(finalText, 240),
+                240,
+              );
+              dispatchOperationalAlert(api.runtime, {
+                key: `automation:${auto.id}:escalate`,
+                source: "automation",
+                threadId,
+                severity: "urgent",
+                maxAttempts: 1,
+                title: `Automation '${auto.name}' flagged an escalation`,
+                detail: sanitizedPreview,
+                inspectHint: `Inspect automation '${auto.name}' (${auto.id}) run ${row.id} and thread ${threadId}. Handle it autonomously if safe, or ask the user in plain Simple English.`,
+                humanTitle: `Automation needs attention: ${auto.name}`,
+                humanBody: `The "${auto.name}" automation flagged an item for review. Open Automations to inspect the latest run and decide what to do next.`,
+                metadata: { automationId: auto.id, runId: row.id, threadId },
+              });
               finish("succeeded", "[ESCALATE] Sent to Main");
               return;
             }
@@ -1062,10 +1082,7 @@ export function createAutomationsExtension(
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             handlingFeedThreads.delete(threadId);
-            finish("failed", `Quiet delivery failed for ${threadId}: ${msg}`);
-            if (typeof api.runtime.wakeAutomationFailure === "function") {
-              void api.runtime.wakeAutomationFailure(auto.name, msg);
-            }
+            finish("failed", `Quiet delivery failed for ${threadId}: ${msg}`, { forceAlert: true });
           }
         };
         const observe = (thread: ThreadRecord): void => {
@@ -1096,8 +1113,7 @@ export function createAutomationsExtension(
         if (current) observe(current);
         else {
           const error = `Missing worker ${threadId}`;
-          finish("failed", error);
-          void api.runtime.wakeAutomationFailure(auto.name, error);
+          finish("failed", error, { forceAlert: true });
         }
       };
 
@@ -1157,6 +1173,7 @@ export function createAutomationsExtension(
         let exitCode: number | null = null;
         let timedOut = false;
 
+        let forceFailureAlert = false;
         try {
           if (auto.mode === "agent") {
             const prompt = (auto.prompt ?? "").trim();
@@ -1330,13 +1347,17 @@ export function createAutomationsExtension(
             .slice(0, MAX_CAPTURED_OUTPUT_CHARS);
           status = "failed";
           exitCode = -1;
-          if (auto.mode === "agent") void api.runtime.wakeAutomationFailure(auto.name, stderr);
+          if (auto.mode === "agent") {
+            forceFailureAlert = true;
+          }
         } finally {
           // Immediately revoke the ephemeral MCP token once the script finishes.
           if (mcpToken) api.revokeToken(mcpToken);
         }
 
-        return finishRun(auto, runId, trigger, startedIso, status, exitCode, stdout, stderr);
+        return finishRun(auto, runId, trigger, startedIso, status, exitCode, stdout, stderr, {
+          forceAlert: forceFailureAlert,
+        });
       };
 
       // -----------------------------------------------------------------------
@@ -1365,13 +1386,9 @@ export function createAutomationsExtension(
                 "failed",
                 null,
                 row.stdout,
-                row.stderr + "\n[daemon restarted]",
+                row.stderr + "\n[daemon restarted before fork publication]",
+                { forceAlert: auto.mode === "agent" },
               );
-              if (auto.mode === "agent")
-                void api.runtime.wakeAutomationFailure(
-                  auto.name,
-                  "Daemon restarted before fork publication",
-                );
             }
           }
           tickTimer = setInterval(() => {

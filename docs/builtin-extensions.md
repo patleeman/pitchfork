@@ -105,7 +105,7 @@ Registration order matters in two places: `account-pool` registers before `provi
 - **`keep-awake`** — Keep the host awake while active Pitchfork turns are running.
   - **MCP:** None · **CLI:** `fk keep-awake`
   - **Surfaces:** View `main` with `toggle` action; background service.
-- **`reconciler`** — Real-time thrash circuit breaker, test-gaming guard, waitpoint expiry, and urgent worker-failure debouncing.
+- **`reconciler`** — Real-time thrash circuit breaker, test-gaming guard, waitpoint expiry, and urgent worker-failure debouncing (routes breaker, failure, and hop-cap alerts through Main first with plain-English fallback notices).
   - **MCP:** None · **CLI:** None
   - **Surfaces:** Hook `thread.before_land`; background service. See [Verification](verification.md).
 - **`triage`** — Project tagging with continuity, post-hoc tag repair, and turn-level wiki hinting via llmgw SystemOne (`jev-1.14`) with decision fallback.

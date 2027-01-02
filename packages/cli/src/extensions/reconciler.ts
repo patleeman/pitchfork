@@ -2,8 +2,10 @@ import crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { ThreadRecord } from "@pitchfork/core";
 import {
+  dispatchOperationalAlert,
   type ExtensionApi,
   type PitchforkExtension,
+  resolveOperationalAlert,
   scanTestGamingDiff,
   ThrashDetector,
 } from "@pitchfork/runtime";
@@ -129,6 +131,13 @@ export class ReconcilerStateStore {
       .map((c) => String((c as Record<string, unknown>).name));
     if (!triggerCols.includes("last_digest")) {
       this.#db.exec("ALTER TABLE trigger_state ADD COLUMN last_digest TEXT");
+    }
+    const breakerCols = this.#db
+      .prepare("PRAGMA table_info(breaker_notices)")
+      .all()
+      .map((c) => String((c as Record<string, unknown>).name));
+    if (!breakerCols.includes("routed_at")) {
+      this.#db.exec("ALTER TABLE breaker_notices ADD COLUMN routed_at TEXT");
     }
   }
 
@@ -361,7 +370,11 @@ export class ReconcilerStateStore {
     return id;
   }
 
-  listOpenBreakerNotices(): Array<{
+  markBreakerNoticeRouted(id: string, nowIso: string): void {
+    this.#db.prepare("UPDATE breaker_notices SET routed_at = ? WHERE id = ?").run(nowIso, id);
+  }
+
+  listOpenBreakerNotices(options?: { readonly unroutedOnly?: boolean }): Array<{
     id: string;
     threadId?: string;
     topicId?: string;
@@ -369,10 +382,12 @@ export class ReconcilerStateStore {
     title: string;
     body: string;
     createdAt: string;
+    routedAt?: string;
   }> {
-    const rows = this.#db
-      .prepare("SELECT * FROM breaker_notices WHERE dismissed = 0 ORDER BY created_at DESC")
-      .all() as Record<string, unknown>[];
+    const sql = options?.unroutedOnly
+      ? "SELECT * FROM breaker_notices WHERE dismissed = 0 AND routed_at IS NULL ORDER BY created_at DESC"
+      : "SELECT * FROM breaker_notices WHERE dismissed = 0 ORDER BY created_at DESC";
+    const rows = this.#db.prepare(sql).all() as Record<string, unknown>[];
     return rows.map((r) => ({
       id: String(r.id),
       severity: r.severity === "urgent" ? "urgent" : "warn",
@@ -381,6 +396,7 @@ export class ReconcilerStateStore {
       createdAt: String(r.created_at),
       ...(typeof r.thread_id === "string" ? { threadId: r.thread_id } : {}),
       ...(typeof r.topic_id === "string" ? { topicId: r.topic_id } : {}),
+      ...(typeof r.routed_at === "string" ? { routedAt: r.routed_at } : {}),
     }));
   }
 
@@ -603,21 +619,41 @@ export function createReconcilerExtension(options?: {
             body: `${detail}\n${statusLine}`,
             nowIso,
           });
-          api.runtime.createAttention({
-            kind: "notice",
+          const routed = dispatchOperationalAlert(api.runtime, {
+            key: `breaker:${thread.id}`,
             source: "reconciler",
             threadId: thread.id,
             ...(topicId ? { topicId } : {}),
+            severity: "urgent",
+            maxAttempts: 2,
             title: suspended
               ? `Circuit breaker halted: ${thread.title}`
               : `Circuit breaker could not suspend: ${thread.title}`,
-            body: `${detail}\n${statusLine}`,
-            action: { label: "Retry", kind: "retry_thread", target: thread.id },
-            blocking: false,
-            urgent: true,
-            dedupeKey: `breaker:${thread.id}`,
+            detail: `${detail}\n${statusLine}`,
+            inspectHint: suspended
+              ? `Inspect worker ${thread.id} via thread_read, diagnose the repeated failure, then steer/retry or discard it.`
+              : `Worker ${thread.id} could not be suspended automatically. Inspect and stop it manually.`,
+            humanTitle: suspended
+              ? `Worker paused after repeated errors: ${thread.title}`
+              : `Could not pause stuck worker: ${thread.title}`,
+            humanBody: suspended
+              ? `The background task "${thread.title}" hit the same error repeatedly, so Pitchfork paused it to stop it from looping. Open the task to inspect what went wrong, or retry it once fixed.`
+              : `The background task "${thread.title}" kept hitting errors and Pitchfork could not pause it automatically. Open the task and stop it manually so it does not keep failing.`,
+            ...(suspended
+              ? {
+                  fallbackAction: {
+                    label: "Retry",
+                    kind: "retry_thread" as const,
+                    target: thread.id,
+                  },
+                }
+              : {}),
             legacyRef: `brk:${noticeId}`,
+            nowMs: nowFn().getTime(),
           });
+          if (routed.status === "woke_main" || routed.status === "escalated_to_human") {
+            state.markBreakerNoticeRouted(noticeId, nowIso);
+          }
         }
         api.runtime.inboxChanged();
       };
@@ -660,6 +696,8 @@ export function createReconcilerExtension(options?: {
           if (t.status === "landed" || t.status === "discarded") {
             thrash.clear(t.id);
             state.dismissBreakerNoticesForThread(t.id);
+            resolveOperationalAlert(api.runtime, `breaker:${t.id}`);
+            resolveOperationalAlert(api.runtime, `reconciler_failed:${t.id}`);
             return;
           }
           if (t.status === "failed") {
@@ -678,18 +716,24 @@ export function createReconcilerExtension(options?: {
                   body: "Auto-retry suppressed to prevent failure loops.",
                   nowIso: now.toISOString(),
                 });
-                api.runtime.createAttention({
-                  kind: "notice",
+                const routed = dispatchOperationalAlert(api.runtime, {
+                  key: `reconciler_failed:${t.id}`,
                   source: "reconciler",
                   threadId: t.id,
                   ...(topicId ? { topicId } : {}),
+                  severity: "urgent",
+                  maxAttempts: 1,
                   title: `Reconciler worker failed: ${t.title}`,
-                  body: "Auto-retry suppressed to prevent failure loops.",
-                  blocking: false,
-                  urgent: true,
-                  dedupeKey: `reconciler_failed:${t.id}`,
+                  detail: `Background reconciler worker ${t.id} failed. Auto-retry is suppressed to prevent failure loops.`,
+                  inspectHint: `Inspect ${t.id} with thread_read to see why it failed; do not auto-retry without fixing the root cause.`,
+                  humanTitle: `Background maintenance task failed: ${t.title}`,
+                  humanBody: `The background task "${t.title}" failed, and automatic retries were stopped to avoid looping. Open the task if you want to check what happened or run it again.`,
                   legacyRef: `brk:${noticeId}`,
+                  nowMs,
                 });
+                if (routed.status === "woke_main" || routed.status === "escalated_to_human") {
+                  state.markBreakerNoticeRouted(noticeId, now.toISOString());
+                }
                 api.runtime.inboxChanged();
               }
               return;
@@ -743,29 +787,38 @@ export function createReconcilerExtension(options?: {
               body,
               nowIso: nowFn().toISOString(),
             });
-            api.runtime.createAttention({
-              kind: "notice",
+            const routed = dispatchOperationalAlert(api.runtime, {
+              key: extractedThread
+                ? `breaker:${extractedThread.id}`
+                : `breaker_hop_cap:${context.key}`,
               source: "reconciler",
               threadId: extractedThread ? extractedThread.id : "main",
               ...(context.topicId ? { topicId: context.topicId } : {}),
+              severity: "urgent",
+              maxAttempts: 1,
               title,
-              body,
+              detail: body,
+              inspectHint: `Check the usage budget or hop limit for '${context.key}' and stop or resolve any stuck worker before retrying.`,
+              humanTitle: extractedThread
+                ? `Automatic retries paused: ${extractedThread.title}`
+                : "Automatic retries paused at safety limit",
+              humanBody:
+                "Pitchfork paused automatic recovery because it reached its retry or token budget limit. Check Usage settings or the task before starting more retries.",
               ...(extractedThread
                 ? {
-                    action: {
+                    fallbackAction: {
                       label: "Retry",
                       kind: "retry_thread" as const,
                       target: extractedThread.id,
                     },
                   }
                 : {}),
-              blocking: false,
-              urgent: true,
-              dedupeKey: extractedThread
-                ? `breaker:${extractedThread.id}`
-                : `breaker_hop_cap:${context.key}`,
               legacyRef: `brk:${noticeId}`,
+              nowMs: nowFn().getTime(),
             });
+            if (routed.status === "woke_main" || routed.status === "escalated_to_human") {
+              state.markBreakerNoticeRouted(noticeId, nowFn().toISOString());
+            }
             api.runtime.inboxChanged();
             return;
           }
@@ -886,8 +939,8 @@ export function createReconcilerExtension(options?: {
       api.registerService({
         start() {
           reconcilerControllers.set(api.runtime, controller);
-          // One-time startup migration: copy open legacy breaker_notices into attention_items.
-          for (const n of state.listOpenBreakerNotices()) {
+          // Dismiss sealed-thread legacy breaker notices and safely route any unrouted open rows through Main first.
+          for (const n of state.listOpenBreakerNotices({ unroutedOnly: true })) {
             const embeddedTid =
               n.threadId ?? /\b(thr_[0-9A-HJKMNP-TV-Z]{26})\b/.exec(n.title)?.[1] ?? undefined;
             const thread = embeddedTid
@@ -898,21 +951,38 @@ export function createReconcilerExtension(options?: {
               continue;
             }
             const hasThread = thread !== null;
-            api.runtime.createAttention({
-              kind: "notice",
+            const routed = dispatchOperationalAlert(api.runtime, {
+              key: hasThread ? `breaker:${thread.id}` : `breaker:${n.id}`,
               source: "reconciler",
               threadId: hasThread ? thread.id : "main",
               ...(n.topicId ? { topicId: n.topicId } : {}),
+              severity: n.severity,
+              maxAttempts: 1,
               title: n.title,
-              body: n.body,
+              detail: n.body,
+              inspectHint: hasThread
+                ? `Inspect worker ${thread.id} via thread_read and decide whether to resume, retry, or discard it.`
+                : "Review this legacy circuit-breaker notice and verify whether the underlying issue is still active.",
+              humanTitle: hasThread
+                ? `Worker paused after repeated errors: ${thread.title}`
+                : "Background task needs review",
+              humanBody:
+                "A background task stopped before Pitchfork restarted. Open it to check what happened or retry once ready.",
               ...(hasThread
-                ? { action: { label: "Retry", kind: "retry_thread" as const, target: thread.id } }
+                ? {
+                    fallbackAction: {
+                      label: "Retry",
+                      kind: "retry_thread" as const,
+                      target: thread.id,
+                    },
+                  }
                 : {}),
-              blocking: false,
-              urgent: n.severity === "urgent",
-              dedupeKey: hasThread ? `breaker:${thread.id}` : `breaker:${n.id}`,
               legacyRef: `brk:${n.id}`,
+              nowMs: nowFn().getTime(),
             });
+            if (routed.status === "woke_main" || routed.status === "escalated_to_human") {
+              state.markBreakerNoticeRouted(n.id, nowFn().toISOString());
+            }
           }
           timer = setInterval(() => {
             void runSweep().catch(() => {});

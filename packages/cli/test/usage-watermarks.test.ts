@@ -63,6 +63,8 @@ function mountUsageExtension(options: {
   allSegments?: Map<string, ActiveSegStub>;
   enableGetSegment?: boolean;
   initialSettings?: Record<string, unknown>;
+  routeOperationalAlert?: (...args: unknown[]) => unknown;
+  createAttention?: (...args: unknown[]) => unknown;
 }) {
   const db = new DatabaseSync(options.dbPath);
   const listeners: Array<(event: RuntimeEvent) => void> = [];
@@ -87,11 +89,22 @@ function mountUsageExtension(options: {
     };
   }
 
+  const routeOperationalAlert =
+    options.routeOperationalAlert ??
+    vi.fn(() => ({
+      status: "woke_main" as const,
+      reason: "main_woken" as const,
+      attempts: 1,
+    }));
+  const createAttention = options.createAttention ?? vi.fn();
+
   const runtimeStub = {
     config: { defaultProvider: options.defaultProvider ?? "antigravity" },
     store: {
       ledger: ledgerStub,
     },
+    routeOperationalAlert,
+    createAttention,
   };
 
   const api = {
@@ -1307,6 +1320,103 @@ describe("usage extension persistent segment watermarks", () => {
       warnSpy.mockRestore();
       vi.restoreAllMocks();
       instance.close();
+    }
+  });
+
+  it("routes budget warnings through Main first, migrates unrouted legacy rows once, and does not wedge open scope keys", () => {
+    const dbPath = createTempDbPath();
+    const routeOperationalAlert = vi.fn(() => ({
+      status: "woke_main" as const,
+      reason: "main_woken" as const,
+      attempts: 1,
+    }));
+    const createAttention = vi.fn();
+    const seg: ActiveSegStub = {
+      id: "seg_budget_1",
+      provider: "antigravity",
+      model: "gemini-4-neon-high",
+      nativeSessionId: "agy_budget_1",
+      startedAt: "2027-01-02T10:00:00.000Z",
+    };
+    const instance = mountUsageExtension({
+      dbPath,
+      segments: new Map([["main", seg]]),
+      initialSettings: { dailyTokenBudget: 100, warnPercent: 80 },
+      routeOperationalAlert,
+      createAttention,
+    });
+    try {
+      instance.emit({
+        type: "usage",
+        ownerId: "main",
+        cumulativeSegment: seg.id,
+        total: { inputTokens: 100, outputTokens: 20, cachedInputTokens: 0 },
+      });
+      expect(routeOperationalAlert).toHaveBeenCalledTimes(1);
+      expect(routeOperationalAlert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          source: "usage",
+          maxAttempts: 1,
+          humanTitle: "Daily token budget reached",
+        }),
+      );
+      expect(createAttention).not.toHaveBeenCalled();
+
+      // Subsequent events for the same open scope_key MUST still reach the router (never wedged!).
+      instance.emit({
+        type: "usage",
+        ownerId: "main",
+        cumulativeSegment: seg.id,
+        total: { inputTokens: 140, outputTokens: 20, cachedInputTokens: 0 },
+      });
+      expect(routeOperationalAlert).toHaveBeenCalledTimes(2);
+    } finally {
+      instance.close();
+    }
+
+    // Simulate a pre-upgrade unrouted open row: startup migrates it through Main-first router ONCE,
+    // never calls raw createAttention, and a subsequent restart does NOT re-route it.
+    const rawDb = new DatabaseSync(dbPath);
+    rawDb.prepare("UPDATE usage_notices SET routed_at = NULL").run();
+    rawDb.close();
+
+    const routeAfterRestart = vi.fn(() => ({
+      status: "woke_main" as const,
+      reason: "main_woken" as const,
+      attempts: 1,
+    }));
+    const createAttentionAfterRestart = vi.fn();
+    const restarted = mountUsageExtension({
+      dbPath,
+      segments: new Map([["main", seg]]),
+      initialSettings: { dailyTokenBudget: 100, warnPercent: 80 },
+      routeOperationalAlert: routeAfterRestart,
+      createAttention: createAttentionAfterRestart,
+    });
+    try {
+      expect(createAttentionAfterRestart).not.toHaveBeenCalled();
+      expect(routeAfterRestart).toHaveBeenCalledTimes(1);
+    } finally {
+      restarted.close();
+    }
+
+    const routeThirdStart = vi.fn(() => ({
+      status: "woke_main" as const,
+      reason: "main_woken" as const,
+      attempts: 1,
+    }));
+    const thirdStart = mountUsageExtension({
+      dbPath,
+      segments: new Map([["main", seg]]),
+      initialSettings: { dailyTokenBudget: 100, warnPercent: 80 },
+      routeOperationalAlert: routeThirdStart,
+      createAttention: createAttentionAfterRestart,
+    });
+    try {
+      expect(createAttentionAfterRestart).not.toHaveBeenCalled();
+      expect(routeThirdStart).not.toHaveBeenCalled();
+    } finally {
+      thirdStart.close();
     }
   });
 });
