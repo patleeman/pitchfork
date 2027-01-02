@@ -16,6 +16,7 @@ import {
   type DecisionModelProviderConfig,
   type DecisionRequest,
   type DecisionResponse,
+  parseAskDirective,
 } from "@pitchfork/core";
 import {
   createBuiltInDecisionProviders,
@@ -447,6 +448,7 @@ export interface PreDispatchAutoForkInput {
   readonly replyToEntryId?: string;
   readonly quotedText?: string;
   readonly topicId?: string;
+  readonly replyToAttentionId?: string;
   readonly forceBusy?: boolean;
 }
 
@@ -583,19 +585,107 @@ export interface AttentionBackstopResult {
   readonly title: string;
 }
 
-function extractBackstopTitle(text: string): string {
-  const flat = text
-    .replace(/```[\s\S]*?```/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  const sentences = flat.match(/[^.!?]+[.!?]+/g) ?? [];
-  for (let i = sentences.length - 1; i >= 0; i--) {
-    const s = sentences[i]!.trim();
-    if (s.endsWith("?") && s.length >= 8) {
-      return s.length <= 120 ? s : `${s.slice(0, 117).trimEnd()}…`;
+const NON_QUESTION_OFFER_OR_STATUS_RE =
+  /\b(?:still running in the background|working on it (?:in the background|now)|say the word if|let me know if|feel free to|ping me if|just let me know)\b/i;
+const BROKEN_BACKSTOP_FRAGMENT_RE = /^(?:[a-z0-9]{1,8}[`'")\]]+[\s,.;:?—–-]|[`'")\]])/;
+
+function stripFencedCodeBlocks(text: string): string {
+  const lines = text.split(/\r?\n/);
+  const out: string[] = [];
+  let fenceChar: "`" | "~" | null = null;
+  let fenceLen = 0;
+  for (const line of lines) {
+    const match = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (fenceChar === null) {
+      if (match) {
+        const token = match[1]!;
+        fenceChar = token[0] === "~" ? "~" : "`";
+        fenceLen = token.length;
+        continue;
+      }
+      out.push(line);
+    } else if (match) {
+      const token = match[1]!;
+      if (
+        token[0] === fenceChar &&
+        token.length >= fenceLen &&
+        line.trim().slice(token.length).trim().length === 0
+      ) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
     }
   }
-  const candidate = sentences[sentences.length - 1]?.trim() || flat;
+  return out.join("\n");
+}
+
+function splitProtectedSentences(text: string): string[] {
+  const withoutFences = stripFencedCodeBlocks(text);
+  const placeholders: string[] = [];
+  const stash = (value: string): string => {
+    const idx = placeholders.length;
+    placeholders.push(value);
+    return `\uE000${idx}\uE001`;
+  };
+  const restore = (value: string): string =>
+    value.replace(/\uE000(\d+)\uE001/g, (_, idx: string) => placeholders[Number(idx)] ?? "");
+
+  const lines = withoutFences.split(/\r?\n/);
+  const sentences: string[] = [];
+  for (const rawLine of lines) {
+    const trimmedLine = rawLine.trim();
+    if (!trimmedLine || trimmedLine.startsWith(">")) continue;
+    const strippedLine = trimmedLine.replace(/^#{1,6}\s+/, "").replace(/^(?:[-*+]|\d+\.)\s+/, "");
+
+    // Protect inline code spans, URLs (keeping trailing sentence punctuation outside),
+    // abbreviations, versions, domains/filenames, and ellipses.
+    const protectedLine = strippedLine
+      .replace(/`[^`]+`/g, stash)
+      .replace(/https?:\/\/[^\s)>"']+/gi, (rawUrl) => {
+        const trail = /[.,!?;:]+$/.exec(rawUrl);
+        if (!trail) return stash(rawUrl);
+        const urlBody = rawUrl.slice(0, -trail[0].length);
+        return urlBody ? `${stash(urlBody)}${trail[0]}` : rawUrl;
+      })
+      .replace(/\b(?:e\.g|i\.e|vs|etc|cf|mr|mrs|ms|dr|prof)\./gi, stash)
+      .replace(/\bv?\d+(?:\.\d+)+/gi, stash)
+      .replace(/\b[a-z0-9][a-z0-9_-]*(?:\.[a-z0-9][a-z0-9_-]*)+\b/gi, stash)
+      .replace(/\.{2,}/g, stash);
+
+    const parts = protectedLine.match(/[^.!?]+[.!?]+(?=\s|$)|[^.!?]+$/g) ?? [];
+    for (const part of parts) {
+      const restored = restore(part).replace(/\s+/g, " ").trim();
+      if (restored) sentences.push(restored);
+    }
+  }
+  return sentences;
+}
+
+/**
+ * Extracts a genuine, coherent unanswered question directed at the user from a Main reply.
+ * Returns `null` when the reply only contains status lines, casual offers, fragments, or no question.
+ */
+export function extractBackstopQuestion(text: string): string | null {
+  if (!text.trim()) return null;
+  if (parseAskDirective(text).asks.length > 0) return null;
+  const sentences = splitProtectedSentences(text);
+  for (let i = sentences.length - 1; i >= 0; i--) {
+    const candidate = sentences[i]!.replace(/^\*{1,2}|\*{1,2}$/g, "").trim();
+    if (!candidate.endsWith("?")) continue;
+    if (candidate.length < 15) continue;
+    if (candidate.split(/\s+/).filter(Boolean).length < 3) continue;
+    if (BROKEN_BACKSTOP_FRAGMENT_RE.test(candidate)) continue;
+    if (NON_QUESTION_OFFER_OR_STATUS_RE.test(candidate)) continue;
+    return candidate.length <= 120 ? candidate : `${candidate.slice(0, 118).trimEnd()}…?`;
+  }
+  return null;
+}
+
+function extractBackstopTitle(text: string): string {
+  const question = extractBackstopQuestion(text);
+  if (question) return question;
+  const sentences = splitProtectedSentences(text);
+  const candidate = sentences[sentences.length - 1]?.trim() || text.replace(/\s+/g, " ").trim();
   return candidate.length <= 120 ? candidate : `${candidate.slice(0, 117).trimEnd()}…`;
 }
 
@@ -647,15 +737,21 @@ export async function runAttentionBackstopCheck(params: {
   const urgAnswer = res.response.answers["is_urgent"];
   const attentionConfidence = attAnswer?.type === "noul" ? attAnswer.noul : 0;
   const urgentConfidence = urgAnswer?.type === "noul" ? urgAnswer.noul : 0;
-  const needsAttention = attentionConfidence >= ATTENTION_BACKSTOP_MIN_CONFIDENCE;
   const isUrgent = urgentConfidence >= ATTENTION_BACKSTOP_URGENT_MIN_CONFIDENCE;
+  const hasExplicitAsk = parseAskDirective(trimmed).asks.length > 0;
+  const question = hasExplicitAsk ? null : extractBackstopQuestion(trimmed);
+  const needsAttention = isUrgent
+    ? attentionConfidence >= ATTENTION_BACKSTOP_MIN_CONFIDENCE
+    : !hasExplicitAsk &&
+      attentionConfidence >= ATTENTION_BACKSTOP_MIN_CONFIDENCE &&
+      question !== null;
   return {
     needsAttention,
     attentionConfidence,
     isUrgent,
     urgentConfidence,
     kind: isUrgent ? "notice" : "decision",
-    title: extractBackstopTitle(trimmed),
+    title: isUrgent ? extractBackstopTitle(trimmed) : (question ?? ""),
   };
 }
 
@@ -1286,6 +1382,9 @@ export function createTriageExtension(): PitchforkExtension {
             ...(input.replyToEntryId !== undefined ? { replyToEntryId: input.replyToEntryId } : {}),
             ...(input.quotedText !== undefined ? { quotedText: input.quotedText } : {}),
             ...(input.topicId !== undefined ? { topicId: input.topicId } : {}),
+            ...(input.replyToAttentionId !== undefined
+              ? { replyToAttentionId: input.replyToAttentionId }
+              : {}),
           });
           markSeqHandled(humanEntry.seq);
         } finally {
@@ -1744,6 +1843,7 @@ export function createTriageExtension(): PitchforkExtension {
           if (typeof api.runtime.setAttentionBackstopHandler === "function") {
             api.runtime.setAttentionBackstopHandler(async ({ entry, text, topicId }) => {
               if (stopped) return;
+              if (parseAskDirective(text).asks.length > 0) return;
               const cfg = getResolvedSettings();
               if (!isTriageActive(cfg)) return;
               const reg =
@@ -1777,39 +1877,49 @@ export function createTriageExtension(): PitchforkExtension {
                       ASYNC_TIMEOUT_MS,
                     )
                   : null;
-              const result = reg
-                ? {
-                    needsAttention:
-                      (reg.answers["needs_attention"]?.type === "noul"
-                        ? reg.answers["needs_attention"].noul
-                        : 0) >= ATTENTION_BACKSTOP_MIN_CONFIDENCE,
-                    attentionConfidence:
-                      reg.answers["needs_attention"]?.type === "noul"
-                        ? reg.answers["needs_attention"].noul
-                        : 0,
-                    isUrgent:
-                      (reg.answers["is_urgent"]?.type === "noul"
-                        ? reg.answers["is_urgent"].noul
-                        : 0) >= ATTENTION_BACKSTOP_URGENT_MIN_CONFIDENCE,
-                    urgentConfidence:
-                      reg.answers["is_urgent"]?.type === "noul" ? reg.answers["is_urgent"].noul : 0,
-                    kind: "decision" as const,
-                    title: extractBackstopTitle(text),
-                  }
-                : null;
-              if (stopped || !result || (!result.needsAttention && !result.isUrgent)) return;
+              if (stopped || !reg) return;
+              const attScore =
+                reg.answers["needs_attention"]?.type === "noul"
+                  ? reg.answers["needs_attention"].noul
+                  : 0;
+              const urgScore =
+                reg.answers["is_urgent"]?.type === "noul" ? reg.answers["is_urgent"].noul : 0;
+              const isUrgent = urgScore >= ATTENTION_BACKSTOP_URGENT_MIN_CONFIDENCE;
+              const question = extractBackstopQuestion(text);
+              const createDecision =
+                !isUrgent && attScore >= ATTENTION_BACKSTOP_MIN_CONFIDENCE && question !== null;
+              if (!isUrgent && !createDecision) return;
+              // Guard against late async insertion after a non-Discuss human reply arrived.
+              if (createDecision) {
+                const latestSeq = api.runtime.store.ledger.getLatestSeq();
+                if (latestSeq > entry.seq) {
+                  const laterMessages = api.runtime.store.ledger.readRange({
+                    afterSeq: entry.seq,
+                    kinds: ["message"],
+                    limit: latestSeq - entry.seq,
+                  });
+                  const humanReplied = laterMessages.some(
+                    (e) =>
+                      e.kind === "message" &&
+                      e.role === "human" &&
+                      e.actor === "human" &&
+                      !e.replyToAttentionId,
+                  );
+                  if (humanReplied) return;
+                }
+              }
               api.runtime.createAttention({
-                kind: result.isUrgent && !result.needsAttention ? "notice" : result.kind,
+                kind: isUrgent ? "notice" : "decision",
                 source: "auto_detect",
                 threadId: "main",
                 anchorEntryId: entry.id,
                 anchorEntrySeq: entry.seq,
                 ...(topicId ? { topicId } : {}),
-                title: result.title,
+                title: isUrgent ? extractBackstopTitle(text) : question!,
                 body: "",
                 options: null,
                 blocking: false,
-                urgent: result.isUrgent,
+                urgent: isUrgent,
               });
             });
           }

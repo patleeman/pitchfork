@@ -383,6 +383,17 @@ export class ReconcilerStateStore {
       ...(typeof r.topic_id === "string" ? { topicId: r.topic_id } : {}),
     }));
   }
+
+  dismissBreakerNoticesForThread(threadId: string): number {
+    const res = this.#db
+      .prepare("UPDATE breaker_notices SET dismissed = 1 WHERE thread_id = ? AND dismissed = 0")
+      .run(threadId);
+    return Number(res.changes ?? 0);
+  }
+
+  dismissBreakerNotice(id: string): void {
+    this.#db.prepare("UPDATE breaker_notices SET dismissed = 1 WHERE id = ?").run(id);
+  }
 }
 
 export interface ReconcilerSettings {
@@ -648,6 +659,7 @@ export function createReconcilerExtension(options?: {
           const t = event.thread;
           if (t.status === "landed" || t.status === "discarded") {
             thrash.clear(t.id);
+            state.dismissBreakerNoticesForThread(t.id);
             return;
           }
           if (t.status === "failed") {
@@ -711,12 +723,48 @@ export function createReconcilerExtension(options?: {
         if (guard) {
           const check = guard.checkAutoBudget(undefined, currentHops);
           if (!check.allowed) {
-            state.recordBreakerNotice({
+            const keyMatch = /\b(thr_[0-9A-HJKMNP-TV-Z]{26})\b/.exec(context.key);
+            const extractedThread = keyMatch
+              ? api.runtime.store.ledger.getThread(keyMatch[1] as never)
+              : null;
+            if (
+              extractedThread &&
+              (extractedThread.status === "landed" || extractedThread.status === "discarded")
+            ) {
+              return;
+            }
+            const body = check.reason ?? "Automated token budget or hop cap reached.";
+            const title = `Reconciler budget/hop cap reached: ${context.key}`;
+            const noticeId = state.recordBreakerNotice({
+              ...(extractedThread ? { threadId: extractedThread.id } : {}),
               ...(context.topicId ? { topicId: context.topicId } : {}),
               severity: "urgent",
-              title: `Reconciler budget/hop cap reached: ${context.key}`,
-              body: check.reason ?? "Automated token budget or hop cap reached.",
+              title,
+              body,
               nowIso: nowFn().toISOString(),
+            });
+            api.runtime.createAttention({
+              kind: "notice",
+              source: "reconciler",
+              threadId: extractedThread ? extractedThread.id : "main",
+              ...(context.topicId ? { topicId: context.topicId } : {}),
+              title,
+              body,
+              ...(extractedThread
+                ? {
+                    action: {
+                      label: "Retry",
+                      kind: "retry_thread" as const,
+                      target: extractedThread.id,
+                    },
+                  }
+                : {}),
+              blocking: false,
+              urgent: true,
+              dedupeKey: extractedThread
+                ? `breaker:${extractedThread.id}`
+                : `breaker_hop_cap:${context.key}`,
+              legacyRef: `brk:${noticeId}`,
             });
             api.runtime.inboxChanged();
             return;
@@ -840,21 +888,29 @@ export function createReconcilerExtension(options?: {
           reconcilerControllers.set(api.runtime, controller);
           // One-time startup migration: copy open legacy breaker_notices into attention_items.
           for (const n of state.listOpenBreakerNotices()) {
-            const hasThread =
-              n.threadId && api.runtime.store.ledger.getThread(n.threadId as never) !== null;
+            const embeddedTid =
+              n.threadId ?? /\b(thr_[0-9A-HJKMNP-TV-Z]{26})\b/.exec(n.title)?.[1] ?? undefined;
+            const thread = embeddedTid
+              ? api.runtime.store.ledger.getThread(embeddedTid as never)
+              : null;
+            if (thread && (thread.status === "landed" || thread.status === "discarded")) {
+              state.dismissBreakerNotice(n.id);
+              continue;
+            }
+            const hasThread = thread !== null;
             api.runtime.createAttention({
               kind: "notice",
               source: "reconciler",
-              threadId: hasThread ? (n.threadId as never) : "main",
+              threadId: hasThread ? thread.id : "main",
               ...(n.topicId ? { topicId: n.topicId } : {}),
               title: n.title,
               body: n.body,
-              ...(n.threadId
-                ? { action: { label: "Retry", kind: "retry_thread" as const, target: n.threadId } }
+              ...(hasThread
+                ? { action: { label: "Retry", kind: "retry_thread" as const, target: thread.id } }
                 : {}),
               blocking: false,
               urgent: n.severity === "urgent",
-              dedupeKey: `breaker:${n.threadId ?? n.id}`,
+              dedupeKey: hasThread ? `breaker:${thread.id}` : `breaker:${n.id}`,
               legacyRef: `brk:${n.id}`,
             });
           }

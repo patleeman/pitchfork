@@ -438,6 +438,8 @@ export interface SendMessageOptions extends ExecutionOptions {
   readonly replyToEntryId?: string;
   readonly quotedText?: string;
   readonly topicId?: string;
+  /** Tethered Discuss reply target; prevents auto-superseding chat decisions during this turn. */
+  readonly replyToAttentionId?: string;
 }
 
 interface SteerBarrierState {
@@ -1577,13 +1579,19 @@ export class PitchforkRuntime {
         ? options.topicId.trim()
         : undefined;
     const actor = options?.actor?.trim() || "human";
-    return this.#appendLedger(
+    const replyToAttentionId =
+      typeof options?.replyToAttentionId === "string" &&
+      options.replyToAttentionId.trim().length > 0
+        ? options.replyToAttentionId.trim()
+        : undefined;
+    const entry = this.#appendLedger(
       {
         kind: "message",
         role: "human",
         actor,
         text,
         ...(explicitTopicId !== undefined ? { topicId: explicitTopicId } : {}),
+        ...(replyToAttentionId !== undefined ? { replyToAttentionId } : {}),
         ...(quotedText !== undefined ? { quotedText } : {}),
         ...(validBlobs.length > 0 ? { attachmentBlobs: validBlobs } : {}),
         ...(replyToEntryId !== undefined
@@ -1592,6 +1600,13 @@ export class PitchforkRuntime {
       },
       explicitTopicId !== undefined ? { explicitTopicId } : undefined,
     );
+    if (actor === "human" && !replyToAttentionId) {
+      this.supersedeOpenChatDecisions({
+        beforeSeq: entry.seq,
+        reason: "Human replied in Main",
+      });
+    }
+    return entry;
   }
 
   emitExtensionUpdated(extensionId: string, viewId?: string): void {
@@ -2087,6 +2102,7 @@ export class PitchforkRuntime {
     }
 
     this.reconcileThreadInbox();
+    this.store.ledger.sweepStaleAttentionItems();
     // Manual claims are delivered directly to the caller. Automatic claims
     // require an immutable assistant entry carrying this specific claim ID.
     const ledger = this.store.ledger;
@@ -2532,6 +2548,8 @@ export class PitchforkRuntime {
         cleanText,
         ...(explicitTopicId !== undefined ? { topicId: explicitTopicId } : {}),
         askHumanCalledDuringTurn: this.#mainAskHumanCalledCount > askHumanCountAtStart,
+        skipSupersede:
+          Boolean(options?.replyToAttentionId) || (options?.actor?.trim() || "human") !== "human",
       });
 
       recordedReplySeq = assistantEntry.seq;
@@ -3845,6 +3863,7 @@ export class PitchforkRuntime {
     return this.#withSealing([thread], async () => {
       await this.#stopLiveSegment(thread.id, "release");
       this.#sealCurrentSegment(thread.id, "thread_sealed");
+      this.expireOpenNoticesForThread(thread.id, `Thread ${thread.id} acknowledged`);
       this.#cancelPendingOwnerWaits(thread.id, `Thread ${thread.id} acknowledged`);
       this.tokens.revokeOwner(thread.id);
       this.store.threadLogs.seal(thread.logPath);
@@ -4165,6 +4184,7 @@ export class PitchforkRuntime {
         : await runLandMergeSection();
 
     this.#sealCurrentSegment(thread.id, "thread_sealed");
+    this.expireOpenNoticesForThread(thread.id, `Thread ${thread.id} landed`);
     this.#cancelPendingOwnerWaits(thread.id, `Thread ${thread.id} landed`);
     this.tokens.revokeOwner(thread.id);
     this.store.threadLogs.seal(thread.logPath);
@@ -4305,6 +4325,7 @@ export class PitchforkRuntime {
       this.#emit({ type: "approval_resolved", approval: cancelled });
     }
     this.cancelOpenBlockingAttentionForThread(thread.id, `Thread ${thread.id} discarded`);
+    this.expireOpenNoticesForThread(thread.id, `Thread ${thread.id} discarded`);
 
     this.#cancelPendingOwnerWaits(thread.id, `Thread ${thread.id} discarded`);
     this.tokens.revokeOwner(thread.id);
@@ -4621,8 +4642,15 @@ export class PitchforkRuntime {
     readonly topicId?: string;
     readonly askHumanCalledDuringTurn: boolean;
     readonly skipBackstop?: boolean;
+    readonly skipSupersede?: boolean;
   }): void {
     if (params.asks.length > 0) {
+      if (!params.skipSupersede) {
+        this.supersedeOpenChatDecisions({
+          beforeSeq: params.entry.seq,
+          reason: "Superseded by newer Main question",
+        });
+      }
       for (const ask of params.asks) {
         const topicId = ask.topic ?? params.topicId;
         this.createAttention({
@@ -5247,6 +5275,48 @@ export class PitchforkRuntime {
         ...(item.urgent ? { urgent: true } : {}),
         summary: item.title,
         resolution: `Cancelled: ${reason}`,
+      });
+      this.#emitAttention("attention_resolved", item);
+    }
+  }
+
+  expireOpenNoticesForThread(threadId: ThreadId, reason: string): void {
+    const expiredItems = this.store.ledger.expireOpenNoticesForThread(threadId, reason);
+    for (const item of expiredItems) {
+      this.#appendLedger({
+        kind: "attention",
+        actor: "system",
+        attentionId: item.id,
+        attentionKind: item.kind,
+        threadId: item.threadKey,
+        ...(item.topicId ? { topicId: item.topicId } : {}),
+        status: "expired",
+        ...(item.urgent ? { urgent: true } : {}),
+        summary: item.title,
+        resolution: `Expired: ${reason}`,
+      });
+      this.#emitAttention("attention_resolved", item);
+    }
+  }
+
+  supersedeOpenChatDecisions(options?: {
+    readonly excludeId?: string;
+    readonly beforeSeq?: number;
+    readonly reason?: string;
+  }): void {
+    const expiredItems = this.store.ledger.supersedeOpenChatDecisions(options);
+    for (const item of expiredItems) {
+      this.#appendLedger({
+        kind: "attention",
+        actor: "system",
+        attentionId: item.id,
+        attentionKind: item.kind,
+        threadId: item.threadKey,
+        ...(item.topicId ? { topicId: item.topicId } : {}),
+        status: "expired",
+        ...(item.urgent ? { urgent: true } : {}),
+        summary: item.title,
+        resolution: `Expired: ${options?.reason ?? "Superseded by human reply"}`,
       });
       this.#emitAttention("attention_resolved", item);
     }
@@ -6419,6 +6489,7 @@ export class PitchforkRuntime {
             cleanText,
             askHumanCalledDuringTurn: false,
             skipBackstop: bundle !== undefined,
+            skipSupersede: true,
           });
         }
       }
@@ -6892,6 +6963,8 @@ export class PitchforkRuntime {
         ...(options?.topicId ? { topicId: options.topicId } : {}),
         askHumanCalledDuringTurn: this.#mainAskHumanCalledCount > askHumanCountAtStart,
         skipBackstop: isBareBuiltinSlashCommand(text, this.listInstalledSkills()),
+        skipSupersede:
+          Boolean(options?.replyToAttentionId) || (options?.actor?.trim() || "human") !== "human",
       });
       this.#maybeScheduleMainFailureWakeup(wakeupParams);
       return assistantEntry;

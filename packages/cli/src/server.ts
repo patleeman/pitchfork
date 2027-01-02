@@ -2802,6 +2802,7 @@ export async function startPitchforkDaemon(
         ...(replyToEntryId !== undefined ? { replyToEntryId } : {}),
         ...(quotedText !== undefined ? { quotedText } : {}),
         ...(topicId !== undefined ? { topicId } : {}),
+        ...(replyToAttentionId !== undefined ? { replyToAttentionId } : {}),
         ...(attachmentBlobs && attachmentBlobs.length > 0 ? { attachmentBlobs } : {}),
       };
 

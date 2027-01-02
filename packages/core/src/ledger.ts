@@ -98,6 +98,8 @@ export type LedgerEntryPayload =
       readonly visibility?: "normal" | "quiet";
       readonly quiet?: boolean;
       readonly topicId?: string;
+      /** Tethered Discuss target when this human message was sent from an attention card. */
+      readonly replyToAttentionId?: string;
       /** Deprecated historical field preserved solely for reading legacy ledger rows. */
       readonly proactivePill?: ProactiveMonologuePill;
       readonly monologueNotice?: MonologueNoticeMeta;

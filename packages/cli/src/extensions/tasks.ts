@@ -23,6 +23,7 @@ export interface EnqueueMessageInput {
   readonly reasoningLevel?: string;
   readonly attachmentBlobs?: readonly BlobHash[];
   readonly replyToEntryId?: string;
+  readonly replyToAttentionId?: string;
   readonly quotedText?: string;
   readonly held?: boolean;
   readonly groupId?: string;
@@ -107,6 +108,7 @@ export interface TaskMessageMeta {
   readonly model?: string;
   readonly reasoningLevel?: string;
   readonly replyToEntryId?: string;
+  readonly replyToAttentionId?: string;
   readonly quotedText?: string;
   readonly groupId?: string;
   readonly topicId?: string;
@@ -125,6 +127,7 @@ export interface QueuedMessageRecord {
   readonly model?: string;
   readonly reasoningLevel?: string;
   readonly replyToEntryId?: string;
+  readonly replyToAttentionId?: string;
   readonly quotedText?: string;
   readonly groupId?: string;
   readonly topicId?: string;
@@ -240,6 +243,10 @@ function parseMetaJson(raw: string | null | undefined): TaskMessageMeta {
       ...(typeof rec["replyToEntryId"] === "string" && rec["replyToEntryId"].trim().length > 0
         ? { replyToEntryId: rec["replyToEntryId"].trim() }
         : {}),
+      ...(typeof rec["replyToAttentionId"] === "string" &&
+      rec["replyToAttentionId"].trim().length > 0
+        ? { replyToAttentionId: rec["replyToAttentionId"].trim() }
+        : {}),
       ...(typeof rec["quotedText"] === "string" && rec["quotedText"].trim().length > 0
         ? { quotedText: rec["quotedText"].trim().slice(0, 500) }
         : {}),
@@ -265,6 +272,9 @@ function sanitizeMeta(meta?: TaskMessageMeta): TaskMessageMeta {
     ...(meta.model !== undefined ? { model: meta.model } : {}),
     ...(meta.reasoningLevel !== undefined ? { reasoningLevel: meta.reasoningLevel } : {}),
     ...(meta.replyToEntryId !== undefined ? { replyToEntryId: meta.replyToEntryId } : {}),
+    ...(meta.replyToAttentionId !== undefined
+      ? { replyToAttentionId: meta.replyToAttentionId }
+      : {}),
     ...(meta.quotedText !== undefined ? { quotedText: meta.quotedText.slice(0, 500) } : {}),
     ...(meta.groupId !== undefined && meta.groupId.trim().length > 0
       ? { groupId: meta.groupId.trim().slice(0, 64) }
@@ -282,6 +292,9 @@ function extractMeta(item: QueuedMessageRecord): TaskMessageMeta {
     ...(item.model !== undefined ? { model: item.model } : {}),
     ...(item.reasoningLevel !== undefined ? { reasoningLevel: item.reasoningLevel } : {}),
     ...(item.replyToEntryId !== undefined ? { replyToEntryId: item.replyToEntryId } : {}),
+    ...(item.replyToAttentionId !== undefined
+      ? { replyToAttentionId: item.replyToAttentionId }
+      : {}),
     ...(item.quotedText !== undefined ? { quotedText: item.quotedText } : {}),
     ...(item.groupId !== undefined ? { groupId: item.groupId } : {}),
     ...(item.topicId !== undefined ? { topicId: item.topicId } : {}),
@@ -312,6 +325,9 @@ function hydrateQueued(r: RawQueuedRow): QueuedMessageRecord {
     ...(meta.model !== undefined ? { model: meta.model } : {}),
     ...(meta.reasoningLevel !== undefined ? { reasoningLevel: meta.reasoningLevel } : {}),
     ...(meta.replyToEntryId !== undefined ? { replyToEntryId: meta.replyToEntryId } : {}),
+    ...(meta.replyToAttentionId !== undefined
+      ? { replyToAttentionId: meta.replyToAttentionId }
+      : {}),
     ...(meta.quotedText !== undefined ? { quotedText: meta.quotedText } : {}),
     ...(meta.groupId !== undefined ? { groupId: meta.groupId } : {}),
     ...(meta.topicId !== undefined ? { topicId: meta.topicId } : {}),
@@ -329,6 +345,9 @@ function toQueuedMessageItem(item: QueuedMessageRecord): QueuedMessageItem {
     ...(item.reasoningLevel !== undefined ? { reasoningLevel: item.reasoningLevel } : {}),
     ...(item.attachments.length > 0 ? { attachments: item.attachments } : {}),
     ...(item.replyToEntryId !== undefined ? { replyToEntryId: item.replyToEntryId } : {}),
+    ...(item.replyToAttentionId !== undefined
+      ? { replyToAttentionId: item.replyToAttentionId }
+      : {}),
     ...(item.quotedText !== undefined ? { quotedText: item.quotedText } : {}),
     ...(item.held ? { held: true } : {}),
     ...(item.groupId !== undefined ? { groupId: item.groupId } : {}),
@@ -782,6 +801,7 @@ export function createTasksExtension(): PitchforkExtension {
         let model: string | undefined;
         let reasoningLevel: string | undefined;
         let replyToEntryId: string | undefined;
+        let replyToAttentionId: string | undefined;
         let quotedText: string | undefined;
         let topicId: string | undefined;
         for (const item of items) {
@@ -799,6 +819,9 @@ export function createTasksExtension(): PitchforkExtension {
           if (replyToEntryId === undefined && item.replyToEntryId !== undefined) {
             replyToEntryId = item.replyToEntryId;
           }
+          if (replyToAttentionId === undefined && item.replyToAttentionId !== undefined) {
+            replyToAttentionId = item.replyToAttentionId;
+          }
           if (quotedText === undefined && item.quotedText !== undefined) {
             quotedText = item.quotedText;
           }
@@ -814,6 +837,7 @@ export function createTasksExtension(): PitchforkExtension {
           model,
           reasoningLevel,
           replyToEntryId,
+          replyToAttentionId,
           quotedText,
           topicId,
         };
@@ -898,6 +922,9 @@ export function createTasksExtension(): PitchforkExtension {
           ...(merged.reasoningLevel !== undefined ? { reasoningLevel: merged.reasoningLevel } : {}),
           ...(merged.attachments.length > 0 ? { attachmentBlobs: merged.attachments } : {}),
           ...(merged.replyToEntryId !== undefined ? { replyToEntryId: merged.replyToEntryId } : {}),
+          ...(ownerId === "main" && merged.replyToAttentionId !== undefined
+            ? { replyToAttentionId: merged.replyToAttentionId }
+            : {}),
           ...(merged.quotedText !== undefined ? { quotedText: merged.quotedText } : {}),
           ...(ownerId === "main" && merged.topicId !== undefined
             ? { topicId: merged.topicId }
@@ -1378,6 +1405,9 @@ export function createTasksExtension(): PitchforkExtension {
                 : {}),
               ...(input.replyToEntryId !== undefined
                 ? { replyToEntryId: input.replyToEntryId }
+                : {}),
+              ...(input.replyToAttentionId !== undefined
+                ? { replyToAttentionId: input.replyToAttentionId }
                 : {}),
               ...(input.quotedText !== undefined ? { quotedText: input.quotedText } : {}),
               ...(input.groupId !== undefined ? { groupId: input.groupId } : {}),

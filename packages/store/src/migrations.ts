@@ -457,7 +457,248 @@ const MIGRATIONS: readonly Migration[] = [
         WHERE legacy_ref IS NOT NULL;
     `,
   },
+  {
+    version: 17,
+    name: "attention_queue_hygiene",
+    sql: `
+      DROP INDEX IF EXISTS idx_attention_open;
+      CREATE INDEX IF NOT EXISTS idx_attention_open
+        ON attention_items(
+          status,
+          (CASE WHEN kind IN ('approval', 'secret') OR blocking = 1 THEN 1 ELSE 0 END) DESC,
+          urgent DESC,
+          created_at DESC,
+          id DESC
+        )
+        WHERE status = 'open';
+    `,
+  },
 ];
+
+const THREAD_ID_RE = /\b(thr_[0-9A-HJKMNP-TV-Z]{26})\b/;
+const BROKEN_FRAGMENT_START_RE = /^(?:[a-z0-9]{1,8}[`'")\]]+[\s,.;:?—–-]|[`'")\]])/;
+
+function extractPayloadThreadId(payloadJson: string): string | null {
+  let payload: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(payloadJson);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      payload = parsed as Record<string, unknown>;
+    }
+  } catch {
+    return null;
+  }
+  const top = payload["threadId"];
+  if (typeof top === "string" && top.trim()) return top.trim();
+  const meta = payload["meta"];
+  if (meta && typeof meta === "object" && !Array.isArray(meta)) {
+    const nested = (meta as Record<string, unknown>)["threadId"];
+    if (typeof nested === "string" && nested.trim()) return nested.trim();
+  }
+  return null;
+}
+
+/**
+ * Idempotent cleanup sweep for stale, duplicate, and garbled open `attention_items`.
+ * Never expires open `approval`, `secret`, blocking items, active `automation` notices,
+ * or the single latest open `ask_directive` decision.
+ */
+export function sweepStaleAttentionRows(db: DatabaseSync, nowIso: string): number {
+  const expireStmt = db.prepare(`
+    UPDATE attention_items
+    SET status = 'expired',
+        resolution_json = ?,
+        updated_at = ?,
+        resolved_at = ?
+    WHERE id = ? AND status = 'open'
+  `);
+  const expire = (id: string, method: string, reason: string): number => {
+    const res = expireStmt.run(
+      JSON.stringify({ actor: "system", method, reason }),
+      nowIso,
+      nowIso,
+      id,
+    );
+    return Number(res.changes ?? 0);
+  };
+
+  let expired = 0;
+
+  // 1. Open non-blocking notices directly linked to landed/discarded threads.
+  const directSealed = db
+    .prepare(
+      `SELECT a.id FROM attention_items a
+       JOIN threads t ON t.id = a.thread_id
+       WHERE a.status = 'open'
+         AND a.kind = 'notice'
+         AND a.blocking = 0
+         AND t.status IN ('landed', 'discarded')`,
+    )
+    .all() as Array<{ id: string }>;
+  for (const row of directSealed) {
+    expired += expire(row.id, "thread_sealed_cleanup", "Linked thread is sealed");
+  }
+
+  // 2. Legacy backfilled inbox_items notices whose payload references a sealed thread.
+  const threadStatusStmt = db.prepare("SELECT status FROM threads WHERE id = ?");
+  const legacyInboxNotices = db
+    .prepare(
+      `SELECT a.id, i.payload_json
+       FROM attention_items a
+       JOIN inbox_items i ON i.id = a.legacy_ref
+       WHERE a.status = 'open'
+         AND a.kind = 'notice'
+         AND a.blocking = 0
+         AND a.thread_id IS NULL`,
+    )
+    .all() as Array<{ id: string; payload_json: string }>;
+  for (const row of legacyInboxNotices) {
+    const tid = extractPayloadThreadId(row.payload_json);
+    if (!tid) continue;
+    const t = threadStatusStmt.get(tid) as { status: string } | undefined;
+    if (t && (t.status === "landed" || t.status === "discarded")) {
+      expired += expire(row.id, "thread_sealed_cleanup", "Legacy inbox notice thread is sealed");
+    }
+  }
+
+  // 3. Legacy reconciler hop-cap notices whose title embeds a sealed thread ID.
+  const hopCapNotices = db
+    .prepare(
+      `SELECT id, title FROM attention_items
+       WHERE status = 'open'
+         AND kind = 'notice'
+         AND blocking = 0
+         AND source = 'reconciler'
+         AND thread_id IS NULL`,
+    )
+    .all() as Array<{ id: string; title: string }>;
+  for (const row of hopCapNotices) {
+    const match = THREAD_ID_RE.exec(row.title);
+    if (!match) continue;
+    const t = threadStatusStmt.get(match[1]!) as { status: string } | undefined;
+    if (t && (t.status === "landed" || t.status === "discarded")) {
+      expired += expire(row.id, "thread_sealed_cleanup", "Hop-cap thread is sealed");
+    }
+  }
+
+  // 4. Duplicate open non-blocking breaker/reconciler notices scoped to thread identity
+  //    (or strictly legacy threadless rows sharing source + normalizedTitle).
+  //    Never collapses valid notices belonging to two distinct active workers.
+  const inboxPayloadStmt = db.prepare("SELECT payload_json FROM inbox_items WHERE id = ?");
+  const breakerNotices = db
+    .prepare(
+      `SELECT id, source, thread_id, legacy_ref, title FROM attention_items
+       WHERE status = 'open'
+         AND kind = 'notice'
+         AND blocking = 0
+         AND source IN ('breaker', 'reconciler')
+       ORDER BY created_at DESC, id DESC`,
+    )
+    .all() as Array<{
+    id: string;
+    source: string;
+    thread_id: string | null;
+    legacy_ref: string | null;
+    title: string;
+  }>;
+  const seenBreakerKeys = new Set<string>();
+  for (const row of breakerNotices) {
+    const normalizedTitle = row.title.replace(/\s+/g, " ").trim().toLowerCase();
+    if (!normalizedTitle) continue;
+    let resolvedTid = row.thread_id ?? THREAD_ID_RE.exec(row.title)?.[1] ?? null;
+    if (!resolvedTid && row.legacy_ref) {
+      const inb = inboxPayloadStmt.get(row.legacy_ref) as { payload_json: string } | undefined;
+      if (inb) resolvedTid = extractPayloadThreadId(inb.payload_json);
+    }
+    let key: string | null = null;
+    if (resolvedTid) {
+      key = `thread:${resolvedTid}:${normalizedTitle}`;
+    } else if (row.legacy_ref !== null) {
+      key = `legacy:${row.source}:${normalizedTitle}`;
+    }
+    if (!key) continue;
+    if (seenBreakerKeys.has(key)) {
+      expired += expire(row.id, "thread_sealed_cleanup", "Duplicate breaker notice");
+    } else {
+      seenBreakerKeys.add(key);
+    }
+  }
+
+  // 5. Legacy garbled or non-question non-urgent auto_detect decisions.
+  const autoDetectDecisions = db
+    .prepare(
+      `SELECT id, title, urgent FROM attention_items
+       WHERE status = 'open'
+         AND kind = 'decision'
+         AND blocking = 0
+         AND source = 'auto_detect'`,
+    )
+    .all() as Array<{ id: string; title: string; urgent: number }>;
+  for (const row of autoDetectDecisions) {
+    if (row.urgent === 1) continue;
+    const clean = row.title.trim();
+    const isStub = clean.length < 15 || BROKEN_FRAGMENT_START_RE.test(clean);
+    const isQuestion = clean.endsWith("?") || clean.endsWith("…?");
+    if (isStub || !isQuestion) {
+      expired += expire(row.id, "thread_sealed_cleanup", "Legacy auto_detect stub or non-question");
+    }
+  }
+
+  // 6. Older superseded non-blocking ask_directive decisions: keep ALL sibling
+  //    questions sharing the latest anchor_entry_id / anchor_entry_seq, and only
+  //    expire strictly older rows when a real subsequent non-Discuss human Main
+  //    message exists in ledger_entries (preserving Discuss/scheduled/system follow-ups
+  //    across daemon restarts).
+  const askDirectives = db
+    .prepare(
+      `SELECT id, anchor_entry_id, anchor_entry_seq, created_at FROM attention_items
+       WHERE status = 'open'
+         AND kind = 'decision'
+         AND blocking = 0
+         AND source = 'ask_directive'
+         AND thread_key = 'main'
+       ORDER BY
+         CASE WHEN anchor_entry_seq IS NULL THEN 0 ELSE 1 END DESC,
+         anchor_entry_seq DESC,
+         created_at DESC,
+         id DESC`,
+    )
+    .all() as Array<{
+    id: string;
+    anchor_entry_id: string | null;
+    anchor_entry_seq: number | null;
+    created_at: string;
+  }>;
+  if (askDirectives.length > 0) {
+    const latest = askDirectives[0]!;
+    const hasLaterNonDiscussHumanStmt = db.prepare(
+      `SELECT 1 FROM ledger_entries
+       WHERE kind = 'message'
+         AND actor = 'human'
+         AND seq > ?
+         AND json_extract(payload_json, '$.role') = 'human'
+         AND COALESCE(NULLIF(TRIM(json_extract(payload_json, '$.replyToAttentionId')), ''), '') = ''
+       LIMIT 1`,
+    );
+    for (let i = 1; i < askDirectives.length; i++) {
+      const row = askDirectives[i]!;
+      const sameAnchor =
+        latest.anchor_entry_id !== null
+          ? row.anchor_entry_id === latest.anchor_entry_id
+          : latest.anchor_entry_seq !== null
+            ? row.anchor_entry_seq === latest.anchor_entry_seq
+            : false;
+      if (sameAnchor) continue;
+      const answeredByHuman =
+        row.anchor_entry_seq !== null &&
+        Boolean(hasLaterNonDiscussHumanStmt.get(row.anchor_entry_seq));
+      if (!answeredByHuman) continue;
+      expired += expire(row.id, "superseded_by_human_reply", "Answered by later human reply");
+    }
+  }
+
+  return expired;
+}
 
 function backfillAttentionQueueV16(db: DatabaseSync): void {
   const pendingApprovals = db
@@ -488,7 +729,7 @@ function backfillAttentionQueueV16(db: DatabaseSync): void {
     )
   `);
 
-  const hasThreadStmt = db.prepare("SELECT 1 FROM threads WHERE id = ?");
+  const hasThreadStmt = db.prepare("SELECT status FROM threads WHERE id = ?");
 
   for (let i = 0; i < pendingApprovals.length; i++) {
     const apr = pendingApprovals[i]!;
@@ -599,6 +840,22 @@ function backfillAttentionQueueV16(db: DatabaseSync): void {
     updated_at: string;
   }>;
 
+  const insertInboxStmt = db.prepare(`
+    INSERT OR IGNORE INTO attention_items (
+      id, kind, source, thread_key, thread_id, segment_id, topic_id,
+      anchor_entry_id, anchor_entry_seq, title, body, options_json,
+      action_json, secret_meta_json, blocking, urgent, dedupe_key,
+      cooldown_until, occurrence_count, status, resolution_json,
+      legacy_ref, created_at, updated_at, resolved_at
+    ) VALUES (
+      ?, 'notice', ?, ?, ?, NULL, ?,
+      NULL, NULL, ?, ?, NULL,
+      NULL, NULL, 0, ?, ?,
+      NULL, 1, 'open', NULL,
+      ?, ?, ?, NULL
+    )
+  `);
+
   for (const row of openInbox) {
     let payload: Record<string, unknown> = {};
     try {
@@ -617,26 +874,31 @@ function backfillAttentionQueueV16(db: DatabaseSync): void {
             typeof (payload["meta"] as Record<string, unknown>)["topicId"] === "string"
           ? String((payload["meta"] as Record<string, unknown>)["topicId"]).trim() || null
           : null;
-    const threadId =
-      row.owner_id !== "main" && hasThreadStmt.get(row.owner_id) ? row.owner_id : null;
+    const rawThread =
+      row.owner_id !== "main" ? row.owner_id : extractPayloadThreadId(row.payload_json);
+    const threadRow = rawThread
+      ? (hasThreadStmt.get(rawThread) as { status: string } | undefined)
+      : undefined;
+    if (threadRow && (threadRow.status === "landed" || threadRow.status === "discarded")) {
+      continue;
+    }
+    const threadId = threadRow ? rawThread : null;
     const threadKey = threadId ? threadId : "main";
     const urgent = row.priority === 10 || row.wake_tier === "urgent" ? 1 : 0;
     const title = row.title.replace(/\s+/g, " ").trim().slice(0, 120) || "Notice";
     const body = row.body.trim().slice(0, 1200);
+    const dedupeKey = row.source_kind === "breaker" && threadId ? `breaker:${threadId}` : null;
     const attId = deterministicAttentionUlid(`inbox:${row.id}`);
-    insertStmt.run(
+    insertInboxStmt.run(
       attId,
-      "notice",
       row.source_kind || "legacy_inbox",
       threadKey,
       threadId,
-      null,
       rawTopicId,
       title,
       body,
-      null,
-      0,
       urgent,
+      dedupeKey,
       row.id,
       row.created_at,
       row.updated_at || row.created_at,
@@ -754,6 +1016,9 @@ export function applyLedgerMigrations(db: DatabaseSync): void {
         }
         if (migration.version === 16) {
           backfillAttentionQueueV16(db);
+        }
+        if (migration.version === 17) {
+          sweepStaleAttentionRows(db, new Date().toISOString());
         }
         if (disableFk) {
           const violations = db.prepare("PRAGMA foreign_key_check").all();

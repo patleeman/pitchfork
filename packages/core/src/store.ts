@@ -194,6 +194,13 @@ export interface LedgerStore {
     resolvedAt?: string,
   ): AttentionItem | null;
   cancelOpenBlockingAttentionForThread(threadId: ThreadId, reason?: string): AttentionItem[];
+  expireOpenNoticesForThread(threadId: ThreadId, reason?: string): AttentionItem[];
+  supersedeOpenChatDecisions(options?: {
+    readonly excludeId?: string;
+    readonly beforeSeq?: number;
+    readonly reason?: string;
+  }): AttentionItem[];
+  sweepStaleAttentionItems(nowIso?: string): number;
   countAttentionNudgesToday(topicId: string, dayIso: string): number;
 
   createWikiProposal(

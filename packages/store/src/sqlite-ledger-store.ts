@@ -72,7 +72,7 @@ import {
   newSegmentId,
   newThreadId,
 } from "@pitchfork/core";
-import { applyLedgerMigrations } from "./migrations.js";
+import { applyLedgerMigrations, sweepStaleAttentionRows } from "./migrations.js";
 
 const DEFAULT_INBOX_LIST_LIMIT = 500;
 const DEFAULT_PRUNE_MAX_AGE_DAYS = 30;
@@ -1371,7 +1371,13 @@ export class SqliteLedgerStore implements LedgerStore {
     }
     const rows = this.#db
       .prepare(
-        `SELECT * FROM attention_items ${where} ORDER BY urgent DESC, created_at ASC, id ASC ${limitSql}`,
+        `SELECT * FROM attention_items ${where}
+         ORDER BY
+           CASE WHEN kind IN ('approval', 'secret') OR blocking = 1 THEN 1 ELSE 0 END DESC,
+           urgent DESC,
+           created_at DESC,
+           id DESC
+         ${limitSql}`,
       )
       .all(...params) as unknown as RawAttentionRow[];
     return rows.map(hydrateAttentionItem);
@@ -1506,6 +1512,74 @@ export class SqliteLedgerStore implements LedgerStore {
       )
       .all(resolutionJson, ts, ts, threadId) as unknown as RawAttentionRow[];
     return rows.map(hydrateAttentionItem);
+  }
+
+  expireOpenNoticesForThread(threadId: ThreadId, reason?: string): AttentionItem[] {
+    const ts = new Date().toISOString();
+    const resolutionJson = JSON.stringify({
+      actor: "system",
+      method: "thread_sealed_cleanup",
+      ...(reason ? { reason } : {}),
+    });
+    const rows = this.#db
+      .prepare(
+        `UPDATE attention_items
+         SET status = 'expired',
+             resolution_json = ?,
+             updated_at = ?,
+             resolved_at = ?
+         WHERE thread_id = ? AND status = 'open' AND kind = 'notice' AND blocking = 0
+         RETURNING *`,
+      )
+      .all(resolutionJson, ts, ts, threadId) as unknown as RawAttentionRow[];
+    return rows.map(hydrateAttentionItem);
+  }
+
+  supersedeOpenChatDecisions(options?: {
+    readonly excludeId?: string;
+    readonly beforeSeq?: number;
+    readonly reason?: string;
+  }): AttentionItem[] {
+    const ts = new Date().toISOString();
+    const resolutionJson = JSON.stringify({
+      actor: "system",
+      method: "superseded_by_human_reply",
+      ...(options?.reason ? { reason: options.reason } : {}),
+    });
+    const clauses = [
+      "status = 'open'",
+      "thread_key = 'main'",
+      "kind = 'decision'",
+      "blocking = 0",
+      "source IN ('ask_directive', 'auto_detect')",
+    ];
+    const params: (string | number)[] = [resolutionJson, ts, ts];
+    if (options?.excludeId) {
+      clauses.push("id <> ?");
+      params.push(options.excludeId);
+    }
+    if (typeof options?.beforeSeq === "number" && Number.isFinite(options.beforeSeq)) {
+      clauses.push("(anchor_entry_seq IS NULL OR anchor_entry_seq < ?)");
+      params.push(options.beforeSeq);
+    }
+    const rows = this.#db
+      .prepare(
+        `UPDATE attention_items
+         SET status = 'expired',
+             resolution_json = ?,
+             updated_at = ?,
+             resolved_at = ?
+         WHERE ${clauses.join(" AND ")}
+         RETURNING *`,
+      )
+      .all(...params) as unknown as RawAttentionRow[];
+    return rows.map(hydrateAttentionItem);
+  }
+
+  sweepStaleAttentionItems(nowIso?: string): number {
+    return this.#writeTransaction(() =>
+      sweepStaleAttentionRows(this.#db, nowIso ?? new Date().toISOString()),
+    );
   }
 
   countAttentionNudgesToday(topicId: string, dayIso: string): number {

@@ -30,7 +30,12 @@ import {
   pushNotificationsFor,
 } from "../src/extensions/push-notifications.js";
 import { createSecretsExtension } from "../src/extensions/secrets.js";
-import { runAttentionBackstopCheck } from "../src/extensions/triage.js";
+import { createTasksExtension, tasksStoreFor } from "../src/extensions/tasks.js";
+import {
+  createTriageExtension,
+  extractBackstopQuestion,
+  runAttentionBackstopCheck,
+} from "../src/extensions/triage.js";
 
 const tempDirs: string[] = [];
 
@@ -941,6 +946,914 @@ describe("Slice 1 — SystemOne backstop & merged push quiet hours", () => {
       expect(task2.item.status).toBe("open");
     } finally {
       await daemon.close();
+    }
+  });
+});
+
+describe("Attention queue hygiene — dedupe, thread seal cleanup, auto_detect, supersede & v17 sweep", () => {
+  it("dedupes breaker notices per threadId and auto-expires open non-blocking notices on land and discard", async () => {
+    const dir = makeTempDir("pf-att-hygiene-");
+    const { store, runtime } = createTestRuntime(dir);
+    const mainClaims = {
+      ownerId: "main" as const,
+      role: "supervisor" as const,
+      ownedWikiScopes: ["/"],
+    };
+    try {
+      const worker1 = await runtime.forkThread(mainClaims, {
+        title: "Landed worker",
+        goal: "Finish cleanly",
+        role: "worker",
+        prompt: "work",
+        wikiPaths: [],
+      });
+      const worker2 = await runtime.forkThread(mainClaims, {
+        title: "Discarded worker",
+        goal: "Abort cleanly",
+        role: "worker",
+        prompt: "work",
+        wikiPaths: [],
+      });
+
+      const b1 = runtime.createAttention({
+        kind: "notice",
+        source: "reconciler",
+        threadId: worker1.id,
+        title: "Circuit breaker halted: Landed worker",
+        blocking: false,
+        urgent: true,
+        dedupeKey: `breaker:${worker1.id}`,
+      });
+      const b2 = runtime.createAttention({
+        kind: "notice",
+        source: "reconciler",
+        threadId: worker1.id,
+        title: "Circuit breaker halted: Landed worker",
+        blocking: false,
+        urgent: true,
+        dedupeKey: `breaker:${worker1.id}`,
+      });
+      expect(b1.created).toBe(true);
+      expect(b2.deduped).toBe(true);
+      expect(b2.item.id).toBe(b1.item.id);
+      expect(store.ledger.getAttentionItem(b1.item.id)?.occurrenceCount).toBe(2);
+
+      // Blocking approval AND blocking secret on worker1 must survive landThread & acknowledgeThread!
+      const sec = runtime.createAttention({
+        kind: "secret",
+        source: "secrets",
+        threadId: worker1.id,
+        title: "Need deploy token",
+        secretMeta: { name: "DEPLOY_TOKEN", injectThreads: false },
+        blocking: true,
+        urgent: true,
+      });
+      const apr = runtime.createAttention({
+        kind: "approval",
+        source: "provider",
+        threadId: worker1.id,
+        title: "Approve production rollout?",
+        blocking: true,
+        urgent: true,
+      });
+
+      await runtime.landThread(mainClaims, { threadId: worker1.id, summary: "Done" });
+      const b1After = store.ledger.getAttentionItem(b1.item.id);
+      expect(b1After?.status).toBe("expired");
+      expect(b1After?.resolution).toMatchObject({
+        actor: "system",
+        method: "thread_sealed_cleanup",
+      });
+      expect(store.ledger.getAttentionItem(sec.item.id)?.status).toBe("open");
+      expect(store.ledger.getAttentionItem(apr.item.id)?.status).toBe("open");
+
+      // Acknowledge automation path must also preserve blocking approval/secret while expiring notice.
+      const worker3 = await runtime.forkThread(mainClaims, {
+        title: "Acknowledged worker",
+        goal: "Ack cleanly",
+        role: "worker",
+        origin: "automation",
+        prompt: "work",
+        wikiPaths: [],
+      });
+      store.ledger.updateThread(worker3.id, { status: "ready_to_land" });
+      const ackNotice = runtime.createAttention({
+        kind: "notice",
+        source: "reconciler",
+        threadId: worker3.id,
+        title: "Circuit breaker halted: Acknowledged worker",
+        blocking: false,
+        urgent: false,
+      });
+      const ackSec = runtime.createAttention({
+        kind: "secret",
+        source: "secrets",
+        threadId: worker3.id,
+        title: "Need ack token",
+        secretMeta: { name: "ACK_TOKEN", injectThreads: false },
+        blocking: true,
+        urgent: true,
+      });
+      const ackApr = runtime.createAttention({
+        kind: "approval",
+        source: "provider",
+        threadId: worker3.id,
+        title: "Approve ack rollout?",
+        blocking: true,
+        urgent: true,
+      });
+      await runtime.acknowledgeAutomationThread(worker3.id, "Reviewed");
+      expect(store.ledger.getAttentionItem(ackNotice.item.id)?.status).toBe("expired");
+      expect(store.ledger.getAttentionItem(ackSec.item.id)?.status).toBe("open");
+      expect(store.ledger.getAttentionItem(ackApr.item.id)?.status).toBe("open");
+
+      const dNotice = runtime.createAttention({
+        kind: "notice",
+        source: "reconciler",
+        threadId: worker2.id,
+        title: "Escalated stalled worker: Discarded worker",
+        blocking: false,
+        urgent: false,
+        dedupeKey: `breaker:${worker2.id}`,
+      });
+      await runtime.discardThread(mainClaims, worker2.id, "Superseded");
+      const dAfter = store.ledger.getAttentionItem(dNotice.item.id);
+      expect(dAfter?.status).toBe("expired");
+      expect(dAfter?.resolution).toMatchObject({
+        actor: "system",
+        method: "thread_sealed_cleanup",
+      });
+    } finally {
+      store.close();
+    }
+  });
+
+  it("extracts intact questions with domains/filenames/versions and rejects fragments, status lines, offers, and ::ask coexistence", async () => {
+    expect(
+      extractBackstopQuestion(
+        "I updated `pitchfork.work` and `AGENTS.md` for `v0.1.0`. Should we ship `index.astro` to pitchfork.work now?",
+      ),
+    ).toBe("Should we ship `index.astro` to pitchfork.work now?");
+
+    expect(
+      extractBackstopQuestion(
+        "The worker fixing the silent reply bug on Attention and question cards is still running in the background.",
+      ),
+    ).toBeNull();
+    expect(
+      extractBackstopQuestion(
+        "Say the word if you want me to push `main` and cut a fresh TestFlight build for this iOS fix.",
+      ),
+    ).toBeNull();
+    expect(extractBackstopQuestion("Should I check `pitchfork.work`? Wait — `work`?")).toBe(
+      "Should I check `pitchfork.work`?",
+    );
+    expect(extractBackstopQuestion("Updated `pitchfork.work` (e.g. `AGENTS.md`).")).toBeNull();
+    expect(
+      extractBackstopQuestion('Ready to ship?\n::ask{title="Ship v0.1.0?" options="Yes|No"}'),
+    ).toBeNull();
+    // Tilde-fenced code blocks must be stripped and URL trailing punctuation preserved.
+    expect(
+      extractBackstopQuestion(
+        "~~~md\nShould this fenced question be ignored completely?\n~~~\nShould we check https://pitchfork.work?",
+      ),
+    ).toBe("Should we check https://pitchfork.work?");
+    expect(
+      extractBackstopQuestion("~~~md\nShould this fenced question be ignored?\n~~~"),
+    ).toBeNull();
+    // Long genuine question (>140 chars) preserves trailing `…?` and stays <= 120 chars.
+    const longQ =
+      "Should we ship the updated onboarding wizard, migration banner, mobile wiki folder tree, and desktop theme switcher to production today?";
+    expect(longQ.length).toBeGreaterThan(130);
+    const truncated = extractBackstopQuestion(longQ);
+    expect(truncated).not.toBeNull();
+    expect(truncated!.length).toBeLessThanOrEqual(120);
+    expect(truncated!.endsWith("…?")).toBe(true);
+
+    const alwaysYes = vi.fn(async () => ({
+      model: "jev-1.14",
+      latencyMs: 50,
+      response: {
+        model: "jev-1.14",
+        answers: {
+          needs_attention: { type: "noul" as const, noul: 0.95 },
+          is_urgent: { type: "noul" as const, noul: 0.1 },
+        },
+      },
+    }));
+
+    const statusRes = await runAttentionBackstopCheck({
+      text: "The worker fixing the silent reply bug is still running in the background.",
+      endpoint: "http://127.0.0.1:4000/v1/systemone",
+      model: "jev-1.14",
+      fetchSystemOne: alwaysYes,
+    });
+    expect(statusRes?.needsAttention).toBe(false);
+
+    const askRes = await runAttentionBackstopCheck({
+      text: 'Should we ship?\n::ask{title="Ship now?"}',
+      endpoint: "http://127.0.0.1:4000/v1/systemone",
+      model: "jev-1.14",
+      fetchSystemOne: alwaysYes,
+    });
+    expect(askRes?.needsAttention).toBe(false);
+  });
+
+  it("supersedes non-blocking chat decisions on human Main reply while preserving Discuss, scheduled, approval, secret, and blocking items", async () => {
+    const dir = makeTempDir("pf-att-supersede-");
+    const { store, runtime } = createTestRuntime(dir);
+    try {
+      const oldAsk = runtime.createAttention({
+        kind: "decision",
+        source: "ask_directive",
+        threadId: "main",
+        anchorEntrySeq: 1,
+        title: "Old chat question?",
+        blocking: false,
+        urgent: false,
+      }).item;
+      const oldAuto = runtime.createAttention({
+        kind: "decision",
+        source: "auto_detect",
+        threadId: "main",
+        anchorEntrySeq: 1,
+        title: "Auto detected question?",
+        blocking: false,
+        urgent: false,
+      }).item;
+      const blkAsk = runtime.createAttention({
+        kind: "decision",
+        source: "ask_human",
+        threadId: "main",
+        anchorEntrySeq: 1,
+        title: "Blocking gate decision?",
+        blocking: true,
+        urgent: true,
+      }).item;
+      const apr = runtime.createAttention({
+        kind: "approval",
+        source: "provider",
+        threadId: "main",
+        title: "Approve deploy?",
+        blocking: true,
+        urgent: true,
+      }).item;
+      const sec = runtime.createAttention({
+        kind: "secret",
+        source: "secrets",
+        threadId: "main",
+        title: "Provide API key",
+        secretMeta: { name: "TEST_KEY", injectThreads: false },
+        blocking: false,
+        urgent: true,
+      }).item;
+
+      // Scheduled actor must NOT supersede chat decisions.
+      runtime.appendMainHumanEntry("Scheduled check-in", { actor: "scheduled" });
+      expect(store.ledger.getAttentionItem(oldAsk.id)?.status).toBe("open");
+      expect(store.ledger.getAttentionItem(oldAuto.id)?.status).toBe("open");
+
+      // Tethered Discuss reply must NOT supersede chat decisions.
+      runtime.appendMainHumanEntry("Discussing this specific card", {
+        replyToAttentionId: oldAsk.id,
+      });
+      expect(store.ledger.getAttentionItem(oldAsk.id)?.status).toBe("open");
+      expect(store.ledger.getAttentionItem(oldAuto.id)?.status).toBe("open");
+
+      // Normal human Main reply supersedes non-blocking ask_directive & auto_detect only.
+      runtime.appendMainHumanEntry("Yes, go ahead with option B");
+      expect(store.ledger.getAttentionItem(oldAsk.id)?.status).toBe("expired");
+      expect(store.ledger.getAttentionItem(oldAsk.id)?.resolution).toMatchObject({
+        actor: "system",
+        method: "superseded_by_human_reply",
+      });
+      expect(store.ledger.getAttentionItem(oldAuto.id)?.status).toBe("expired");
+
+      // Protected items remain open.
+      expect(store.ledger.getAttentionItem(blkAsk.id)?.status).toBe("open");
+      expect(store.ledger.getAttentionItem(apr.id)?.status).toBe("open");
+      expect(store.ledger.getAttentionItem(sec.id)?.status).toBe("open");
+
+      // Ordering puts blocking/approval/secret first, then urgent, then newest first.
+      const nOld = runtime.createAttention({
+        kind: "notice",
+        source: "automation",
+        threadId: "main",
+        title: "Older urgent notice",
+        blocking: false,
+        urgent: true,
+      }).item;
+      await new Promise((r) => setTimeout(r, 5));
+      const nNew = runtime.createAttention({
+        kind: "notice",
+        source: "automation",
+        threadId: "main",
+        title: "Newer urgent notice",
+        blocking: false,
+        urgent: true,
+      }).item;
+      const ordered = store.ledger.listAttentionItems({ status: "open" });
+      const firstNoticeIdx = ordered.findIndex((i) => i.id === nNew.id);
+      const oldNoticeIdx = ordered.findIndex((i) => i.id === nOld.id);
+      const aprIdx = ordered.findIndex((i) => i.id === apr.id);
+      expect(aprIdx).toBeLessThan(firstNoticeIdx);
+      expect(firstNoticeIdx).toBeLessThan(oldNoticeIdx);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("sweeps legacy sealed-thread notices, duplicate breakers, fragments, and stale ask_directive on v17 migration while preserving live items", () => {
+    const dir = makeTempDir("pf-att-v17-");
+    const dbPath = path.join(dir, "ledger.db");
+    const db = new DatabaseSync(dbPath);
+    applyLedgerMigrations(db);
+
+    const t1 = "thr_01AB52BEZB9A16P7QG3B53CPF1";
+    const t2 = "thr_01AB52BEZB9A16P7QG3B53CPF2";
+    const tOpen = "thr_01AB52BEZB9A16P7QG3B53CPF3";
+    const now1 = "2027-01-01T10:00:00.000Z";
+    const now2 = "2027-01-01T11:00:00.000Z";
+    const now3 = "2027-01-01T12:00:00.000Z";
+
+    const insertThread = db.prepare(
+      `INSERT INTO threads (id, parent_id, root_ancestor_id, depth, fork_ref, title, goal, role, status, host, wiki_commit, wiki_paths_json, involvement, log_path, created_at, updated_at, sealed_at)
+       VALUES (?, NULL, ?, 1, 'ref', 'T', 'G', 'worker', ?, 'local', 'abc', '[]', 'hands-off', 'log.jsonl', ?, ?, ?)`,
+    );
+    insertThread.run(t1, t1, "landed", now1, now1, now1);
+    insertThread.run(t2, t2, "discarded", now1, now1, now1);
+    insertThread.run(tOpen, tOpen, "active", now1, now1, null);
+
+    // Legacy inbox_items pointing to sealed t1 via payload.meta.threadId.
+    db.prepare(
+      `INSERT INTO inbox_items (id, source_kind, source_id, source_version, owner_id, priority, wake_tier, title, body, payload_json, status, created_at, updated_at)
+       VALUES (?, 'breaker', 'brk_old', '1', 'main', 10, 'urgent', 'Circuit breaker halted: Old', 'done', ?, 'queued', ?, ?)`,
+    ).run("inb_old_brk_1", JSON.stringify({ meta: { threadId: t1 } }), now1, now1);
+    db.prepare(
+      `INSERT INTO inbox_items (id, source_kind, source_id, source_version, owner_id, priority, wake_tier, title, body, payload_json, status, created_at, updated_at)
+       VALUES (?, 'breaker', 'brk_old2', '1', 'main', 10, 'urgent', 'Circuit breaker halted: Old', 'done', ?, 'queued', ?, ?)`,
+    ).run("inb_old_brk_2", JSON.stringify({ meta: { threadId: t1 } }), now1, now1);
+
+    const insertAtt = db.prepare(
+      `INSERT INTO attention_items (id, kind, source, thread_key, thread_id, title, body, blocking, urgent, status, legacy_ref, anchor_entry_seq, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, 'open', ?, ?, ?, ?)`,
+    );
+    insertAtt.run(
+      "att_01DIRECTSEALED000000000001",
+      "notice",
+      "reconciler",
+      t1,
+      t1,
+      "Stalled t1",
+      0,
+      1,
+      "brk:1",
+      null,
+      now1,
+      now1,
+    );
+    insertAtt.run(
+      "att_01LEGACYINB000000000000002",
+      "notice",
+      "breaker",
+      "main",
+      null,
+      "Circuit breaker halted: Old",
+      0,
+      1,
+      "inb_old_brk_1",
+      null,
+      now1,
+      now1,
+    );
+    insertAtt.run(
+      "att_01HOPCAP000000000000000003",
+      "notice",
+      "reconciler",
+      "main",
+      null,
+      `Reconciler budget/hop cap reached: thread_failed:${t2}`,
+      0,
+      1,
+      "brk:hop",
+      null,
+      now1,
+      now1,
+    );
+    insertAtt.run(
+      "att_01DUPBRKA00000000000000004",
+      "notice",
+      "breaker",
+      "main",
+      null,
+      "Circuit breaker halted: Same",
+      0,
+      1,
+      "inb_dup_a",
+      null,
+      now1,
+      now1,
+    );
+    insertAtt.run(
+      "att_01DUPBRKB00000000000000005",
+      "notice",
+      "breaker",
+      "main",
+      null,
+      "Circuit breaker halted: Same",
+      0,
+      1,
+      "inb_dup_b",
+      null,
+      now2,
+      now2,
+    );
+    insertAtt.run(
+      "att_01FRAG10000000000000000006",
+      "decision",
+      "auto_detect",
+      "main",
+      null,
+      "work).",
+      0,
+      0,
+      null,
+      null,
+      now1,
+      now1,
+    );
+    insertAtt.run(
+      "att_01FRAG20000000000000000007",
+      "decision",
+      "auto_detect",
+      "main",
+      null,
+      "md`) to require that matrix...",
+      0,
+      0,
+      null,
+      null,
+      now1,
+      now1,
+    );
+    insertAtt.run(
+      "att_01NONQ00000000000000000008",
+      "decision",
+      "auto_detect",
+      "main",
+      null,
+      "The worker is still running in the background.",
+      0,
+      0,
+      null,
+      null,
+      now1,
+      now1,
+    );
+    // Regular non-Discuss human reply at seq=2 answers att_01OLDASK (seq=1).
+    db.prepare(
+      `INSERT INTO ledger_entries (seq, id, kind, actor, created_at, refs_json, payload_json)
+       VALUES (?, ?, 'message', ?, ?, '[]', ?)`,
+    ).run(
+      2,
+      "ent_01HUMANREPLY00000000000002",
+      "human",
+      now2,
+      JSON.stringify({ kind: "message", role: "human", text: "Go with option B" }),
+    );
+    insertAtt.run(
+      "att_01OLDASK000000000000000009",
+      "decision",
+      "ask_directive",
+      "main",
+      null,
+      "Old question?",
+      0,
+      0,
+      null,
+      1,
+      now1,
+      now1,
+    );
+    insertAtt.run(
+      "att_01NEWASK000000000000000010",
+      "decision",
+      "ask_directive",
+      "main",
+      null,
+      "Latest live question?",
+      0,
+      0,
+      null,
+      5,
+      now3,
+      now3,
+    );
+    insertAtt.run(
+      "att_01AUTOFAIL0000000000000011",
+      "notice",
+      "automation",
+      "main",
+      null,
+      "Automation 'watcher' failed",
+      0,
+      1,
+      null,
+      null,
+      now2,
+      now2,
+    );
+    insertAtt.run(
+      "att_01APPROVAL0000000000000012",
+      "approval",
+      "provider",
+      "main",
+      null,
+      "Approve prod?",
+      1,
+      1,
+      null,
+      null,
+      now2,
+      now2,
+    );
+    insertAtt.run(
+      "att_01SECRET000000000000000013",
+      "secret",
+      "secrets",
+      "main",
+      null,
+      "Provide key",
+      0,
+      1,
+      null,
+      null,
+      now2,
+      now2,
+    );
+    insertAtt.run(
+      "att_01ACTIVENOTICE000000000014",
+      "notice",
+      "reconciler",
+      tOpen,
+      tOpen,
+      "Active worker stalled",
+      0,
+      1,
+      null,
+      null,
+      now2,
+      now2,
+    );
+    // Second active worker with identical breaker title MUST NOT be collapsed.
+    const tOpen2 = "thr_01AB52BEZB9A16P7QG3B53CPF4";
+    insertThread.run(tOpen2, tOpen2, "active", now1, now1, null);
+    insertAtt.run(
+      "att_01ACTIVENOTICE000000000015",
+      "notice",
+      "reconciler",
+      tOpen2,
+      tOpen2,
+      "Active worker stalled",
+      0,
+      1,
+      null,
+      null,
+      now2,
+      now2,
+    );
+    // Sibling ask_directive sharing the latest anchor_entry_seq MUST stay open.
+    insertAtt.run(
+      "att_01NEWASK000000000000000016",
+      "decision",
+      "ask_directive",
+      "main",
+      null,
+      "Sibling latest question?",
+      0,
+      0,
+      null,
+      5,
+      now3,
+      now3,
+    );
+    // Valid truncated long auto_detect question ending in `…?` MUST survive sweep.
+    insertAtt.run(
+      "att_01LONGQ0000000000000000017",
+      "decision",
+      "auto_detect",
+      "main",
+      null,
+      "Should we ship the updated onboarding wizard, migration banner, mobile wiki folder tree, and desktop theme switcher…?",
+      0,
+      0,
+      null,
+      null,
+      now3,
+      now3,
+    );
+
+    // Re-run migration v17.
+    db.prepare("DELETE FROM schema_migrations WHERE version = 17").run();
+    applyLedgerMigrations(db);
+    // Re-run a second time to verify idempotency.
+    db.prepare("DELETE FROM schema_migrations WHERE version = 17").run();
+    applyLedgerMigrations(db);
+
+    const openIds = (
+      db
+        .prepare("SELECT id FROM attention_items WHERE status = 'open' ORDER BY id ASC")
+        .all() as Array<{
+        id: string;
+      }>
+    ).map((r) => r.id);
+
+    expect(openIds).toEqual([
+      "att_01ACTIVENOTICE000000000014",
+      "att_01ACTIVENOTICE000000000015",
+      "att_01APPROVAL0000000000000012",
+      "att_01AUTOFAIL0000000000000011",
+      "att_01DUPBRKB00000000000000005",
+      "att_01LONGQ0000000000000000017",
+      "att_01NEWASK000000000000000010",
+      "att_01NEWASK000000000000000016",
+      "att_01SECRET000000000000000013",
+    ]);
+
+    const expiredDirect = db
+      .prepare("SELECT status, resolution_json FROM attention_items WHERE id = ?")
+      .get("att_01DIRECTSEALED000000000001") as { status: string; resolution_json: string };
+    expect(expiredDirect.status).toBe("expired");
+    expect(JSON.parse(expiredDirect.resolution_json)).toMatchObject({
+      actor: "system",
+      method: "thread_sealed_cleanup",
+    });
+
+    db.close();
+  });
+
+  it("preserves unanswered ask_directive across Discuss/scheduled follow-ups on startup recovery sweep while expiring human-answered ones", () => {
+    const dir = makeTempDir("pf-att-sweep-recover-");
+    const store = openDataStore(dir);
+    try {
+      // seq 1: earlier assistant message anchoring answeredAsk
+      const oldAssistant = store.ledger.appendEntry({
+        kind: "message",
+        role: "assistant",
+        actor: "assistant",
+        text: "Answered before restart?",
+      });
+      const answeredAsk = store.ledger.createAttentionItem({
+        kind: "decision",
+        source: "ask_directive",
+        threadId: "main",
+        anchorEntrySeq: oldAssistant.seq,
+        title: "Answered before restart?",
+        blocking: false,
+        urgent: false,
+      }).item;
+
+      // seq 2: regular non-Discuss human reply
+      store.ledger.appendEntry({
+        kind: "message",
+        role: "human",
+        actor: "human",
+        text: "Yes, ship it",
+      });
+
+      // seq 3: unanswered Main ask_directive after the regular human reply
+      const unansweredAssistant = store.ledger.appendEntry({
+        kind: "message",
+        role: "assistant",
+        actor: "assistant",
+        text: "Keep me open across Discuss and scheduled?",
+      });
+      const unansweredAsk = store.ledger.createAttentionItem({
+        kind: "decision",
+        source: "ask_directive",
+        threadId: "main",
+        anchorEntrySeq: unansweredAssistant.seq,
+        title: "Keep me open across Discuss and scheduled?",
+        blocking: false,
+        urgent: false,
+      }).item;
+
+      // Subsequent Discuss human reply + scheduled turn + newer ask_directive (NO regular human reply!)
+      store.ledger.appendEntry({
+        kind: "message",
+        role: "human",
+        actor: "human",
+        text: "Discussing a different card",
+        replyToAttentionId: unansweredAsk.id,
+      });
+      store.ledger.appendEntry({
+        kind: "message",
+        role: "human",
+        actor: "scheduled",
+        text: "Scheduled check-in",
+      });
+      const followupAssistant = store.ledger.appendEntry({
+        kind: "message",
+        role: "assistant",
+        actor: "assistant",
+        text: "Follow-up from scheduled turn?",
+      });
+      const newerFollowupAsk = store.ledger.createAttentionItem({
+        kind: "decision",
+        source: "ask_directive",
+        threadId: "main",
+        anchorEntrySeq: followupAssistant.seq,
+        title: "Follow-up from scheduled turn?",
+        blocking: false,
+        urgent: false,
+      }).item;
+
+      const expiredCount = store.ledger.sweepStaleAttentionItems();
+      expect(expiredCount).toBe(1);
+      expect(store.ledger.getAttentionItem(answeredAsk.id)?.status).toBe("expired");
+      expect(store.ledger.getAttentionItem(answeredAsk.id)?.resolution).toMatchObject({
+        actor: "system",
+        method: "superseded_by_human_reply",
+      });
+      expect(store.ledger.getAttentionItem(unansweredAsk.id)?.status).toBe("open");
+      expect(store.ledger.getAttentionItem(newerFollowupAsk.id)?.status).toBe("open");
+    } finally {
+      store.close();
+    }
+  });
+
+  it("preserves replyToAttentionId across queued Main drain and skips superseding on Discuss/scheduled ::ask turns", async () => {
+    const dir = makeTempDir("pf-att-queue-discuss-");
+    const store = openDataStore(dir);
+    const wiki = new GitWikiStore(path.join(dir, "wiki"));
+    const providers = new ProviderRegistry();
+    providers.register(
+      new MockProviderAdapter("fake", async function* ({ input }) {
+        yield { kind: "turn_accepted", clientRequestId: input.clientRequestId };
+        yield {
+          kind: "turn_completed",
+          status: "completed",
+          finalText: 'Follow-up note.\n::ask{title="Follow-up from reply?"}',
+        };
+      }),
+    );
+    const runtime = new PitchforkRuntime({
+      store,
+      wiki,
+      providers,
+      config: resolveRuntimeConfig({
+        defaultProvider: "fake",
+        worktreeRoot: path.join(dir, "worktrees"),
+        attention: { pushGraceMs: 0, idleDebounceMs: 0 },
+      }),
+    });
+    const mcp = new PitchforkMcpServer(runtime);
+    const extensions = new ExtensionHost({ runtime, mcp, dataDir: dir });
+    try {
+      await extensions.register(createTasksExtension());
+      await extensions.startServices();
+      const tasks = tasksStoreFor(runtime)!;
+
+      const existingAsk = runtime.createAttention({
+        kind: "decision",
+        source: "ask_directive",
+        threadId: "main",
+        anchorEntrySeq: 1,
+        title: "Unrelated open Main question?",
+        blocking: false,
+        urgent: false,
+      }).item;
+
+      // Queued Discuss reply preserves replyToAttentionId through SQLite and drain.
+      const enqueued = tasks.enqueueMessage("main", {
+        text: "Clarifying this card",
+        replyToAttentionId: existingAsk.id,
+        held: true,
+      });
+      expect(enqueued.item.replyToAttentionId).toBe(existingAsk.id);
+      const sent = await tasks.sendQueuedMessageNow(enqueued.item.id);
+      expect(sent?.dispatched).toBe(true);
+      await new Promise((r) => setTimeout(r, 30));
+
+      // Neither the queued Discuss human entry NOR the assistant ::ask follow-up superseded existingAsk.
+      expect(store.ledger.getAttentionItem(existingAsk.id)?.status).toBe("open");
+
+      // Scheduled turn emitting ::ask also must NOT supersede existingAsk.
+      await runtime.sendMainMessage("Scheduled check-in", { actor: "scheduled" });
+      expect(store.ledger.getAttentionItem(existingAsk.id)?.status).toBe("open");
+
+      // Normal human turn emitting ::ask DOES supersede strictly older chat decisions.
+      await runtime.sendMainMessage("Fresh human prompt");
+      expect(store.ledger.getAttentionItem(existingAsk.id)?.status).toBe("expired");
+    } finally {
+      await extensions.stopAll();
+      store.close();
+    }
+  });
+
+  it("skips late async auto_detect insertion after a non-Discuss human reply arrived", async () => {
+    const http = await import("node:http");
+    let releaseClassifier!: () => void;
+    let markStarted!: () => void;
+    const started = new Promise<void>((r) => {
+      markStarted = r;
+    });
+    const gate = new Promise<void>((r) => {
+      releaseClassifier = r;
+    });
+    let hitCount = 0;
+    const server = http.createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      const raw = Buffer.concat(chunks).toString("utf8");
+      const isBackstop = raw.includes("needs_attention");
+      if (isBackstop) {
+        hitCount++;
+        if (hitCount === 1) markStarted();
+        await gate;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          model: "jev-1.14",
+          answers: isBackstop
+            ? {
+                needs_attention: { type: "noul", noul: 0.95 },
+                is_urgent: { type: "noul", noul: 0.1 },
+              }
+            : {},
+        }),
+      );
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const port = (server.address() as { port: number }).port;
+
+    const dir = makeTempDir("pf-att-late-autodetect-");
+    const { SettingsStore } = await import("../src/settings.js");
+    const settings = new SettingsStore(dir);
+    settings.update({
+      extensions: {
+        triage: {
+          enabled: true,
+          mode: "tag_only",
+          protocol: "systemone",
+          endpoint: `http://127.0.0.1:${port}/v1/systemone`,
+          model: "jev-1.14",
+        },
+      },
+    });
+    const store = openDataStore(dir);
+    const wiki = new GitWikiStore(path.join(dir, "wiki"));
+    const providers = new ProviderRegistry();
+    providers.register(
+      new MockProviderAdapter("fake", async function* ({ input }) {
+        yield { kind: "turn_accepted", clientRequestId: input.clientRequestId };
+        yield {
+          kind: "turn_completed",
+          status: "completed",
+          finalText: "Should we deploy pitchfork.work after this check passes?",
+        };
+      }),
+    );
+    const runtime = new PitchforkRuntime({
+      store,
+      wiki,
+      providers,
+      config: resolveRuntimeConfig({
+        defaultProvider: "fake",
+        worktreeRoot: path.join(dir, "worktrees"),
+        attention: { pushGraceMs: 0, idleDebounceMs: 0 },
+      }),
+    });
+    const mcp = new PitchforkMcpServer(runtime);
+    const extensions = new ExtensionHost({ runtime, mcp, dataDir: dir, settings });
+    try {
+      await extensions.register(createTriageExtension());
+      await extensions.startServices();
+
+      await runtime.sendMainMessage("First message");
+      await Promise.race([
+        started,
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("classifier never called")), 1500),
+        ),
+      ]);
+      expect(hitCount).toBeGreaterThanOrEqual(1);
+
+      // Human replies BEFORE the async classifier finishes!
+      runtime.appendMainHumanEntry("Already moved on, ship it tomorrow.");
+      releaseClassifier();
+      await new Promise((r) => setTimeout(r, 100));
+
+      const lateAuto = store.ledger
+        .listAttentionItems({ status: "all" })
+        .filter((i) => i.source === "auto_detect");
+      expect(lateAuto).toHaveLength(0);
+    } finally {
+      releaseClassifier();
+      await extensions.stopAll();
+      server.close();
+      store.close();
     }
   });
 });

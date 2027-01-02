@@ -177,6 +177,7 @@ export interface PitchforkSendOptions {
   readonly reasoningLevel?: string;
   readonly attachmentBlobs?: readonly BlobHash[];
   readonly replyToEntryId?: string;
+  readonly replyToAttentionId?: string;
   readonly quotedText?: string;
   /** Deterministic topic tag attached to the human message, bypassing LLM topic guessing. */
   readonly topicId?: string;
@@ -251,6 +252,7 @@ export interface QueuedMessageItem {
   readonly reasoningLevel?: string;
   readonly attachments?: readonly BlobHash[];
   readonly replyToEntryId?: string;
+  readonly replyToAttentionId?: string;
   readonly quotedText?: string;
   readonly held?: boolean;
   readonly groupId?: string;
