@@ -81,38 +81,124 @@ fn atomic_save_is_0600_roundtrips_and_leaves_no_temp_files() {
 }
 
 #[test]
-fn save_normalizes_urls_and_token_whitespace() {
+fn save_normalizes_urls_active_and_omits_none_fields() {
     let dir = temp_path("normalize");
     let path = dir.join("servers.json");
+    let token_path = dir.join("local.token");
     let store = ServerStore {
-        active: Some("a".into()),
+        active: Some("local".into()),
         servers: vec![ServerProfile {
             id: "a".into(),
-            name: "local".into(),
+            name: "  local  ".into(),
             url: "https://Local.Example:4790/".into(),
-            token: Some("  secret\n".into()),
-            token_file: None,
-            token_env: None,
+            token: Some("   ".into()), // whitespace-only normalizes to None
+            token_file: Some(format!("  {}  ", token_path.display())),
+            token_env: Some("  PF_TOKEN  ".into()),
         }],
     };
     save_to(&path, &store).expect("save");
     let raw = std::fs::read_to_string(&path).expect("read");
     let json: serde_json::Value = serde_json::from_str(&raw).expect("json");
+    assert_eq!(
+        json["active"], "a",
+        "name-based active must canonicalize to id"
+    );
     assert_eq!(json["servers"][0]["name"], "local");
     assert_eq!(json["servers"][0]["url"], "https://Local.Example:4790");
-    assert_eq!(json["servers"][0]["token"], "secret");
+    assert!(json["servers"][0].get("token").is_none());
+    assert_eq!(
+        json["servers"][0]["tokenFile"],
+        token_path.to_string_lossy().as_ref()
+    );
+    assert_eq!(json["servers"][0]["tokenEnv"], "PF_TOKEN");
     let expected = ServerStore {
         active: Some("a".into()),
         servers: vec![ServerProfile {
             id: "a".into(),
             name: "local".into(),
             url: "https://Local.Example:4790".into(),
-            token: Some("secret".into()),
+            token: None,
+            token_file: Some(token_path.to_string_lossy().into_owned()),
+            token_env: Some("PF_TOKEN".into()),
+        }],
+    };
+    assert_eq!(load_from(&path).expect("reload"), expected);
+
+    // None active is omitted rather than serialized as JSON null.
+    let no_active = ServerStore {
+        active: None,
+        servers: expected.servers.clone(),
+    };
+    save_to(&path, &no_active).expect("save without active");
+    let raw = std::fs::read_to_string(&path).expect("read");
+    let json: serde_json::Value = serde_json::from_str(&raw).expect("json");
+    assert!(
+        json.get("active").is_none(),
+        "active must be omitted when None, got: {raw}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn save_rejects_plaintext_token_while_parse_remains_backwards_readable() {
+    let dir = temp_path("no-plaintext");
+    let path = dir.join("servers.json");
+    let clean = ServerStore {
+        active: Some("a".into()),
+        servers: vec![profile("a", "local", "http://127.0.0.1:4790")],
+    };
+    save_to(&path, &clean).expect("seed clean");
+
+    let with_token = ServerStore {
+        active: Some("a".into()),
+        servers: vec![ServerProfile {
+            id: "a".into(),
+            name: "local".into(),
+            url: "http://127.0.0.1:4790".into(),
+            token: Some("secret-token".into()),
             token_file: None,
             token_env: None,
         }],
     };
-    assert_eq!(load_from(&path).expect("reload"), expected);
+    let err = save_to(&path, &with_token).expect_err("plaintext token must fail save");
+    assert!(
+        err.to_string().contains("plaintext 'token' is not allowed"),
+        "unexpected error: {err}"
+    );
+    // Existing clean file is untouched.
+    assert_eq!(load_from(&path).expect("existing survives"), clean);
+
+    // Legacy files with plaintext token remain readable so users are not bricked.
+    let parsed = parse_store(
+        r#"{"active":"a","servers":[{"id":"a","name":"local","url":"http://127.0.0.1:4790","token":"legacy"}]}"#,
+        &path,
+    )
+    .expect("legacy parse");
+    assert_eq!(parsed.servers[0].token.as_deref(), Some("legacy"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn write_profile_token_file_uses_private_perms_and_rejects_bad_ids() {
+    use pf_core::servers::write_profile_token_file;
+
+    let dir = temp_path("token-write");
+    let servers_path = dir.join("servers.json");
+    let token_path =
+        write_profile_token_file(&servers_path, "srv_1", "  my-secret \n").expect("write token");
+    assert_eq!(token_path, dir.join("tokens/srv_1.token"));
+    assert_eq!(
+        std::fs::read_to_string(&token_path).expect("read token"),
+        "my-secret\n"
+    );
+    #[cfg(unix)]
+    {
+        assert_eq!(mode_of(&token_path), 0o600);
+        assert_eq!(mode_of(&dir.join("tokens")), 0o700);
+    }
+    assert!(write_profile_token_file(&servers_path, "../escape", "x").is_err());
+    assert!(write_profile_token_file(&servers_path, "a/b", "x").is_err());
+    assert!(write_profile_token_file(&servers_path, "srv_2", "   ").is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -299,5 +385,148 @@ fn token_file_rejects_fifo_without_blocking() {
         matches!(res, Err(ServersError::Io { .. })),
         "FIFO must be rejected as tokenFile: {res:?}"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn active_resolution_prefers_exact_id_over_earlier_name_match() {
+    let dir = temp_path("active-precedence");
+    let path = dir.join("servers.json");
+    let store = ServerStore {
+        active: Some("target".into()),
+        servers: vec![
+            profile("p1", "target", "http://127.0.0.1:4790"),
+            profile("target", "second", "http://127.0.0.1:4791"),
+        ],
+    };
+    save_to(&path, &store).expect("save");
+    let reloaded = load_from(&path).expect("reload");
+    assert_eq!(reloaded.active.as_deref(), Some("target"));
+
+    // Case-insensitive name fallback still works when no exact id matches.
+    let by_name = ServerStore {
+        active: Some("SECOND".into()),
+        servers: store.servers.clone(),
+    };
+    save_to(&path, &by_name).expect("save by name");
+    assert_eq!(
+        load_from(&path).expect("reload").active.as_deref(),
+        Some("target")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn validate_server_url_rejects_credentials_query_fragment_and_controls() {
+    use pf_core::servers::validate_server_url;
+    let path = std::path::Path::new("memory://servers.json");
+
+    assert_eq!(
+        validate_server_url("https://example.com:4790///", path).expect("valid"),
+        "https://example.com:4790"
+    );
+    assert_eq!(
+        validate_server_url("HTTP://example.com:4790/", path).expect("uppercase scheme valid"),
+        "HTTP://example.com:4790"
+    );
+    for bad in [
+        "",
+        "http:example.com",
+        "https:example.com",
+        "ftp://example.com:4790",
+        "http://user:pass@example.com:4790",
+        "http://user@example.com:4790",
+        "http://example.com:4790?token=abc",
+        "http://example.com:4790?",
+        "http://example.com:4790#frag",
+        "http://example.com:4790#",
+        "http://example.com\n:4790",
+        "http://example.com:4790\x07",
+    ] {
+        assert!(
+            validate_server_url(bad, path).is_err(),
+            "expected URL to be rejected: {bad:?}"
+        );
+    }
+    assert!(matches!(
+        parse_store(
+            r#"{"servers":[{"id":"a","name":"A","url":"http://u:p@example.com:4790"}]}"#,
+            path
+        ),
+        Err(ServersError::Corrupt { .. })
+    ));
+    assert!(matches!(
+        parse_store(
+            r#"{"servers":[{"id":"a","name":"A","url":"http://example.com:4790?x=1"}]}"#,
+            path
+        ),
+        Err(ServersError::Corrupt { .. })
+    ));
+    assert!(matches!(
+        parse_store(
+            r#"{"servers":[{"id":"a","name":"A","url":"http://example.com:4790#top"}]}"#,
+            path
+        ),
+        Err(ServersError::Corrupt { .. })
+    ));
+}
+
+#[test]
+fn write_profile_token_file_refuses_overwrite_and_symlinks() {
+    use pf_core::servers::write_profile_token_file;
+
+    let dir = temp_path("token-collision");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let servers_path = dir.join("servers.json");
+
+    // Pre-existing regular file must never be overwritten.
+    let existing =
+        write_profile_token_file(&servers_path, "srv_1", "original-secret").expect("first write");
+    let err = write_profile_token_file(&servers_path, "srv_1", "new-secret")
+        .expect_err("must refuse overwrite");
+    assert!(
+        err.to_string().contains("already exists"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&existing).expect("read original"),
+        "original-secret\n"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        // Dangling symlink at destination must be rejected without creating target.
+        let dangling_target = dir.join("should-not-exist.token");
+        let dangling = dir.join("tokens/srv_2.token");
+        std::os::unix::fs::symlink(&dangling_target, &dangling).expect("symlink");
+        assert!(write_profile_token_file(&servers_path, "srv_2", "evil").is_err());
+        assert!(!dangling_target.exists());
+
+        // Symlinked tokens/ directory must be rejected and never chmod'd.
+        let sym_root = temp_path("token-symdir");
+        let real_target = sym_root.join("outside");
+        std::fs::create_dir_all(&real_target).expect("mkdir outside");
+        std::fs::set_permissions(&real_target, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod outside");
+        let fake_cfg = sym_root.join("cfg");
+        std::fs::create_dir_all(&fake_cfg).expect("mkdir cfg");
+        std::os::unix::fs::symlink(&real_target, fake_cfg.join("tokens")).expect("symlink dir");
+        let err = write_profile_token_file(&fake_cfg.join("servers.json"), "srv_1", "secret")
+            .expect_err("symlink tokens dir must fail");
+        assert!(
+            err.to_string().contains("symlink"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(
+            mode_of(&real_target),
+            0o755,
+            "must never chmod symlink target"
+        );
+        assert!(!real_target.join("srv_1.token").exists());
+        let _ = std::fs::remove_dir_all(&sym_root);
+    }
+
     let _ = std::fs::remove_dir_all(&dir);
 }

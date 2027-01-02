@@ -24,7 +24,9 @@ pub struct ServerProfile {
     pub name: String,
     /// Base URL without a trailing slash (normalized on load/save).
     pub url: String,
-    /// Inline bearer token. Prefer `tokenFile` / `tokenEnv` for shared files.
+    /// Legacy read-only inline bearer token. Never serialized to `servers.json`
+    /// (`serialize_store` / `save_to` reject plaintext tokens); use `tokenFile`
+    /// or `tokenEnv` for shared files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
     /// Path to a file holding the bearer token (whitespace-trimmed on read).
@@ -59,7 +61,8 @@ impl ServerProfile {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ServerStore {
-    /// Active default server id (never required; falls back to the first server).
+    /// Active default server id (never required; omitted when `None`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active: Option<String>,
     pub servers: Vec<ServerProfile>,
 }
@@ -93,13 +96,21 @@ impl ServerStore {
                 .map(|t| t.trim().to_string())
                 .filter(|t| !t.is_empty());
         }
-        if !self
-            .active
-            .as_ref()
-            .is_some_and(|id| self.servers.iter().any(|p| p.id == *id || p.name == *id))
-        {
-            self.active = None;
-        }
+        self.active = self.active.as_deref().and_then(|key| {
+            let trimmed = key.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            self.servers
+                .iter()
+                .find(|p| p.id == trimmed)
+                .or_else(|| {
+                    self.servers
+                        .iter()
+                        .find(|p| p.name.eq_ignore_ascii_case(trimmed))
+                })
+                .map(|p| p.id.clone())
+        });
     }
 
     /// Finds a profile by id or name (case-insensitive exact match).
@@ -449,6 +460,58 @@ pub fn load_from(path: &Path) -> Result<ServerStore, ServersError> {
     }
 }
 
+/// Validates and normalizes a daemon URL strictly to `http://` or `https://`
+/// without control characters, embedded credentials, query strings, or fragments
+/// (matching `packages/cli/src/servers-store.ts`).
+pub fn validate_server_url(raw: &str, path: &Path) -> Result<String, ServersError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+        return Err(ServersError::Corrupt {
+            path: path.to_path_buf(),
+            message: format!("invalid server url '{raw}'"),
+        });
+    }
+    let has_http_prefix = trimmed
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+        || trimmed
+            .get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case("https://"));
+    if !has_http_prefix {
+        return Err(ServersError::Corrupt {
+            path: path.to_path_buf(),
+            message: format!("invalid server url '{raw}': must start with http:// or https://"),
+        });
+    }
+    let parsed = url::Url::parse(trimmed).map_err(|e| ServersError::Corrupt {
+        path: path.to_path_buf(),
+        message: format!("invalid server url '{raw}': {e}"),
+    })?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err(ServersError::Corrupt {
+            path: path.to_path_buf(),
+            message: format!("server url must be an http(s) host: '{raw}'"),
+        });
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(ServersError::Corrupt {
+            path: path.to_path_buf(),
+            message: "server url must not embed credentials; use tokenFile or tokenEnv".to_string(),
+        });
+    }
+    if parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || trimmed.contains('?')
+        || trimmed.contains('#')
+    {
+        return Err(ServersError::Corrupt {
+            path: path.to_path_buf(),
+            message: "server url must not include query string or fragment".to_string(),
+        });
+    }
+    Ok(trimmed.trim_end_matches('/').to_string())
+}
+
 /// Parses and validates a profiles document. Unknown fields are ignored so newer
 /// writers (CLI/Desktop) can add keys without bricking older Rex builds.
 pub fn parse_store(raw: &str, path: &Path) -> Result<ServerStore, ServersError> {
@@ -464,34 +527,169 @@ pub fn parse_store(raw: &str, path: &Path) -> Result<ServerStore, ServersError> 
                 message: format!("server #{i} must have a non-empty id and name"),
             });
         }
-        let normalized = p.normalized_url();
-        let parsed = normalized
-            .parse::<url::Url>()
-            .map_err(|e| ServersError::Corrupt {
+        validate_server_url(&p.url, path).map_err(|err| match err {
+            ServersError::Corrupt { message, .. } => ServersError::Corrupt {
                 path: path.to_path_buf(),
-                message: format!("server '{}' has an invalid url: {e}", p.name),
-            })?;
-        if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-            return Err(ServersError::Corrupt {
-                path: path.to_path_buf(),
-                message: format!("server '{}' url must be an http(s) host", p.name),
-            });
-        }
+                message: format!("server '{}': {message}", p.name),
+            },
+            other => other,
+        })?;
     }
     Ok(store)
 }
 
 /// Serializes with the stable pretty layout shared with the CLI writers.
 /// Stores are normalized first so files on disk are always canonical.
+/// Refuses plaintext `token` fields to match `fk` CLI's `servers.json` contract.
 pub fn serialize_store(store: &ServerStore) -> Result<Vec<u8>, ServersError> {
     let mut normalized = store.clone();
     normalized.normalize();
+    for (i, p) in normalized.servers.iter().enumerate() {
+        if p.token.is_some() {
+            return Err(ServersError::Corrupt {
+                path: PathBuf::from(SERVERS_RELATIVE_PATH),
+                message: format!(
+                    "servers[{i}]: plaintext 'token' is not allowed; use 'tokenFile' or 'tokenEnv'"
+                ),
+            });
+        }
+    }
     let mut json = serde_json::to_vec_pretty(&normalized).map_err(|e| ServersError::Corrupt {
         path: PathBuf::from(SERVERS_RELATIVE_PATH),
         message: e.to_string(),
     })?;
     json.push(b'\n');
     Ok(json)
+}
+
+/// Verifies `tokens_dir` is a real directory (never a symlink) and creates it
+/// with `0o700` permissions from the outset on Unix (no post-hoc `chmod`).
+fn ensure_tokens_dir(tokens_dir: &Path) -> Result<(), ServersError> {
+    let verify_existing = || -> Result<(), ServersError> {
+        let meta = std::fs::symlink_metadata(tokens_dir).map_err(|e| ServersError::Io {
+            path: tokens_dir.to_path_buf(),
+            message: e.to_string(),
+        })?;
+        if meta.file_type().is_symlink() {
+            return Err(ServersError::Io {
+                path: tokens_dir.to_path_buf(),
+                message: "refusing to use symlinked tokens directory".to_string(),
+            });
+        }
+        if !meta.is_dir() {
+            return Err(ServersError::Io {
+                path: tokens_dir.to_path_buf(),
+                message: "tokens path is not a directory".to_string(),
+            });
+        }
+        Ok(())
+    };
+
+    match std::fs::symlink_metadata(tokens_dir) {
+        Ok(_) => return verify_existing(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(ServersError::Io {
+                path: tokens_dir.to_path_buf(),
+                message: e.to_string(),
+            });
+        }
+    }
+
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    match builder.create(tokens_dir) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => verify_existing(),
+        Err(e) => Err(ServersError::Io {
+            path: tokens_dir.to_path_buf(),
+            message: e.to_string(),
+        }),
+    }
+}
+
+/// Writes a profile bearer token to `<servers_dir>/tokens/<id>.token` with
+/// `0o600` file permissions (inside a non-symlink `0o700` `tokens/` directory)
+/// using exclusive creation (`hard_link` from a private temp file). Refuses to
+/// overwrite any existing destination (regular file, symlink, FIFO, or dir) so
+/// callers only ever own — and roll back — files they newly created.
+pub fn write_profile_token_file(
+    servers_path: &Path,
+    profile_id: &str,
+    token: &str,
+) -> Result<PathBuf, ServersError> {
+    let id = profile_id.trim();
+    if id.is_empty()
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(ServersError::Corrupt {
+            path: servers_path.to_path_buf(),
+            message: format!("invalid server id '{id}' for token file"),
+        });
+    }
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return Err(ServersError::Io {
+            path: servers_path.to_path_buf(),
+            message: "token cannot be empty".to_string(),
+        });
+    }
+    let parent = servers_path.parent().ok_or_else(|| ServersError::Io {
+        path: servers_path.to_path_buf(),
+        message: "servers.json path has no parent directory".to_string(),
+    })?;
+    std::fs::create_dir_all(parent).map_err(|e| ServersError::Io {
+        path: parent.to_path_buf(),
+        message: e.to_string(),
+    })?;
+    let tokens_dir = parent.join("tokens");
+    ensure_tokens_dir(&tokens_dir)?;
+
+    let token_path = tokens_dir.join(format!("{id}.token"));
+    let seq = TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let tmp = tokens_dir.join(format!(".{id}.token-tmp-{}-{seq}", std::process::id()));
+    let mut bytes = trimmed.as_bytes().to_vec();
+    bytes.push(b'\n');
+
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    // Only unlink `tmp` after `create_new` succeeds so a pre-existing file is never deleted.
+    let mut file = opts.open(&tmp).map_err(|e| ServersError::Io {
+        path: tmp.clone(),
+        message: e.to_string(),
+    })?;
+    if let Err(err) = file.write_all(&bytes).and_then(|()| file.flush()) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(ServersError::Io {
+            path: tmp,
+            message: err.to_string(),
+        });
+    }
+    drop(file);
+    // hard_link is atomic, refuses to overwrite any existing entry (including
+    // dangling symlinks), and never follows symlinks at the destination.
+    let link_res = std::fs::hard_link(&tmp, &token_path);
+    let _ = std::fs::remove_file(&tmp);
+    link_res.map_err(|e| ServersError::Io {
+        path: token_path.clone(),
+        message: if e.kind() == std::io::ErrorKind::AlreadyExists {
+            format!("token file already exists; refusing to overwrite ({e})")
+        } else {
+            e.to_string()
+        },
+    })?;
+    Ok(token_path)
 }
 
 /// Saves to the process `servers.json` path, atomically with `0o600` permissions.

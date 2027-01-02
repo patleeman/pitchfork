@@ -42,6 +42,7 @@ pub use projects::{
 pub use servers::{
     ServerProfile, ServerStore, ServersError, load, load_from, parse_store, resolve_profile_token,
     save, save_bytes_atomic, save_to, serialize_store, servers_file, servers_file_from,
+    validate_server_url, write_profile_token_file,
 };
 pub use skills::{SlashSuggestion, build_slash_suggestions, builtin_commands};
 pub use state::{

@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -211,12 +211,25 @@ impl MockServer {
     }
 }
 
-fn two_profile_store(a_url: &str, b_url: &str) -> ServerStore {
+fn token_file_profile(dir: &Path, id: &str, name: &str, url: &str, token: &str) -> ServerProfile {
+    let token_path = dir.join(format!("{id}.token"));
+    std::fs::write(&token_path, format!("{token}\n")).expect("write token file");
+    ServerProfile {
+        id: id.to_string(),
+        name: name.to_string(),
+        url: url.to_string(),
+        token: None,
+        token_file: Some(token_path.to_string_lossy().into_owned()),
+        token_env: None,
+    }
+}
+
+fn two_profile_store(dir: &Path, a_url: &str, b_url: &str) -> ServerStore {
     ServerStore {
         active: Some("a".into()),
         servers: vec![
-            profile("a", "local", a_url, "token-a"),
-            profile("b", "staging", b_url, "token-b"),
+            token_file_profile(dir, "a", "local", a_url, "token-a"),
+            token_file_profile(dir, "b", "staging", b_url, "token-b"),
         ],
     }
 }
@@ -268,7 +281,7 @@ async fn switch_to_server_b_isolates_state_tokens_and_cursors() {
 
     let mut app = App::new_demo(test_cap());
     app.servers_path = Some(dir.join("servers.json"));
-    app.server_store = two_profile_store(&a_url, &b_url);
+    app.server_store = two_profile_store(&dir, &a_url, &b_url);
     seed_server_a_state(&mut app);
     let old_generation = app.active_generation();
 
@@ -377,12 +390,17 @@ async fn switch_to_server_b_isolates_state_tokens_and_cursors() {
         old_generation
     );
 
-    // Active server + profile token persisted atomically with 0600 perms.
+    // Active server + tokenFile reference persisted atomically with 0600 perms (no plaintext token).
     let path = app.servers_path.clone().expect("path");
     let raw = std::fs::read_to_string(&path).expect("read");
     let json: serde_json::Value = serde_json::from_str(&raw).expect("json");
     assert_eq!(json["active"], "b");
-    assert_eq!(json["servers"][1]["token"], "token-b");
+    assert!(json["servers"][0].get("token").is_none());
+    assert!(json["servers"][1].get("token").is_none());
+    assert_eq!(
+        json["servers"][1]["tokenFile"],
+        dir.join("b.token").to_string_lossy().as_ref()
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -414,9 +432,9 @@ async fn in_flight_server_a_response_after_switch_is_dropped() {
 
     let client_a =
         pf_client::FkdClient::new(a_url.clone(), Some("token-a".into())).expect("client a");
-    let mut app = App::new_live(client_a, test_cap()).await;
-    app.servers_path = Some(dir.join("servers.json"));
-    app.server_store = two_profile_store(&a_url, &b_url);
+    let mut app =
+        App::new_live_with_servers_path(client_a, test_cap(), Some(dir.join("servers.json"))).await;
+    app.server_store = two_profile_store(&dir, &a_url, &b_url);
     seed_server_a_state(&mut app);
 
     // A real in-flight HTTP request to Server A, resolved after the switch.
@@ -454,7 +472,7 @@ fn keyboard_switcher_navigates_adds_and_removes() {
     let dir = temp_dir("keyboard");
     let mut app = App::new_demo(test_cap());
     app.servers_path = Some(dir.join("servers.json"));
-    app.server_store = two_profile_store("http://127.0.0.1:4790", "http://127.0.0.1:4791");
+    app.server_store = two_profile_store(&dir, "http://127.0.0.1:4790", "http://127.0.0.1:4791");
 
     app.handle_key(ctrl(KeyCode::Char('s')));
     assert!(app.server_switcher.open);
@@ -485,10 +503,29 @@ fn keyboard_switcher_navigates_adds_and_removes() {
     assert_eq!(app.server_switcher.mode, ServerFormMode::List);
     assert_eq!(app.server_store.servers.len(), 3);
     let added = app.server_store.find("branch").expect("added profile");
-    assert_eq!(added.token.as_deref(), Some("token-c"));
+    assert!(added.token.is_none(), "never keep plaintext token in store");
+    let token_file = added.token_file.as_deref().expect("tokenFile must be set");
+    assert_eq!(
+        std::fs::read_to_string(token_file).expect("read tokenFile"),
+        "token-c\n"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(token_file)
+            .expect("stat")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
     let raw = std::fs::read_to_string(dir.join("servers.json")).expect("read");
     assert!(raw.contains("branch"));
-    assert!(raw.contains("token-c"));
+    assert!(raw.contains("tokenFile"));
+    assert!(
+        !raw.contains("token-c"),
+        "plaintext token must never be written to servers.json: {raw}"
+    );
 
     // Remove the just-added server again with the confirm step.
     assert_eq!(app.server_switcher.selected, 2);
@@ -600,17 +637,13 @@ fn switcher_and_badge_render_all_postures_dark_and_light() {
 
 #[test]
 fn switcher_state_reset_clears_all_server_scoped_surfaces() {
+    let dir = temp_dir("state-reset");
     let mut app = App::new_demo(test_cap());
+    app.servers_path = Some(dir.join("servers.json"));
     app.state = AppState::new();
     app.state.base_url = "http://127.0.0.1:4790".into();
     app.state.host_label = "127.0.0.1".into();
-    app.server_store = ServerStore {
-        active: Some("a".into()),
-        servers: vec![
-            profile("a", "local", "http://127.0.0.1:4790", "token-a"),
-            profile("b", "staging", "http://127.0.0.1:4791", "token-b"),
-        ],
-    };
+    app.server_store = two_profile_store(&dir, "http://127.0.0.1:4790", "http://127.0.0.1:4791");
     app.state.main_surface = MainSurface::Settings;
     app.state.queue = HashMap::from([("main".to_string(), vec![])]);
     app.state.pages_dirty = true;
@@ -630,6 +663,151 @@ fn switcher_state_reset_clears_all_server_scoped_surfaces() {
         app.state.mode,
         Some(pf_core::state::ConnectionMode::Connecting)
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn demo_app_never_writes_real_servers_json_on_switch_or_add() {
+    let mut app = App::new_demo(test_cap());
+    assert!(
+        app.servers_path.is_none(),
+        "App::new_demo must not bind to real servers.json"
+    );
+    assert!(
+        app.server_store.servers.is_empty(),
+        "App::new_demo must not load real servers.json"
+    );
+
+    // Switching with populated in-memory profiles fails closed without writing to disk.
+    app.server_store = ServerStore {
+        active: Some("a".into()),
+        servers: vec![
+            profile("a", "local", "http://127.0.0.1:4790", "token-a"),
+            profile("b", "staging", "http://127.0.0.1:4791", "token-b"),
+        ],
+    };
+    app.handle_key(ctrl(KeyCode::Char('s')));
+    app.handle_key(key(KeyCode::Char('j'), KeyModifiers::NONE));
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(
+        app.servers_error
+            .as_deref()
+            .is_some_and(|e| e.contains("disabled")),
+        "expected fail-closed persistence error, got: {:?}",
+        app.servers_error
+    );
+
+    // Adding a server with a token in demo mode also fails closed without touching disk.
+    app.handle_key(ctrl(KeyCode::Char('s')));
+    app.handle_key(key(KeyCode::Char('a'), KeyModifiers::NONE));
+    for c in "demo-srv".chars() {
+        app.handle_key(key(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    app.handle_key(key(KeyCode::Tab, KeyModifiers::NONE));
+    for c in "http://127.0.0.1:4799".chars() {
+        app.handle_key(key(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    app.handle_key(key(KeyCode::Tab, KeyModifiers::NONE));
+    for c in "secret-demo".chars() {
+        app.handle_key(key(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(app.server_store.servers.len(), 2);
+    assert!(
+        app.server_switcher
+            .status
+            .as_deref()
+            .is_some_and(|s| s.contains("Not saved")),
+        "expected Not saved status, got: {:?}",
+        app.server_switcher.status
+    );
+}
+
+#[test]
+fn add_server_validates_url_preserves_existing_token_and_cleans_up_new_token_on_save_fail() {
+    let dir = temp_dir("add-safety");
+    let mut app = App::new_demo(test_cap());
+    app.servers_path = Some(dir.join("servers.json"));
+    app.server_store = ServerStore::default();
+
+    // 1. Reject URLs with embedded credentials, query string, or fragment.
+    for bad_url in [
+        "http://user:pass@127.0.0.1:4799",
+        "http://127.0.0.1:4799?token=abc",
+        "http://127.0.0.1:4799#frag",
+    ] {
+        app.handle_key(ctrl(KeyCode::Char('s')));
+        app.handle_key(key(KeyCode::Char('a'), KeyModifiers::NONE));
+        for c in "bad".chars() {
+            app.handle_key(key(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        app.handle_key(key(KeyCode::Tab, KeyModifiers::NONE));
+        for c in bad_url.chars() {
+            app.handle_key(key(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.server_switcher.mode, ServerFormMode::Add);
+        assert!(app.server_store.servers.is_empty(), "must reject {bad_url}");
+        assert!(
+            app.server_switcher.status.is_some(),
+            "must show error for {bad_url}"
+        );
+        app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE));
+        app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE));
+    }
+
+    // 2. Pre-existing tokens/srv_1.token is never overwritten or deleted on failure.
+    let tokens_dir = dir.join("tokens");
+    std::fs::create_dir_all(&tokens_dir).expect("mkdir tokens");
+    let existing_token = tokens_dir.join("srv_1.token");
+    std::fs::write(&existing_token, "keep-me\n").expect("seed token");
+
+    app.handle_key(ctrl(KeyCode::Char('s')));
+    app.handle_key(key(KeyCode::Char('a'), KeyModifiers::NONE));
+    for c in "clash".chars() {
+        app.handle_key(key(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    app.handle_key(key(KeyCode::Tab, KeyModifiers::NONE));
+    for c in "http://127.0.0.1:4799".chars() {
+        app.handle_key(key(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    app.handle_key(key(KeyCode::Tab, KeyModifiers::NONE));
+    for c in "new-secret".chars() {
+        app.handle_key(key(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(app.server_store.servers.is_empty());
+    assert!(
+        app.server_switcher
+            .status
+            .as_deref()
+            .is_some_and(|s| s.contains("already exists")),
+        "status: {:?}",
+        app.server_switcher.status
+    );
+    assert_eq!(
+        std::fs::read_to_string(&existing_token).expect("existing preserved"),
+        "keep-me\n"
+    );
+    let _ = std::fs::remove_file(&existing_token);
+
+    // 3. When saving servers.json fails (path is a dir), the newly created token is rolled back.
+    std::fs::create_dir_all(dir.join("servers.json")).expect("blocker dir");
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(app.server_store.servers.is_empty());
+    assert!(
+        !existing_token.exists(),
+        "newly created token file must be unlinked on save failure"
+    );
+    assert!(
+        app.server_switcher
+            .status
+            .as_deref()
+            .is_some_and(|s| s.contains("Not saved")),
+        "status: {:?}",
+        app.server_switcher.status
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -637,7 +815,7 @@ fn switch_clears_raw_image_bytes_lru_and_inflight_media() {
     let dir = temp_dir("media-clear");
     let mut app = App::new_demo(test_cap());
     app.servers_path = Some(dir.join("servers.json"));
-    app.server_store = two_profile_store("http://127.0.0.1:4790", "http://127.0.0.1:4791");
+    app.server_store = two_profile_store(&dir, "http://127.0.0.1:4790", "http://127.0.0.1:4791");
 
     let shared_key = "design_thumb:des_1:rev_1";
     app.media_overlay
@@ -696,9 +874,9 @@ async fn removing_active_profile_switches_live_client_to_promoted() {
 
     let client_a =
         pf_client::FkdClient::new(a_url.clone(), Some("token-a".into())).expect("client a");
-    let mut app = App::new_live(client_a, test_cap()).await;
-    app.servers_path = Some(dir.join("servers.json"));
-    app.server_store = two_profile_store(&a_url, &b_url);
+    let mut app =
+        App::new_live_with_servers_path(client_a, test_cap(), Some(dir.join("servers.json"))).await;
+    app.server_store = two_profile_store(&dir, &a_url, &b_url);
     seed_server_a_state(&mut app);
     let old_gen = app.connection_generation;
 
@@ -724,17 +902,17 @@ async fn removing_active_profile_switches_live_client_to_promoted() {
     assert!(app.state.pages.is_empty());
 
     // Enter still switches cleanly if store.active ever diverges from live client.
-    let mut diverged = App::new_live(
+    let mut diverged = App::new_live_with_servers_path(
         pf_client::FkdClient::new(a_url.clone(), Some("token-a".into())).expect("client a"),
         test_cap(),
+        Some(dir.join("diverged.json")),
     )
     .await;
-    diverged.servers_path = Some(dir.join("diverged.json"));
     diverged.server_store = ServerStore {
         active: Some("b".into()),
         servers: vec![
-            profile("a", "local", &a_url, "token-a"),
-            profile("b", "staging", &b_url, "token-b"),
+            token_file_profile(&dir, "a", "local", &a_url, "token-a"),
+            token_file_profile(&dir, "b", "staging", &b_url, "token-b"),
         ],
     };
     diverged.handle_key(ctrl(KeyCode::Char('s')));
@@ -746,16 +924,16 @@ async fn removing_active_profile_switches_live_client_to_promoted() {
     );
 
     // Removing active profile fails closed if promoted profile's tokenFile is missing.
-    let mut bad = App::new_live(
+    let mut bad = App::new_live_with_servers_path(
         pf_client::FkdClient::new(a_url.clone(), Some("token-a".into())).expect("client a"),
         test_cap(),
+        Some(dir.join("bad.json")),
     )
     .await;
-    bad.servers_path = Some(dir.join("bad.json"));
     bad.server_store = ServerStore {
         active: Some("a".into()),
         servers: vec![
-            profile("a", "local", &a_url, "token-a"),
+            token_file_profile(&dir, "a", "local", &a_url, "token-a"),
             ServerProfile {
                 id: "b".into(),
                 name: "broken".into(),
@@ -833,8 +1011,9 @@ fn modal_input_and_render_precedence_agree() {
     }
 
     // 1. Opening Server Switcher via Ctrl+S closes Help and routes keys to Switcher.
+    let dir = temp_dir("modal-prec");
     let mut app = App::new_demo(test_cap());
-    app.server_store = two_profile_store("http://127.0.0.1:4790", "http://127.0.0.1:4791");
+    app.server_store = two_profile_store(&dir, "http://127.0.0.1:4790", "http://127.0.0.1:4791");
     app.help_open = true;
     app.handle_key(ctrl(KeyCode::Char('s')));
     assert!(app.server_switcher.open);
@@ -882,6 +1061,7 @@ fn modal_input_and_render_precedence_agree() {
         "Esc must dismiss topmost Zoom before Server Switcher"
     );
     assert!(app.server_switcher.open);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -898,8 +1078,9 @@ async fn same_url_tokenless_profile_drops_ambient_token() {
     // Start connected to Server A's URL with an ambient bearer token (e.g. --url + env token).
     let ambient_client =
         pf_client::FkdClient::new(url.clone(), Some("ambient-token".into())).expect("ambient");
-    let mut app = App::new_live(ambient_client, test_cap()).await;
-    app.servers_path = Some(dir.join("servers.json"));
+    let mut app =
+        App::new_live_with_servers_path(ambient_client, test_cap(), Some(dir.join("servers.json")))
+            .await;
     app.server_store = ServerStore {
         active: Some("a".into()),
         servers: vec![ServerProfile {

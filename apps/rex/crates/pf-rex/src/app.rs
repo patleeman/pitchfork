@@ -308,7 +308,6 @@ impl App {
         let state = load_demo_state();
         let latest = state.latest_seq;
         let media_overlay = MediaOverlayManager::new(media_cap.clone());
-        let (server_store, servers_error) = load_server_store();
         let mut app = Self {
             state,
             timeline: Vec::new(),
@@ -352,9 +351,11 @@ impl App {
             wiki_node_req_seq: 0,
             wiki_tree_req_seq: 0,
             cull_req_seq: 0,
-            server_store,
-            servers_path: servers::servers_file(),
-            servers_error,
+            // Demo mode is offline and isolated: never read or write the user's
+            // real `~/.config/pitchfork/servers.json` unless a caller opts in.
+            server_store: ServerStore::default(),
+            servers_path: None,
+            servers_error: None,
             server_switcher: ServerSwitcherUiState::default(),
             connection_generation: 1,
             ws_restart_requested: false,
@@ -365,12 +366,47 @@ impl App {
     }
 
     pub async fn new_live(client: FkdClient, media_cap: MediaCapability) -> Self {
+        let (server_store, servers_error) = load_server_store();
+        Self::new_live_inner(
+            client,
+            media_cap,
+            servers::servers_file(),
+            server_store,
+            servers_error,
+        )
+        .await
+    }
+
+    /// Creates a live `App` bound strictly to `servers_path` (never reading or
+    /// writing the process default `~/.config/pitchfork/servers.json`). Passing
+    /// `None` disables `servers.json` loading and persistence.
+    pub async fn new_live_with_servers_path(
+        client: FkdClient,
+        media_cap: MediaCapability,
+        servers_path: Option<std::path::PathBuf>,
+    ) -> Self {
+        let (server_store, servers_error) = match servers_path.as_deref() {
+            Some(path) => match servers::load_from(path) {
+                Ok(store) => (store, None),
+                Err(err) => (ServerStore::default(), Some(err.to_string())),
+            },
+            None => (ServerStore::default(), None),
+        };
+        Self::new_live_inner(client, media_cap, servers_path, server_store, servers_error).await
+    }
+
+    async fn new_live_inner(
+        client: FkdClient,
+        media_cap: MediaCapability,
+        servers_path: Option<std::path::PathBuf>,
+        server_store: ServerStore,
+        servers_error: Option<String>,
+    ) -> Self {
         let (action_tx, action_rx) = mpsc::unbounded_channel();
         let mut state = AppState::new();
         state.mode = Some(ConnectionMode::Connecting);
         state.host_label = client.host_label();
         state.base_url = client.base_url().to_string();
-        let (server_store, servers_error) = load_server_store();
         let mut app = Self {
             state,
             timeline: Vec::new(),
@@ -415,7 +451,7 @@ impl App {
             wiki_tree_req_seq: 0,
             cull_req_seq: 0,
             server_store,
-            servers_path: servers::servers_file(),
+            servers_path,
             servers_error,
             server_switcher: ServerSwitcherUiState::default(),
             connection_generation: 1,
@@ -3509,7 +3545,9 @@ impl App {
     /// without dropping in-memory profiles.
     fn try_save_store(&self, store: &ServerStore) -> Result<(), String> {
         let Some(path) = self.servers_path.clone() else {
-            return Err("servers.json path unavailable (set HOME or XDG_CONFIG_HOME)".to_string());
+            return Err(
+                "servers.json persistence is disabled (no servers path configured)".to_string(),
+            );
         };
         servers::save_to(&path, store).map_err(|e| e.to_string())
     }
@@ -3614,15 +3652,18 @@ impl App {
             self.server_switcher.status = Some("Name and URL are required".to_string());
             return;
         }
-        let normalized = url.trim_end_matches('/');
-        let valid = normalized
-            .parse::<url::Url>()
-            .map(|u| (u.scheme() == "http" || u.scheme() == "https") && u.host_str().is_some())
-            .unwrap_or(false);
-        if !valid {
-            self.server_switcher.status = Some("URL must be an http(s) host".to_string());
-            return;
-        }
+        let normalized =
+            match servers::validate_server_url(&url, std::path::Path::new("servers.json")) {
+                Ok(normalized) => normalized,
+                Err(servers::ServersError::Corrupt { message, .. }) => {
+                    self.server_switcher.status = Some(message);
+                    return;
+                }
+                Err(err) => {
+                    self.server_switcher.status = Some(err.to_string());
+                    return;
+                }
+            };
         if self.server_store.find(&name).is_some() {
             self.server_switcher.status =
                 Some("A server with that name already exists".to_string());
@@ -3637,22 +3678,42 @@ impl App {
             self.server_switcher.status = Some("That URL is already saved".to_string());
             return;
         }
+        let Some(servers_path) = self.servers_path.clone() else {
+            self.server_switcher.status = Some(
+                "Not saved: servers.json persistence is disabled (no servers path configured)"
+                    .to_string(),
+            );
+            return;
+        };
+        let id = self.server_store.next_generated_id();
         let token = self.server_switcher.token.trim();
+        let written_token_file = if token.is_empty() {
+            None
+        } else {
+            match servers::write_profile_token_file(&servers_path, &id, token) {
+                Ok(path) => Some(path),
+                Err(err) => {
+                    self.server_switcher.status = Some(format!("Not saved: {err}"));
+                    return;
+                }
+            }
+        };
         let profile = ServerProfile {
-            id: self.server_store.next_generated_id(),
+            id,
             name,
-            url: normalized.to_string(),
-            token: if token.is_empty() {
-                None
-            } else {
-                Some(token.to_string())
-            },
-            token_file: None,
+            url: normalized,
+            token: None,
+            token_file: written_token_file
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
             token_env: None,
         };
         self.server_store.upsert(profile.clone());
         if let Err(err) = self.persist_server_store() {
             self.server_store.remove(&profile.id);
+            if let Some(ref path) = written_token_file {
+                let _ = std::fs::remove_file(path);
+            }
             self.server_switcher.status = Some(format!("Not saved: {err}"));
             return;
         }
