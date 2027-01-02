@@ -12,6 +12,10 @@ use ratatui::widgets::{Clear, Paragraph};
 
 use crate::ui::attention::{render_attention_drawer, render_dock};
 use crate::ui::composer::{ComposerState, render_composer, render_model_picker_popup};
+use crate::ui::extensions::{
+    ExtensionUiState, render_extension_action_form_modal, render_extension_confirm_modal,
+    render_extension_review_modal, render_extension_settings_modal, render_extension_view,
+};
 use crate::ui::library::{LibraryUiState, render_library_view};
 use crate::ui::main_view::{MainViewLayout, render_main_view};
 use crate::ui::media_overlay::MediaSlot;
@@ -33,6 +37,7 @@ pub struct RenderView<'a> {
     pub reader_ui: &'a ReaderUiState,
     pub wiki_ui: &'a WikiUiState,
     pub new_tab_ui: &'a NewTabUiState,
+    pub ext_ui: &'a ExtensionUiState,
     pub zoom_target: Option<&'a ZoomTarget>,
     pub tg_available: bool,
     pub theme: &'a Theme,
@@ -250,9 +255,14 @@ pub fn render_app(frame: &mut Frame, view: &RenderView<'_>) -> FrameLayout {
                     store: view.server_store,
                     tg_available: view.tg_available,
                     scroll: view.settings_scroll,
+                    selected_ext: view.ext_ui.selected_ext,
                     theme: view.theme,
                 },
             );
+            None
+        }
+        MainSurface::ExtensionView => {
+            render_extension_view(frame, surface_area, view.state, view.ext_ui, view.theme);
             None
         }
     };
@@ -278,6 +288,7 @@ pub fn render_app(frame: &mut Frame, view: &RenderView<'_>) -> FrameLayout {
         || view.server_switcher.open
         || view.composer.model_picker_open
         || view.library_ui.new_modal_open
+        || view.ext_ui.has_modal()
         || show_narrow_drawer;
     if occluded {
         media_slots.clear();
@@ -340,6 +351,34 @@ pub fn render_app(frame: &mut Frame, view: &RenderView<'_>) -> FrameLayout {
             workspace,
             view.server_switcher,
             view.server_store,
+            view.theme,
+        );
+    }
+    if let Some(ext_id) = view.ext_ui.review_ext_id.as_deref()
+        && let Some(ext) = view.state.extensions.iter().find(|e| e.id == ext_id)
+    {
+        render_extension_review_modal(frame, workspace, ext, view.theme);
+    }
+    if let Some(modal) = view.ext_ui.settings_modal.as_ref() {
+        render_extension_settings_modal(frame, workspace, modal, view.theme);
+    }
+    if let Some(form) = view.ext_ui.pending_form.as_ref() {
+        render_extension_action_form_modal(frame, workspace, form, view.theme);
+    }
+    if let Some(confirm) = view.ext_ui.pending_confirm.as_ref() {
+        let body = confirm
+            .action
+            .confirm
+            .as_deref()
+            .unwrap_or("Run this extension action?");
+        render_extension_confirm_modal(frame, workspace, &confirm.action.label, body, view.theme);
+    }
+    if let Some(del_id) = view.ext_ui.pending_delete_ext_id.as_deref() {
+        render_extension_confirm_modal(
+            frame,
+            workspace,
+            "Remove Extension",
+            &format!("Remove '{del_id}' and its approval record from your daemon?"),
             view.theme,
         );
     }

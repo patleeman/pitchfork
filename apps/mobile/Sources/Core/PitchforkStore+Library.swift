@@ -1310,6 +1310,176 @@ extension PitchforkStore {
         }
     }
 
+    @discardableResult
+    public func deleteExtension(id: String) async -> Bool {
+        if settings.demoMode {
+            extensionsList.removeAll { $0.id == id }
+            showToast("Removed \(id) (demo)")
+            return true
+        }
+        guard let client else {
+            showToast("Connect a daemon in Settings first")
+            return false
+        }
+        let expectedGeneration = connectionGeneration
+        do {
+            let res = try await client.deleteExtension(id: id)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
+            await loadExtensions()
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
+            if res.ok {
+                showToast("Removed \(id)")
+                return true
+            }
+            showToast("Couldn't remove \(id)")
+            return false
+        } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
+            showToast("Remove failed: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    public func loadExtensionView(extId: String, viewId: String) async throws -> ExtensionViewPayload {
+        if settings.demoMode {
+            return DemoFixtures.extensionViewPayload(extId: extId, viewId: viewId)
+        }
+        guard let client else {
+            throw FkdAPIError(status: 0, message: "Connect a daemon in Settings first", route: "extensionView")
+        }
+        let expectedGeneration = connectionGeneration
+        let payload = try await client.extensionView(extId: extId, viewId: viewId)
+        guard isCurrentConnection(generation: expectedGeneration, client: client) else {
+            throw CancellationError()
+        }
+        return payload
+    }
+
+    public func invokeExtensionAction(
+        extId: String,
+        actionId: String,
+        payloadData: Data = Data("{}".utf8)
+    ) async throws -> ExtensionActionResult {
+        if settings.demoMode {
+            return ExtensionActionResult(ok: true, message: "Ran '\(actionId)' (demo)", refresh: true)
+        }
+        guard let client else {
+            throw FkdAPIError(status: 0, message: "Connect a daemon in Settings first", route: "extensionAction")
+        }
+        let expectedGeneration = connectionGeneration
+        let res = try await client.extensionActionData(extId: extId, actionId: actionId, payloadData: payloadData)
+        guard isCurrentConnection(generation: expectedGeneration, client: client) else {
+            throw CancellationError()
+        }
+        return res
+    }
+
+    public func runExtensionCommand(
+        extId: String,
+        cmdName: String,
+        args: [String] = []
+    ) async throws -> ExtensionCommandResult {
+        if settings.demoMode {
+            if let fallback = extensionsList.first(where: { $0.id == extId })?.preferredFallbackViewId {
+                return ExtensionCommandResult(
+                    ok: true,
+                    output: "Ran /\(cmdName) (demo)",
+                    openView: .init(extensionId: extId, viewId: fallback)
+                )
+            }
+            return ExtensionCommandResult(ok: true, output: "Ran /\(cmdName) (demo)")
+        }
+        guard let client else {
+            throw FkdAPIError(status: 0, message: "Connect a daemon in Settings first", route: "extensionCommand")
+        }
+        let expectedGeneration = connectionGeneration
+        let res = try await client.extensionCommand(extId: extId, cmdName: cmdName, args: args)
+        guard isCurrentConnection(generation: expectedGeneration, client: client) else {
+            throw CancellationError()
+        }
+        return res
+    }
+
+    public func loadExtensionPanelHtml(extId: String, panelId: String) async throws -> String {
+        if settings.demoMode {
+            return DemoFixtures.extensionPanelHTML(extId: extId, panelId: panelId)
+        }
+        guard let client else {
+            throw FkdAPIError(status: 0, message: "Connect a daemon in Settings first", route: "extensionPanelHtml")
+        }
+        let expectedGeneration = connectionGeneration
+        let html = try await client.extensionPanelHtml(extId: extId, panelId: panelId)
+        guard isCurrentConnection(generation: expectedGeneration, client: client) else {
+            throw CancellationError()
+        }
+        return html
+    }
+
+    public func extensionRouteFetch(
+        extId: String,
+        method: String,
+        subPath: String,
+        bodyData: Data? = nil
+    ) async throws -> (ok: Bool, status: Int, bodyData: Data) {
+        if settings.demoMode {
+            let demoObj: [String: Any] = ["ok": true, "extId": extId, "path": subPath, "demo": true]
+            let data = (try? JSONSerialization.data(withJSONObject: demoObj)) ?? Data("{}".utf8)
+            return (ok: true, status: 200, bodyData: data)
+        }
+        guard let client else {
+            throw FkdAPIError(status: 0, message: "Connect a daemon in Settings first", route: "extensionRouteFetch")
+        }
+        let expectedGeneration = connectionGeneration
+        let res = try await client.extensionRouteFetchData(extId: extId, method: method, subPath: subPath, bodyData: bodyData)
+        guard isCurrentConnection(generation: expectedGeneration, client: client) else {
+            throw CancellationError()
+        }
+        return (ok: res.ok, status: res.status, bodyData: res.data)
+    }
+
+    public func loadExtensionSettingsValues(extId: String) async -> [String: JSONValue] {
+        if settings.demoMode {
+            return DemoFixtures.extensionSettingsValues(extId: extId)
+        }
+        guard let client else { return [:] }
+        let expectedGeneration = connectionGeneration
+        do {
+            let payload = try await client.settingsRaw()
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return [:] }
+            if case .object(let exts)? = payload.settings?["extensions"],
+               case .object(let ns)? = exts[extId] {
+                return ns
+            }
+        } catch {
+            libraryLogger.warning("loadExtensionSettingsValues(\(extId, privacy: .public)) failed: \(error.localizedDescription, privacy: .public)")
+        }
+        return [:]
+    }
+
+    @discardableResult
+    public func saveExtensionSettings(extId: String, values: [String: Any]) async -> Bool {
+        if settings.demoMode {
+            showToast("Saved \(extId) settings (demo)")
+            return true
+        }
+        guard let client else {
+            showToast("Connect a daemon in Settings first")
+            return false
+        }
+        let expectedGeneration = connectionGeneration
+        do {
+            try await client.patchSettings(["extensions": [extId: values]])
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
+            await loadSettingsRaw()
+            showToast("Saved \(extId) settings")
+            return true
+        } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
+            showToast("Couldn't save settings: \(error.localizedDescription)")
+            return false
+        }
+    }
+
     public func loadSettingsRaw() async {
         if settings.demoMode { return }
         guard let client else { return }

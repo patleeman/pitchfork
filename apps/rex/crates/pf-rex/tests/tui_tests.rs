@@ -2215,3 +2215,220 @@ async fn new_demo_and_new_live_with_none_servers_path_stay_isolated() {
     assert!(live.servers_path.is_none());
     assert!(live.server_store.servers.is_empty());
 }
+
+#[test]
+fn extension_settings_review_and_tier_a_views_render_wide_and_narrow() {
+    use pf_core::{
+        ExtensionActionFieldDef, ExtensionHookHealth, ExtensionManifest, ExtensionViewActionDef,
+        ExtensionViewDescriptor, ExtensionViewItem, ExtensionViewPayload, MainSurface,
+    };
+
+    fn render_text(app: &mut App, w: u16, h: u16) -> String {
+        let mut term = Terminal::new(TestBackend::new(w, h)).expect("test terminal");
+        app.draw(&mut term).expect("draw frame");
+        buffer_text(&term)
+    }
+
+    let mut app = App::new_demo(test_cap());
+    app.state.extensions = vec![
+        ExtensionManifest {
+            id: "ops-status".into(),
+            name: "Ops \u{001b}[31mStatus".into(),
+            version: "1.4.0".into(),
+            description: "Service probes and restarts".into(),
+            views: vec![ExtensionViewDescriptor {
+                id: "overview".into(),
+                title: "Service Health".into(),
+                description: "Live checks".into(),
+                kind: "list_detail".into(),
+            }],
+            source: Some("user".into()),
+            loaded: Some(true),
+            enabled: Some(true),
+            approved: Some(true),
+            capabilities: vec!["ui:slots".into(), "routes:private".into()],
+            approved_capabilities: vec!["ui:slots".into(), "routes:private".into()],
+            status: Some("loaded".into()),
+            ..Default::default()
+        },
+        ExtensionManifest {
+            id: "custom-widget".into(),
+            name: "Timeline Widget".into(),
+            version: "2.0.0".into(),
+            description: "Tier-C Desktop widget".into(),
+            views: vec![ExtensionViewDescriptor {
+                id: "fallback".into(),
+                title: "Fallback Summary".into(),
+                description: "Tier-A fallback".into(),
+                kind: "kv".into(),
+            }],
+            manifest_hash: Some("sha256:abcdef0123456789abcdef0123".into()),
+            hook_health: Some(ExtensionHookHealth {
+                owner: "custom-widget".into(),
+                failures: 5,
+                consecutive_failures: 5,
+                tripped: true,
+                ..Default::default()
+            }),
+            source: Some("user".into()),
+            loaded: Some(true),
+            enabled: Some(true),
+            approved: Some(false),
+            capabilities: vec!["ui:frontend".into(), "network:outbound".into()],
+            escalated_capabilities: vec!["network:outbound".into()],
+            status: Some("escalation".into()),
+            ..Default::default()
+        },
+    ];
+
+    // 1. Settings view with extensions + hook breaker badge at 120x36 & 80x24
+    app.state.main_surface = MainSurface::Settings;
+    app.settings_scroll = 12;
+    let settings_wide = render_text(&mut app, 120, 36);
+    assert!(settings_wide.contains("Extensions (2)"));
+    assert!(settings_wide.contains("Breaker tripped"));
+    assert!(settings_wide.contains("Desktop-only"));
+    assert!(!settings_wide.contains('\x1b'));
+
+    let settings_narrow = render_text(&mut app, 80, 24);
+    assert!(settings_narrow.contains("Extensions (2)") || settings_narrow.contains("Ops Status"));
+
+    // 2. Permission Review Card modal
+    app.ext_ui.review_ext_id = Some("custom-widget".into());
+    let review_wide = render_text(&mut app, 120, 36);
+    assert!(review_wide.contains("Extension Permission Review"));
+    assert!(review_wide.contains("SHA-256: sha256:abcdef012345..."));
+    assert!(review_wide.contains("HIGH RISK"));
+    assert!(review_wide.contains("Desktop-only React UI"));
+    app.ext_ui.review_ext_id = None;
+
+    // 3. Tier-A list_detail view + fallback banner + action confirm + allowCustom form
+    app.state.main_surface = MainSurface::ExtensionView;
+    app.state.active_extension_view = Some(("custom-widget".into(), "fallback".into()));
+    app.state.extension_view_payload = Some(ExtensionViewPayload {
+        kind: "list_detail".into(),
+        title: "Service Health".into(),
+        summary: Some("4 checks configured".into()),
+        items: vec![ExtensionViewItem {
+            id: "api".into(),
+            label: "API Gateway".into(),
+            badge: Some("Healthy".into()),
+            description: Some("12 ms median".into()),
+            detail_markdown: Some("Loopback probe OK".into()),
+            actions: vec![ExtensionViewActionDef {
+                id: "probe".into(),
+                label: "Probe".into(),
+                key: Some("p".into()),
+                confirm: Some("Run probe now?".into()),
+                fields: vec![ExtensionActionFieldDef {
+                    name: "region".into(),
+                    label: "Region".into(),
+                    kind: "select".into(),
+                    required: true,
+                    options: vec!["us-east".into(), "eu-central".into()],
+                    allow_custom: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        }],
+        ..Default::default()
+    });
+    let view_wide = render_text(&mut app, 120, 36);
+    assert!(view_wide.contains("Service Health"));
+    assert!(view_wide.contains("Desktop-only UI"));
+    assert!(view_wide.contains("API Gateway"));
+    assert!(view_wide.contains("[p] Probe"));
+
+    let view_narrow = render_text(&mut app, 80, 24);
+    assert!(view_narrow.contains("API Gateway"));
+
+    let view_46 = render_text(&mut app, 46, 24);
+    assert!(view_46.contains("Service Health") || view_46.contains("API Gateway"));
+
+    // Confirm modal (immutable ext_id/view_id binding)
+    let action_ref = app.state.extension_view_payload.as_ref().unwrap().items[0].actions[0].clone();
+    app.ext_ui.pending_confirm = Some(pf_rex::ui::extensions::ExtensionPendingConfirm {
+        ext_id: "custom-widget".into(),
+        view_id: "fallback".into(),
+        action: action_ref.clone(),
+        item_id: Some("api".into()),
+    });
+    let confirm_txt = render_text(&mut app, 80, 24);
+    assert!(confirm_txt.contains("Run probe now?"));
+
+    // Late command response must NOT switch active extension underneath an open confirm modal
+    app.apply_async_action(pf_rex::app::AsyncAction::ExtensionCommandDone {
+        generation: app.active_generation(),
+        op_key: "command:other-ext:open".into(),
+        seq: 1,
+        result: pf_core::ExtensionCommandResult {
+            ok: true,
+            output: None,
+            data: None,
+            open_view: Some(pf_core::ExtensionOpenViewTarget {
+                extension_id: "other-ext".into(),
+                view_id: "other-view".into(),
+            }),
+        },
+    });
+    assert_eq!(
+        app.state.active_extension_view,
+        Some(("custom-widget".into(), "fallback".into()))
+    );
+    assert_eq!(
+        app.ext_ui
+            .pending_confirm
+            .as_ref()
+            .map(|c| c.ext_id.as_str()),
+        Some("custom-widget")
+    );
+    app.ext_ui.pending_confirm = None;
+
+    // Open form modal stays bound to its immutable ext_id/view_id even if a late command arrives
+    app.ext_ui.pending_form = Some(pf_rex::ui::extensions::ExtensionActionFormState::open(
+        "custom-widget".into(),
+        "fallback".into(),
+        action_ref,
+        Some("api".into()),
+    ));
+    app.apply_async_action(pf_rex::app::AsyncAction::ExtensionCommandDone {
+        generation: app.active_generation(),
+        op_key: "command:other-ext:open".into(),
+        seq: 2,
+        result: pf_core::ExtensionCommandResult {
+            ok: true,
+            output: None,
+            data: None,
+            open_view: Some(pf_core::ExtensionOpenViewTarget {
+                extension_id: "other-ext".into(),
+                view_id: "other-view".into(),
+            }),
+        },
+    });
+    assert_eq!(
+        app.state.active_extension_view,
+        Some(("custom-widget".into(), "fallback".into()))
+    );
+    assert_eq!(
+        app.ext_ui.pending_form.as_ref().map(|f| f.ext_id.as_str()),
+        Some("custom-widget")
+    );
+    app.ext_ui.pending_form = None;
+
+    // Stale extension response sequence guard ignores older seq
+    app.state.active_extension_view = Some(("ops-status".into(), "overview".into()));
+    app.state.extension_view_payload = None;
+    app.apply_async_action(pf_rex::app::AsyncAction::ExtensionViewLoaded {
+        generation: app.active_generation() + 99,
+        seq: 1,
+        ext_id: "ops-status".into(),
+        view_id: "overview".into(),
+        payload: Box::new(ExtensionViewPayload {
+            kind: "kv".into(),
+            title: "STALE".into(),
+            ..Default::default()
+        }),
+    });
+    assert!(app.state.extension_view_payload.is_none());
+}

@@ -1593,6 +1593,10 @@ export class ExtensionHost {
     return this.#runtime.hooks.listHealth();
   }
 
+  getConfigSchema(extensionId: string): Readonly<Record<string, unknown>> | undefined {
+    return this.#loaded.get(extensionId)?.registerOptions?.configSchema;
+  }
+
   resetHookHealth(extensionId: string): void {
     this.#runtime.hooks.resetHealth(extensionId);
   }

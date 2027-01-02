@@ -433,10 +433,28 @@ public struct RootView: View {
             case "ledger":
                 store.selectedTab = .main
                 store.mainViewMode = .ledger
+            case "settings":
+                store.selectedTab = .library
+                duoNav.libraryPath = [.settings]
             case "main":
                 store.selectedTab = .main
             default:
                 break
+            }
+        }
+        if let qaExtView = DuoLaunchFlags.qaExtView {
+            let parts = qaExtView.split(separator: "/", maxSplits: 1).map(String.init)
+            if parts.count == 2 {
+                store.selectedTab = .library
+                duoNav.libraryPath = [.extensionView(extId: parts[0], viewId: parts[1], title: parts[1])]
+            }
+        }
+        if let qaExtPanel = DuoLaunchFlags.qaExtPanel {
+            let parts = qaExtPanel.split(separator: "/", maxSplits: 1).map(String.init)
+            if parts.count == 2 {
+                store.selectedTab = .library
+                let fallback = store.extensionsList.first(where: { $0.id == parts[0] })?.preferredFallbackViewId
+                duoNav.libraryPath = [.extensionPanel(extId: parts[0], panelId: parts[1], title: parts[1], fallbackViewId: fallback)]
             }
         }
         if let qaTopic = DuoLaunchFlags.qaTopic {

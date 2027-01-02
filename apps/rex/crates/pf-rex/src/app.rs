@@ -43,6 +43,9 @@ use tokio::sync::mpsc;
 
 use crate::render::{FrameLayout, RenderView, render_app};
 use crate::ui::composer::ComposerState;
+use crate::ui::extensions::{
+    ExtensionActionFormState, ExtensionSettingsModalState, ExtensionUiState,
+};
 use crate::ui::library::LibraryUiState;
 use crate::ui::media_overlay::MediaOverlayManager;
 use crate::ui::new_tab::{NewTabAction, NewTabUiState};
@@ -274,6 +277,50 @@ pub enum AsyncAction {
         generation: u64,
         key: String,
     },
+    ExtensionsLoaded {
+        generation: u64,
+        seq: u64,
+        extensions: Vec<pf_core::ExtensionManifest>,
+    },
+    ExtensionViewLoaded {
+        generation: u64,
+        seq: u64,
+        ext_id: String,
+        view_id: String,
+        payload: Box<pf_core::ExtensionViewPayload>,
+    },
+    ExtensionViewFailed {
+        generation: u64,
+        seq: u64,
+        ext_id: String,
+        view_id: String,
+        error: String,
+    },
+    ExtensionActionDone {
+        generation: u64,
+        op_key: String,
+        seq: u64,
+        result: pf_core::ExtensionActionResult,
+    },
+    ExtensionCommandDone {
+        generation: u64,
+        op_key: String,
+        seq: u64,
+        result: pf_core::ExtensionCommandResult,
+    },
+    ExtensionMutationDone {
+        generation: u64,
+        op_key: String,
+        seq: u64,
+        message: String,
+        reload: bool,
+    },
+    ExtensionMutationFailed {
+        generation: u64,
+        op_key: String,
+        seq: u64,
+        error: String,
+    },
 }
 
 pub struct App {
@@ -284,6 +331,7 @@ pub struct App {
     pub reader_ui: ReaderUiState,
     pub wiki_ui: WikiUiState,
     pub new_tab_ui: NewTabUiState,
+    pub ext_ui: ExtensionUiState,
     pub zoom_target: Option<ZoomTarget>,
     pub tg_available: bool,
     pub media_overlay: MediaOverlayManager,
@@ -324,6 +372,10 @@ pub struct App {
     wiki_node_req_seq: u64,
     wiki_tree_req_seq: u64,
     cull_req_seq: u64,
+    extensions_req_seq: u64,
+    extension_view_req_seq: u64,
+    next_extension_op_seq: u64,
+    extension_op_seq: std::collections::HashMap<String, u64>,
     next_topic_mutation_seq: u64,
     topic_field_seq: std::collections::HashMap<(String, TopicPatchField), u64>,
     monologue_enabled_seq: u64,
@@ -369,6 +421,7 @@ impl App {
             reader_ui: ReaderUiState::default(),
             wiki_ui: WikiUiState::default(),
             new_tab_ui: NewTabUiState::default(),
+            ext_ui: ExtensionUiState::default(),
             zoom_target: None,
             tg_available: detect_tg_binary().is_some(),
             media_overlay,
@@ -405,6 +458,10 @@ impl App {
             wiki_node_req_seq: 0,
             wiki_tree_req_seq: 0,
             cull_req_seq: 0,
+            extensions_req_seq: 0,
+            extension_view_req_seq: 0,
+            next_extension_op_seq: 0,
+            extension_op_seq: std::collections::HashMap::new(),
             next_topic_mutation_seq: 0,
             topic_field_seq: std::collections::HashMap::new(),
             monologue_enabled_seq: 0,
@@ -473,6 +530,7 @@ impl App {
             reader_ui: ReaderUiState::default(),
             wiki_ui: WikiUiState::default(),
             new_tab_ui: NewTabUiState::default(),
+            ext_ui: ExtensionUiState::default(),
             zoom_target: None,
             tg_available: detect_tg_binary().is_some(),
             media_overlay: MediaOverlayManager::new(media_cap.clone()),
@@ -509,6 +567,10 @@ impl App {
             wiki_node_req_seq: 0,
             wiki_tree_req_seq: 0,
             cull_req_seq: 0,
+            extensions_req_seq: 0,
+            extension_view_req_seq: 0,
+            next_extension_op_seq: 0,
+            extension_op_seq: std::collections::HashMap::new(),
             next_topic_mutation_seq: 0,
             topic_field_seq: std::collections::HashMap::new(),
             monologue_enabled_seq: 0,
@@ -660,6 +722,32 @@ impl App {
             }
             self.state.wiki_cull_batches = cull.batches;
         }
+        if let Ok(exts) = client.extensions().await {
+            if !self.is_current_connection(client, generation) {
+                return;
+            }
+            self.state.extensions = exts.extensions;
+            self.ext_ui.clamp_selection(&self.state);
+        }
+        if let Ok(settings) = client.settings().await {
+            if !self.is_current_connection(client, generation) {
+                return;
+            }
+            if let Some(exts_obj) = settings
+                .get("settings")
+                .and_then(|s| s.get("extensions"))
+                .or_else(|| settings.get("extensions"))
+                .and_then(|v| v.as_object())
+            {
+                for (k, v) in exts_obj {
+                    if let Some(m) = v.as_object() {
+                        self.state
+                            .extension_settings_values
+                            .insert(k.clone(), m.clone());
+                    }
+                }
+            }
+        }
         if let Some(first_wiki) = self.state.wiki_tree.first().map(|e| e.path.clone())
             && let Ok(node) = client.wiki_node(&first_wiki).await
             && self.is_current_connection(client, generation)
@@ -764,6 +852,7 @@ impl App {
         self.reader_ui = ReaderUiState::default();
         self.wiki_ui = WikiUiState::default();
         self.new_tab_ui = NewTabUiState::default();
+        self.ext_ui = ExtensionUiState::default();
         self.zoom_target = None;
         self.pending_tg_launch = None;
         self.discuss_attached = None;
@@ -788,6 +877,10 @@ impl App {
         self.wiki_node_req_seq = 0;
         self.wiki_tree_req_seq = 0;
         self.cull_req_seq = 0;
+        self.extensions_req_seq = 0;
+        self.extension_view_req_seq = 0;
+        self.next_extension_op_seq = 0;
+        self.extension_op_seq.clear();
         self.topic_field_seq.clear();
         self.monologue_enabled_seq = 0;
         self.applied_monologue_enabled_seq = 0;
@@ -834,6 +927,7 @@ impl App {
                 reader_ui: &self.reader_ui,
                 wiki_ui: &self.wiki_ui,
                 new_tab_ui: &self.new_tab_ui,
+                ext_ui: &self.ext_ui,
                 zoom_target: self.zoom_target.as_ref(),
                 tg_available: self.tg_available,
                 theme: &self.theme,
@@ -1091,15 +1185,28 @@ impl App {
             self.state.wiki_cull_dirty = false;
             self.cull_req_seq = self.cull_req_seq.wrapping_add(1);
             let cull_seq = self.cull_req_seq;
+            let tx_cull = tx.clone();
+            let client_cull = client.clone();
             tokio::spawn(async move {
-                if let Ok(cull) = client.wiki_cull().await {
-                    let _ = tx.send(AsyncAction::WikiCullLoaded {
+                if let Ok(cull) = client_cull.wiki_cull().await {
+                    let _ = tx_cull.send(AsyncAction::WikiCullLoaded {
                         generation,
                         seq: cull_seq,
                         batches: cull.batches,
                     });
                 }
             });
+        }
+
+        if self.state.extensions_dirty {
+            self.state.extensions_dirty = false;
+            self.spawn_load_extensions();
+        }
+
+        if self.state.extension_view_dirty.take().is_some()
+            && let Some((ext_id, view_id)) = self.state.active_extension_view.clone()
+        {
+            self.spawn_load_extension_view(ext_id, view_id);
         }
     }
 
@@ -1754,6 +1861,144 @@ impl App {
                 batches,
             } if generation == active_gen && seq >= self.cull_req_seq => {
                 self.state.wiki_cull_batches = batches;
+            }
+            AsyncAction::ExtensionsLoaded {
+                generation,
+                seq,
+                extensions,
+            } if generation == active_gen && seq >= self.extensions_req_seq => {
+                self.state.extensions = extensions;
+                self.ext_ui.clamp_selection(&self.state);
+            }
+            AsyncAction::ExtensionViewLoaded {
+                generation,
+                seq,
+                ext_id,
+                view_id,
+                payload,
+            } if generation == active_gen
+                && seq >= self.extension_view_req_seq
+                && self.state.active_extension_view.as_ref().is_some_and(
+                    |(active_ext, active_view)| {
+                        active_ext.as_str() == ext_id.as_str()
+                            && active_view.as_str() == view_id.as_str()
+                    },
+                ) =>
+            {
+                self.state.extension_view_payload = Some(*payload);
+                self.state.extension_view_error = None;
+                self.ext_ui.clamp_selection(&self.state);
+            }
+            AsyncAction::ExtensionViewFailed {
+                generation,
+                seq,
+                ext_id,
+                view_id,
+                error,
+            } if generation == active_gen
+                && seq >= self.extension_view_req_seq
+                && self.state.active_extension_view.as_ref().is_some_and(
+                    |(active_ext, active_view)| {
+                        active_ext.as_str() == ext_id.as_str()
+                            && active_view.as_str() == view_id.as_str()
+                    },
+                ) =>
+            {
+                self.state.extension_view_error = Some(error);
+            }
+            AsyncAction::ExtensionActionDone {
+                generation,
+                op_key,
+                seq,
+                result,
+            } if generation == active_gen
+                && seq >= self.extension_op_seq.get(&op_key).copied().unwrap_or(0) =>
+            {
+                if let Some(msg) = result.message {
+                    self.state.notify(
+                        pf_core::sanitize_terminal_text(&msg),
+                        if result.ok {
+                            ToastLevel::Info
+                        } else {
+                            ToastLevel::Error
+                        },
+                    );
+                } else if !result.ok {
+                    self.state
+                        .notify("Extension action failed".to_string(), ToastLevel::Error);
+                }
+                if result.refresh != Some(false)
+                    && let Some((ext_id, view_id)) = self.state.active_extension_view.clone()
+                {
+                    self.spawn_load_extension_view(ext_id, view_id);
+                }
+            }
+            AsyncAction::ExtensionCommandDone {
+                generation,
+                op_key,
+                seq,
+                result,
+            } if generation == active_gen
+                && seq >= self.extension_op_seq.get(&op_key).copied().unwrap_or(0) =>
+            {
+                if let Some(target) = result.open_view {
+                    // Never hijack or retarget the active extension view while an extension modal is open.
+                    if self.ext_ui.has_modal() {
+                        self.state.notify(
+                            format!(
+                                "Finish open dialog before opening {}/{}",
+                                pf_core::sanitize_terminal_text(&target.extension_id),
+                                pf_core::sanitize_terminal_text(&target.view_id)
+                            ),
+                            ToastLevel::Info,
+                        );
+                    } else {
+                        self.open_extension_view(target.extension_id, target.view_id);
+                    }
+                } else if let Some(out) = result.output.filter(|s| !s.is_empty()) {
+                    self.state
+                        .notify(pf_core::sanitize_terminal_text(&out), ToastLevel::Info);
+                } else {
+                    self.state.notify(
+                        if result.ok {
+                            "Command ran"
+                        } else {
+                            "Command failed"
+                        }
+                        .to_string(),
+                        if result.ok {
+                            ToastLevel::Info
+                        } else {
+                            ToastLevel::Error
+                        },
+                    );
+                }
+            }
+            AsyncAction::ExtensionMutationDone {
+                generation,
+                op_key,
+                seq,
+                message,
+                reload,
+            } if generation == active_gen
+                && seq >= self.extension_op_seq.get(&op_key).copied().unwrap_or(0) =>
+            {
+                self.state
+                    .notify(pf_core::sanitize_terminal_text(&message), ToastLevel::Info);
+                if reload {
+                    self.spawn_load_extensions();
+                }
+            }
+            AsyncAction::ExtensionMutationFailed {
+                generation,
+                op_key,
+                seq,
+                error,
+            } if generation == active_gen
+                && seq >= self.extension_op_seq.get(&op_key).copied().unwrap_or(0) =>
+            {
+                self.state
+                    .notify(pf_core::sanitize_terminal_text(&error), ToastLevel::Error);
             }
             AsyncAction::WikiCullActionFailed {
                 generation,
@@ -2423,12 +2668,69 @@ impl App {
                 return;
             }
             MainSurface::Settings => {
+                if self.handle_extension_modal_key(key) {
+                    return;
+                }
                 match key.code {
                     KeyCode::Esc => self.state.main_surface = MainSurface::Main,
                     KeyCode::Char('t') => self.theme = self.theme.toggle(),
                     KeyCode::Char('m') => {
                         self.composer.model_picker_open = true;
                         self.sync_model_picker_selection();
+                    }
+                    KeyCode::Char('j') if !self.state.extensions.is_empty() => {
+                        self.ext_ui.selected_ext = (self.ext_ui.selected_ext + 1)
+                            .min(self.state.extensions.len().saturating_sub(1));
+                    }
+                    KeyCode::Char('k') => {
+                        self.ext_ui.selected_ext = self.ext_ui.selected_ext.saturating_sub(1);
+                    }
+                    KeyCode::Char('e') => {
+                        if let Some(ext) = self.ext_ui.active_extension(&self.state).cloned()
+                            && ext.is_user()
+                        {
+                            let next_enabled = !ext.is_enabled();
+                            self.spawn_toggle_extension(ext.id, next_enabled);
+                        }
+                    }
+                    KeyCode::Char('a') => {
+                        if let Some(ext) = self.ext_ui.active_extension(&self.state) {
+                            self.ext_ui.review_ext_id = Some(ext.id.clone());
+                        }
+                    }
+                    KeyCode::Char('c') => {
+                        if let Some(ext) = self.ext_ui.active_extension(&self.state).cloned()
+                            && !ext.settings_fields().is_empty()
+                        {
+                            let existing = self.state.extension_settings_values.get(&ext.id);
+                            self.ext_ui.settings_modal =
+                                Some(ExtensionSettingsModalState::open(&ext, existing));
+                        }
+                    }
+                    KeyCode::Char('o') => {
+                        if let Some(ext) = self.ext_ui.active_extension(&self.state).cloned() {
+                            if let Some(view_id) = ext.preferred_fallback_view_id() {
+                                self.open_extension_view(ext.id.clone(), view_id.to_string());
+                            } else {
+                                self.state.notify(
+                                    format!(
+                                        "'{}' has no declarative views.",
+                                        pf_core::sanitize_terminal_text(&ext.name)
+                                    ),
+                                    ToastLevel::Info,
+                                );
+                            }
+                        }
+                    }
+                    KeyCode::Char('R') => {
+                        self.spawn_reload_extensions();
+                    }
+                    KeyCode::Char('x') => {
+                        if let Some(ext) = self.ext_ui.active_extension(&self.state)
+                            && ext.is_user()
+                        {
+                            self.ext_ui.pending_delete_ext_id = Some(ext.id.clone());
+                        }
                     }
                     KeyCode::Down | KeyCode::PageDown => {
                         self.settings_scroll = self.settings_scroll.saturating_add(2);
@@ -2438,6 +2740,13 @@ impl App {
                     }
                     _ => {}
                 }
+                return;
+            }
+            MainSurface::ExtensionView => {
+                if self.handle_extension_modal_key(key) {
+                    return;
+                }
+                self.handle_extension_view_key(key);
                 return;
             }
             MainSurface::Main => {}
@@ -2534,6 +2843,11 @@ impl App {
                         self.zoom_target = None;
                         self.help_open = false;
                         self.server_switcher.open_on_active(&self.server_store);
+                    } else if let Some(ext_id) = suggestions[sel].extension_id.clone()
+                        && let Some(cmd_name) = suggestions[sel].command_name.clone()
+                    {
+                        self.composer.draft.clear();
+                        self.spawn_run_extension_command(ext_id, cmd_name);
                     } else {
                         self.composer.draft = format!("{cmd} ");
                     }
@@ -5104,6 +5418,639 @@ impl App {
                     trace_ref: None,
                 },
             }]);
+        }
+    }
+
+    // ── Extension System v2 (Phase 2) Helpers ───────────────────────────────
+
+    pub fn spawn_load_extensions(&mut self) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let generation = self.connection_generation;
+        self.extensions_req_seq = self.extensions_req_seq.wrapping_add(1);
+        let seq = self.extensions_req_seq;
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            if let Ok(snap) = client.extensions().await {
+                let _ = tx.send(AsyncAction::ExtensionsLoaded {
+                    generation,
+                    seq,
+                    extensions: snap.extensions,
+                });
+            }
+        });
+    }
+
+    pub fn open_extension_view(&mut self, ext_id: String, view_id: String) {
+        self.state.active_extension_view = Some((ext_id.clone(), view_id.clone()));
+        self.state.extension_view_payload = None;
+        self.state.extension_view_error = None;
+        self.ext_ui.selected_item = 0;
+        self.ext_ui.scroll = 0;
+        self.state.main_surface = MainSurface::ExtensionView;
+        self.spawn_load_extension_view(ext_id, view_id);
+    }
+
+    fn next_extension_op_seq_for(&mut self, op_key: &str) -> u64 {
+        self.next_extension_op_seq = self.next_extension_op_seq.wrapping_add(1);
+        let seq = self.next_extension_op_seq;
+        self.extension_op_seq.insert(op_key.to_string(), seq);
+        seq
+    }
+
+    pub fn spawn_load_extension_view(&mut self, ext_id: String, view_id: String) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let generation = self.connection_generation;
+        self.extension_view_req_seq = self.extension_view_req_seq.wrapping_add(1);
+        let seq = self.extension_view_req_seq;
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            match client.extension_view(&ext_id, &view_id).await {
+                Ok(payload) => {
+                    let _ = tx.send(AsyncAction::ExtensionViewLoaded {
+                        generation,
+                        seq,
+                        ext_id,
+                        view_id,
+                        payload: Box::new(payload),
+                    });
+                }
+                Err(err) => {
+                    let _ = tx.send(AsyncAction::ExtensionViewFailed {
+                        generation,
+                        seq,
+                        ext_id,
+                        view_id,
+                        error: err.to_string(),
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn spawn_toggle_extension(&mut self, ext_id: String, enabled: bool) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let generation = self.connection_generation;
+        let op_key = format!("toggle:{ext_id}");
+        let seq = self.next_extension_op_seq_for(&op_key);
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            match client.set_extension_enabled(&ext_id, enabled).await {
+                Ok(res) if res.ok => {
+                    let _ = tx.send(AsyncAction::ExtensionMutationDone {
+                        generation,
+                        op_key,
+                        seq,
+                        message: if enabled {
+                            format!("Enabled {ext_id}")
+                        } else {
+                            format!("Disabled {ext_id}")
+                        },
+                        reload: true,
+                    });
+                }
+                Ok(res) => {
+                    let _ = tx.send(AsyncAction::ExtensionMutationFailed {
+                        generation,
+                        op_key,
+                        seq,
+                        error: res
+                            .error
+                            .unwrap_or_else(|| format!("Approve {ext_id} before enabling.")),
+                    });
+                }
+                Err(err) => {
+                    let _ = tx.send(AsyncAction::ExtensionMutationFailed {
+                        generation,
+                        op_key,
+                        seq,
+                        error: err.to_string(),
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn spawn_approve_extension(&mut self, ext_id: String, capabilities: Vec<String>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let generation = self.connection_generation;
+        let op_key = format!("approve:{ext_id}");
+        let seq = self.next_extension_op_seq_for(&op_key);
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            match client
+                .approve_extension(&ext_id, Some(capabilities.as_slice()))
+                .await
+            {
+                Ok(res) if res.ok => {
+                    let _ = tx.send(AsyncAction::ExtensionMutationDone {
+                        generation,
+                        op_key,
+                        seq,
+                        message: format!("Approved {ext_id}"),
+                        reload: true,
+                    });
+                }
+                Ok(res) => {
+                    let _ = tx.send(AsyncAction::ExtensionMutationFailed {
+                        generation,
+                        op_key,
+                        seq,
+                        error: res
+                            .error
+                            .unwrap_or_else(|| format!("Couldn't approve {ext_id}")),
+                    });
+                }
+                Err(err) => {
+                    let _ = tx.send(AsyncAction::ExtensionMutationFailed {
+                        generation,
+                        op_key,
+                        seq,
+                        error: err.to_string(),
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn spawn_delete_extension(&mut self, ext_id: String) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let generation = self.connection_generation;
+        let op_key = format!("delete:{ext_id}");
+        let seq = self.next_extension_op_seq_for(&op_key);
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            match client.delete_extension(&ext_id).await {
+                Ok(_) => {
+                    let _ = tx.send(AsyncAction::ExtensionMutationDone {
+                        generation,
+                        op_key,
+                        seq,
+                        message: format!("Removed {ext_id}"),
+                        reload: true,
+                    });
+                }
+                Err(err) => {
+                    let _ = tx.send(AsyncAction::ExtensionMutationFailed {
+                        generation,
+                        op_key,
+                        seq,
+                        error: err.to_string(),
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn spawn_reload_extensions(&mut self) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let generation = self.connection_generation;
+        let op_key = "reload".to_string();
+        let seq = self.next_extension_op_seq_for(&op_key);
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            match client.reload_extensions().await {
+                Ok(res) => {
+                    let _ = tx.send(AsyncAction::ExtensionMutationDone {
+                        generation,
+                        op_key,
+                        seq,
+                        message: format!("Reloaded extensions ({} loaded)", res.loaded.len()),
+                        reload: true,
+                    });
+                }
+                Err(err) => {
+                    let _ = tx.send(AsyncAction::ExtensionMutationFailed {
+                        generation,
+                        op_key,
+                        seq,
+                        error: err.to_string(),
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn spawn_extension_action(
+        &mut self,
+        ext_id: String,
+        action_id: String,
+        payload: serde_json::Value,
+    ) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let generation = self.connection_generation;
+        let op_key = format!("action:{ext_id}:{action_id}");
+        let seq = self.next_extension_op_seq_for(&op_key);
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            match client.extension_action(&ext_id, &action_id, &payload).await {
+                Ok(result) => {
+                    let _ = tx.send(AsyncAction::ExtensionActionDone {
+                        generation,
+                        op_key,
+                        seq,
+                        result,
+                    });
+                }
+                Err(err) => {
+                    let _ = tx.send(AsyncAction::ExtensionMutationFailed {
+                        generation,
+                        op_key,
+                        seq,
+                        error: err.to_string(),
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn spawn_run_extension_command(&mut self, ext_id: String, cmd_name: String) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let generation = self.connection_generation;
+        let op_key = format!("command:{ext_id}:{cmd_name}");
+        let seq = self.next_extension_op_seq_for(&op_key);
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            match client.extension_command(&ext_id, &cmd_name, &[]).await {
+                Ok(result) => {
+                    let _ = tx.send(AsyncAction::ExtensionCommandDone {
+                        generation,
+                        op_key,
+                        seq,
+                        result,
+                    });
+                }
+                Err(err) => {
+                    let _ = tx.send(AsyncAction::ExtensionMutationFailed {
+                        generation,
+                        op_key,
+                        seq,
+                        error: err.to_string(),
+                    });
+                }
+            }
+        });
+    }
+
+    fn spawn_save_extension_settings(&mut self, ext_id: String, patch: serde_json::Value) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let generation = self.connection_generation;
+        let op_key = format!("settings:{ext_id}");
+        let seq = self.next_extension_op_seq_for(&op_key);
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            match client.patch_settings(&patch).await {
+                Ok(_) => {
+                    let _ = tx.send(AsyncAction::ExtensionMutationDone {
+                        generation,
+                        op_key,
+                        seq,
+                        message: format!("Saved {ext_id} settings"),
+                        reload: false,
+                    });
+                }
+                Err(err) => {
+                    let _ = tx.send(AsyncAction::ExtensionMutationFailed {
+                        generation,
+                        op_key,
+                        seq,
+                        error: err.to_string(),
+                    });
+                }
+            }
+        });
+    }
+
+    fn trigger_extension_action(
+        &mut self,
+        action: pf_core::ExtensionViewActionDef,
+        item_id: Option<String>,
+    ) {
+        let Some((ext_id, view_id)) = self.state.active_extension_view.clone() else {
+            return;
+        };
+        if action.confirm.as_deref().is_some_and(|c| !c.is_empty()) {
+            self.ext_ui.pending_confirm = Some(crate::ui::extensions::ExtensionPendingConfirm {
+                ext_id,
+                view_id,
+                action,
+                item_id,
+            });
+        } else if !action.fields.is_empty() {
+            self.ext_ui.pending_form = Some(ExtensionActionFormState::open(
+                ext_id, view_id, action, item_id,
+            ));
+        } else {
+            let mut map = action.payload.clone().unwrap_or_default();
+            if let Some(id) = item_id {
+                map.insert("itemId".to_string(), serde_json::json!(id));
+            }
+            self.spawn_extension_action(ext_id, action.id, serde_json::Value::Object(map));
+        }
+    }
+
+    fn handle_extension_modal_key(&mut self, key: KeyEvent) -> bool {
+        // Delete confirmation modal
+        if let Some(del_id) = self.ext_ui.pending_delete_ext_id.clone() {
+            match key.code {
+                KeyCode::Char('y') | KeyCode::Enter => {
+                    self.ext_ui.pending_delete_ext_id = None;
+                    self.spawn_delete_extension(del_id);
+                }
+                KeyCode::Char('n') | KeyCode::Esc => {
+                    self.ext_ui.pending_delete_ext_id = None;
+                }
+                _ => {}
+            }
+            return true;
+        }
+        // Action confirmation modal (bound to immutable ext_id/view_id captured on open)
+        if let Some(confirm) = self.ext_ui.pending_confirm.clone() {
+            match key.code {
+                KeyCode::Char('y') | KeyCode::Enter => {
+                    self.ext_ui.pending_confirm = None;
+                    if !confirm.action.fields.is_empty() {
+                        self.ext_ui.pending_form = Some(ExtensionActionFormState::open(
+                            confirm.ext_id,
+                            confirm.view_id,
+                            confirm.action,
+                            confirm.item_id,
+                        ));
+                    } else {
+                        let mut map = confirm.action.payload.clone().unwrap_or_default();
+                        if let Some(id) = confirm.item_id {
+                            map.insert("itemId".to_string(), serde_json::json!(id));
+                        }
+                        self.spawn_extension_action(
+                            confirm.ext_id,
+                            confirm.action.id,
+                            serde_json::Value::Object(map),
+                        );
+                    }
+                }
+                KeyCode::Char('n') | KeyCode::Esc => {
+                    self.ext_ui.pending_confirm = None;
+                }
+                _ => {}
+            }
+            return true;
+        }
+        // Permission & Capability Review modal
+        if let Some(ext_id) = self.ext_ui.review_ext_id.clone() {
+            match key.code {
+                KeyCode::Esc => self.ext_ui.review_ext_id = None,
+                KeyCode::Char('a') => {
+                    if let Some(ext) = self.state.extensions.iter().find(|e| e.id == ext_id)
+                        && ext.needs_approval()
+                    {
+                        let caps = ext.capabilities.clone();
+                        self.ext_ui.review_ext_id = None;
+                        self.spawn_approve_extension(ext_id, caps);
+                    }
+                }
+                _ => {}
+            }
+            return true;
+        }
+        // Declarative settings editor modal
+        if let Some(mut modal) = self.ext_ui.settings_modal.take() {
+            let mut keep = true;
+            if key.code == KeyCode::Esc {
+                keep = false;
+            } else if key.modifiers.contains(KeyModifiers::CONTROL)
+                && key.code == KeyCode::Char('s')
+            {
+                match modal.build_patch() {
+                    Ok(patch) => {
+                        let ext_id = modal.ext_id.clone();
+                        self.spawn_save_extension_settings(ext_id, patch);
+                        keep = false;
+                    }
+                    Err(_) => {
+                        keep = true;
+                    }
+                }
+            } else if key.code == KeyCode::Tab || key.code == KeyCode::Down {
+                if !modal.fields.is_empty() {
+                    modal.field_idx = (modal.field_idx + 1) % modal.fields.len();
+                }
+            } else if key.code == KeyCode::BackTab || key.code == KeyCode::Up {
+                if !modal.fields.is_empty() {
+                    modal.field_idx =
+                        (modal.field_idx + modal.fields.len() - 1) % modal.fields.len();
+                }
+            } else if let Some(field) = modal.fields.get(modal.field_idx).cloned() {
+                match key.code {
+                    KeyCode::Char(' ')
+                        if field.kind == pf_core::ExtensionConfigFieldKind::Boolean =>
+                    {
+                        let cur = modal.drafts.get(&field.key).map(String::as_str) == Some("true");
+                        modal
+                            .drafts
+                            .insert(field.key, if cur { "false" } else { "true" }.to_string());
+                    }
+                    KeyCode::Char(' ')
+                        if field.kind == pf_core::ExtensionConfigFieldKind::Select
+                            && !field.enum_values.is_empty() =>
+                    {
+                        let cur = modal
+                            .drafts
+                            .get(&field.key)
+                            .map(String::as_str)
+                            .unwrap_or("");
+                        let pos = field.enum_values.iter().position(|v| v == cur).unwrap_or(0);
+                        let next = &field.enum_values[(pos + 1) % field.enum_values.len()];
+                        modal.drafts.insert(field.key, next.clone());
+                    }
+                    KeyCode::Backspace => {
+                        if let Some(buf) = modal.drafts.get_mut(&field.key) {
+                            buf.pop();
+                        }
+                    }
+                    _ => {
+                        if let Some(c) = is_plain_char(key)
+                            && field.kind != pf_core::ExtensionConfigFieldKind::Boolean
+                            && field.kind != pf_core::ExtensionConfigFieldKind::Select
+                        {
+                            modal.drafts.entry(field.key).or_default().push(c);
+                        }
+                    }
+                }
+            }
+            if keep {
+                self.ext_ui.settings_modal = Some(modal);
+            }
+            return true;
+        }
+        // Inline action form modal
+        if let Some(mut form) = self.ext_ui.pending_form.take() {
+            let mut keep = true;
+            if key.code == KeyCode::Esc {
+                keep = false;
+            } else if key.code == KeyCode::Enter {
+                match form.build_payload() {
+                    Ok(payload) => {
+                        self.spawn_extension_action(
+                            form.ext_id.clone(),
+                            form.action.id.clone(),
+                            payload,
+                        );
+                        keep = false;
+                    }
+                    Err(_) => {
+                        keep = true;
+                    }
+                }
+            } else if key.code == KeyCode::Tab || key.code == KeyCode::Down {
+                if !form.action.fields.is_empty() {
+                    form.field_idx = (form.field_idx + 1) % form.action.fields.len();
+                }
+            } else if key.code == KeyCode::BackTab || key.code == KeyCode::Up {
+                if !form.action.fields.is_empty() {
+                    form.field_idx =
+                        (form.field_idx + form.action.fields.len() - 1) % form.action.fields.len();
+                }
+            } else if key.modifiers.contains(KeyModifiers::CONTROL)
+                && key.code == KeyCode::Char('k')
+            {
+                if let Some(field) = form.action.fields.get(form.field_idx)
+                    && field.kind == "select"
+                    && field.allow_custom
+                {
+                    let next = !form.custom_mode.get(&field.name).copied().unwrap_or(false);
+                    form.custom_mode.insert(field.name.clone(), next);
+                    if next {
+                        form.values.insert(field.name.clone(), String::new());
+                    } else if let Some(first) = field.resolved_choices().first() {
+                        form.values.insert(field.name.clone(), first.value.clone());
+                    }
+                }
+            } else if let Some(field) = form.action.fields.get(form.field_idx).cloned() {
+                let is_custom = form.custom_mode.get(&field.name).copied().unwrap_or(false);
+                match key.code {
+                    KeyCode::Char(' ') if field.kind == "boolean" => {
+                        let cur = form.values.get(&field.name).map(String::as_str) == Some("true");
+                        form.values
+                            .insert(field.name, if cur { "false" } else { "true" }.to_string());
+                    }
+                    KeyCode::Char(' ') if field.kind == "select" && !is_custom => {
+                        let choices = field.resolved_choices();
+                        if !choices.is_empty() {
+                            let cur = form
+                                .values
+                                .get(&field.name)
+                                .map(String::as_str)
+                                .unwrap_or("");
+                            let pos = choices.iter().position(|c| c.value == cur).unwrap_or(0);
+                            form.values.insert(
+                                field.name,
+                                choices[(pos + 1) % choices.len()].value.clone(),
+                            );
+                        }
+                    }
+                    KeyCode::Backspace => {
+                        if let Some(buf) = form.values.get_mut(&field.name) {
+                            buf.pop();
+                        }
+                    }
+                    _ => {
+                        if let Some(c) = is_plain_char(key)
+                            && field.kind != "boolean"
+                            && (field.kind != "select" || is_custom)
+                        {
+                            form.values.entry(field.name).or_default().push(c);
+                        }
+                    }
+                }
+            }
+            if keep {
+                self.ext_ui.pending_form = Some(form);
+            }
+            return true;
+        }
+        false
+    }
+
+    fn handle_extension_view_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc => {
+                self.state.main_surface = MainSurface::Settings;
+            }
+            KeyCode::Char('r') => {
+                if let Some((ext_id, view_id)) = self.state.active_extension_view.clone() {
+                    self.spawn_load_extension_view(ext_id, view_id);
+                }
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
+                if let Some(payload) = &self.state.extension_view_payload {
+                    if payload.kind == "list_detail" && !payload.items.is_empty() {
+                        self.ext_ui.selected_item = (self.ext_ui.selected_item + 1)
+                            .min(payload.items.len().saturating_sub(1));
+                    } else {
+                        self.ext_ui.scroll = self.ext_ui.scroll.saturating_add(1);
+                    }
+                }
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                if let Some(payload) = &self.state.extension_view_payload {
+                    if payload.kind == "list_detail" {
+                        self.ext_ui.selected_item = self.ext_ui.selected_item.saturating_sub(1);
+                    } else {
+                        self.ext_ui.scroll = self.ext_ui.scroll.saturating_sub(1);
+                    }
+                }
+            }
+            KeyCode::Enter => {
+                let first_action = self.state.extension_view_payload.as_ref().and_then(|p| {
+                    if let Some(item) = p.items.get(self.ext_ui.selected_item)
+                        && let Some(act) = item.actions.first()
+                    {
+                        return Some((act.clone(), Some(item.id.clone())));
+                    }
+                    p.global_actions.first().map(|act| (act.clone(), None))
+                });
+                if let Some((action, item_id)) = first_action {
+                    self.trigger_extension_action(action, item_id);
+                }
+            }
+            KeyCode::Char(c) => {
+                let key_str = c.to_string();
+                let matched = self.state.extension_view_payload.as_ref().and_then(|p| {
+                    if let Some(item) = p.items.get(self.ext_ui.selected_item)
+                        && let Some(act) = item
+                            .actions
+                            .iter()
+                            .find(|a| a.key.as_deref() == Some(key_str.as_str()))
+                    {
+                        return Some((act.clone(), Some(item.id.clone())));
+                    }
+                    p.global_actions
+                        .iter()
+                        .find(|a| a.key.as_deref() == Some(key_str.as_str()))
+                        .map(|act| (act.clone(), None))
+                });
+                if let Some((action, item_id)) = matched {
+                    self.trigger_extension_action(action, item_id);
+                }
+            }
+            _ => {}
         }
     }
 }

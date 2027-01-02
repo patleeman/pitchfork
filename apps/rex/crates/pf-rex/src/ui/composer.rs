@@ -3,9 +3,9 @@
 
 use pf_core::skills::active_slash_query;
 use pf_core::{
-    AppState, SlashSuggestion, build_slash_suggestions, collapse_model_effort_variants,
-    compact_tokens, format_context_window_badge, format_provider_display_name,
-    format_reasoning_effort_label, visible_providers_for_picker,
+    AppState, SlashSuggestion, build_slash_suggestions_with_extensions,
+    collapse_model_effort_variants, compact_tokens, format_context_window_badge,
+    format_provider_display_name, format_reasoning_effort_label, visible_providers_for_picker,
 };
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -38,7 +38,7 @@ impl ComposerState {
         let Some(query) = active_slash_query(&self.draft) else {
             return Vec::new();
         };
-        build_slash_suggestions(query, &state.installed_skills)
+        build_slash_suggestions_with_extensions(query, &state.installed_skills, &state.extensions)
     }
 }
 
@@ -271,7 +271,11 @@ pub fn render_composer(
                         .slash_selected
                         .min(suggestions.len().saturating_sub(1));
                 let bg = if sel { theme.active_bg } else { theme.surface };
-                let text = format!("{}  {}", s.command, s.summary);
+                let text = format!(
+                    "{}  {}",
+                    pf_core::sanitize_terminal_text(&s.command),
+                    pf_core::sanitize_terminal_text(&s.summary)
+                );
                 Line::from(Span::styled(
                     truncate_to_width(&text, p_inner.width as usize),
                     Style::default()

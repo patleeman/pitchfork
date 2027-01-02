@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import SwiftUI
 #if canImport(WebKit)
 import WebKit
@@ -10,10 +11,10 @@ import UIKit
 /// Pure helper that sanitizes and wraps inline HTML embeds and Design screen previews
 /// in a strict non-network Content-Security-Policy sandbox.
 public enum SandboxedHTMLEmbed {
-    /// Strict Content-Security-Policy allowing only inline scripts/styles and data/blob media.
+    /// Strict Content-Security-Policy unified with Desktop (`@pitchfork/core` `STRICT_PANEL_CSP`).
     /// Blocks all network requests, external frames, objects, form actions, and base-URI hijacks.
     public static let cspPolicy =
-        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';"
+        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';"
 
     private static let cspMetaTag = "<meta http-equiv=\"Content-Security-Policy\" content=\"\(cspPolicy)\">"
 
@@ -22,18 +23,13 @@ public enum SandboxedHTMLEmbed {
         options: [.caseInsensitive]
     )
 
-    private static let headOpenRegex = try? NSRegularExpression(
-        pattern: #"<head(?:\s(?:[^>"']|"[^"]*"|'[^']*')*)?>"#,
-        options: [.caseInsensitive]
-    )
-
-    private static let htmlOpenRegex = try? NSRegularExpression(
-        pattern: #"<html(?:\s(?:[^>"']|"[^"]*"|'[^']*')*)?>"#,
-        options: [.caseInsensitive]
-    )
-
     private static let metaCSPEquivRegex = try? NSRegularExpression(
-        pattern: #"\bhttp-equiv\s*=\s*(?:"\s*content-security-policy\s*"|'\s*content-security-policy\s*'|content-security-policy(?=[\s/>]))"#,
+        pattern: #"\bhttp-equiv\s*=\s*(?:"\s*(?:content-security-policy|refresh)\s*"|'\s*(?:content-security-policy|refresh)\s*'|(?:content-security-policy|refresh)(?=[\s/>]))"#,
+        options: [.caseInsensitive]
+    )
+
+    private static let leadingDoctypeRegex = try? NSRegularExpression(
+        pattern: #"^\s*<!doctype\b[^>]*>"#,
         options: [.caseInsensitive]
     )
 
@@ -221,9 +217,9 @@ public enum SandboxedHTMLEmbed {
         return out
     }
 
-    /// Strips any existing CSP `<meta>` and `<base>` tags (and existing viewport `<meta>` tags
-    /// when `viewportWidth` is supplied), injects the strict CSP policy allowing inline scripts
-    /// with zero network access, and wraps HTML fragments in a dark-theme mobile HTML5 shell.
+    /// Strips any existing CSP/refresh `<meta>` and `<base>` tags (and existing viewport `<meta>` tags
+    /// when `viewportWidth` is supplied), then UNCONDITIONALLY prepends a synthetic `<head>` with the
+    /// strict CSP policy at byte 0 before any untrusted comments, scripts, or markup.
     public static func wrap(_ rawHTML: String, viewportWidth: Double? = nil, containerWidth: Double? = nil) -> String {
         let overrideViewport = (viewportWidth ?? 0) > 0 ? viewportWidth : nil
         let injectedViewportTag = overrideViewport.map { viewportMetaTag(viewportWidth: $0, containerWidth: containerWidth) }
@@ -233,21 +229,15 @@ public enum SandboxedHTMLEmbed {
         let isFullDocument = fullDocumentRegex?.firstMatch(in: sanitized, options: [], range: fullRange) != nil
 
         if isFullDocument {
-            let headInjection = injectedViewportTag.map { "\n\(cspMetaTag)\n\($0)" } ?? "\n\(cspMetaTag)"
-            let syntheticHead = injectedViewportTag.map { "<head>\(cspMetaTag)\($0)</head>" } ?? "<head>\(cspMetaTag)</head>"
-            if let headMatch = headOpenRegex?.firstMatch(in: sanitized, options: [], range: fullRange),
-               let swiftRange = Range(headMatch.range, in: sanitized) {
-                var result = sanitized
-                result.insert(contentsOf: headInjection, at: swiftRange.upperBound)
-                return result
+            let bodyContent: String
+            if let docMatch = leadingDoctypeRegex?.firstMatch(in: sanitized, options: [], range: fullRange),
+               let swiftRange = Range(docMatch.range, in: sanitized) {
+                bodyContent = String(sanitized[swiftRange.upperBound...])
+            } else {
+                bodyContent = sanitized
             }
-            if let htmlMatch = htmlOpenRegex?.firstMatch(in: sanitized, options: [], range: fullRange),
-               let swiftRange = Range(htmlMatch.range, in: sanitized) {
-                var result = sanitized
-                result.insert(contentsOf: "\n\(syntheticHead)", at: swiftRange.upperBound)
-                return result
-            }
-            return "\(syntheticHead)\n\(sanitized)"
+            let vpLine = injectedViewportTag.map { "\n\($0)" } ?? ""
+            return "<!doctype html><head>\(cspMetaTag)\(vpLine)</head>\n\(bodyContent)"
         }
 
         let fragmentViewport = injectedViewportTag ?? "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
@@ -288,6 +278,335 @@ public enum SandboxedHTMLEmbed {
         return hash
     }
 }
+
+// MARK: - Tier-B `pf-panel-rpc/v1` Bridge Protocol
+
+public enum PanelRpcBridge {
+    public static let protocolName = "pf-panel-rpc/v1"
+    public static let handlerName = "pitchforkPanelBridge"
+    public static let maxBytes = 256 * 1024
+
+    public static let allowedMethods: Set<String> = [
+        "view.get",
+        "action.invoke",
+        "action.run",
+        "route.fetch",
+        "nav.openFallbackView",
+        "nav.openExternalUrl",
+        "theme.get",
+        "toast",
+    ]
+
+    private static let allowedThemeVars: Set<String> = [
+        "--orbit-bg",
+        "--orbit-surface",
+        "--orbit-text",
+        "--orbit-muted",
+        "--orbit-border",
+        "--orbit-accent",
+    ]
+
+    public struct ValidatedRequest: Sendable, Equatable {
+        public let id: String
+        public let method: String
+        public let paramsJSON: String
+
+        public var paramsObject: [String: Any] {
+            guard let data = paramsJSON.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { return [:] }
+            return obj
+        }
+    }
+
+    public enum ValidationResult: Sendable, Equatable {
+        case ok(ValidatedRequest)
+        case error(code: String, message: String, id: String?)
+    }
+
+    /// Generates a 128-bit cryptographic random hex nonce for a single WKWebView mount.
+    public static func generateNonce() -> String {
+        var bytes = [UInt8](repeating: 0, count: 16)
+        let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        if status != errSecSuccess {
+            for idx in bytes.indices {
+                bytes[idx] = UInt8.random(in: 0...255)
+            }
+        }
+        return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Sanitizes CSS custom property values before injecting into panel `<style>`.
+    public static func sanitizeCSSValue(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let blocked = [";", "<", ">", "{", "}", "\\", "/"]
+        if blocked.contains(where: { trimmed.contains($0) }) { return nil }
+        let lower = trimmed.lowercased()
+        if lower.contains("url(") || lower.contains("expression(") { return nil }
+        return trimmed
+    }
+
+    /// Validates incoming `WKScriptMessage` body against protocol, mount nonce, size cap, and allowlist.
+    public static func validateRequest(_ raw: Any, expectedNonce: String) -> ValidationResult {
+        guard let msg = raw as? [String: Any] else {
+            return .error(code: "bad_envelope", message: "RPC message must be an object", id: nil)
+        }
+        let reqId = msg["id"] as? String
+        guard (msg["protocol"] as? String) == protocolName else {
+            return .error(code: "bad_protocol", message: "Unsupported panel RPC protocol", id: reqId)
+        }
+        guard !expectedNonce.isEmpty, let nonce = msg["nonce"] as? String, nonce == expectedNonce else {
+            return .error(code: "bad_nonce", message: "Invalid panel channel nonce", id: reqId)
+        }
+        guard let id = reqId, !id.isEmpty, id.count <= 128 else {
+            return .error(code: "bad_id", message: "RPC request id must be a non-empty string", id: nil)
+        }
+        guard JSONSerialization.isValidJSONObject(msg),
+              let encoded = try? JSONSerialization.data(withJSONObject: msg)
+        else {
+            return .error(code: "bad_payload", message: "RPC payload is not serializable", id: id)
+        }
+        guard encoded.count <= maxBytes else {
+            return .error(code: "payload_too_large", message: "RPC payload exceeds \(maxBytes) bytes", id: id)
+        }
+        guard let method = msg["method"] as? String, allowedMethods.contains(method) else {
+            return .error(code: "method_not_allowed", message: "Method is not allowlisted", id: id)
+        }
+        let paramsJSON: String
+        if let params = msg["params"] {
+            guard let paramsObj = params as? [String: Any],
+                  JSONSerialization.isValidJSONObject(paramsObj),
+                  let data = try? JSONSerialization.data(withJSONObject: paramsObj),
+                  let text = String(data: data, encoding: .utf8)
+            else {
+                return .error(code: "bad_params", message: "RPC params must be an object", id: id)
+            }
+            paramsJSON = text
+        } else {
+            paramsJSON = "{}"
+        }
+        return .ok(ValidatedRequest(id: id, method: method, paramsJSON: paramsJSON))
+    }
+
+    /// Fail-closed mount & connection validity check enforced both at queued Task entry
+    /// (before any network/action dispatch) and again post-await (before replying to JS).
+    public static func isMountActive(
+        disposed: Bool,
+        hasWebView: Bool,
+        currentMount: UUID,
+        expectedMount: UUID,
+        currentConnection: UInt64,
+        expectedConnection: UInt64
+    ) -> Bool {
+        !disposed && hasWebView && currentMount == expectedMount && currentConnection == expectedConnection
+    }
+
+    /// Runs `operation` only when the captured mount and connection are still active at entry.
+    @MainActor
+    @discardableResult
+    public static func runIfMountActive(
+        isActive: () -> Bool,
+        operation: () async -> Void
+    ) async -> Bool {
+        guard isActive() else { return false }
+        await operation()
+        return true
+    }
+
+    /// Validates untrusted identifiers (`viewId`, `actionId`) passed over the panel RPC bridge.
+    public static func isValidIdentifier(_ raw: String) -> Bool {
+        guard !raw.isEmpty, raw != ".", !raw.contains("..") else { return false }
+        return raw.range(of: #"^[a-zA-Z0-9._-]{1,128}$"#, options: .regularExpression) != nil
+    }
+
+    /// Fail-closed capability gate matching Desktop `ExtensionPanelTab.tsx`.
+    public static func canInvoke(method: String, capabilities: [String]?) -> Bool {
+        guard let capabilities, !capabilities.isEmpty else { return false }
+        let caps = Set(capabilities)
+        switch method {
+        case "view.get", "action.invoke", "action.run":
+            return caps.contains("ui:slots") || caps.contains("ui:web-panel")
+        case "route.fetch":
+            return caps.contains("routes:private") || caps.contains("routes:public")
+        default:
+            return true
+        }
+    }
+
+    /// Validates canonical `/ext/<extId>/<subPath>` scoping so panels cannot escape their namespace.
+    public static func validateRouteSubPath(_ subPath: String, extId: String) -> String? {
+        guard !extId.isEmpty,
+              extId.range(of: #"^[a-z0-9][a-z0-9_-]{0,47}$"#, options: .regularExpression) != nil
+        else { return nil }
+
+        let trimmed = subPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/"),
+              !trimmed.hasPrefix("//"),
+              !trimmed.contains("\\"),
+              !trimmed.contains("\0")
+        else { return nil }
+
+        let lower = trimmed.lowercased()
+        if trimmed.contains("..")
+            || lower.contains("%2e")
+            || lower.contains("%2f")
+            || lower.contains("%5c")
+            || lower.contains("%00") {
+            return nil
+        }
+
+        // Split path from query/fragment before normalizing so query values don't break path check.
+        let cutIdx = trimmed.firstIndex(where: { $0 == "?" || $0 == "#" }) ?? trimmed.endIndex
+        let pathPart = String(trimmed[..<cutIdx])
+        let suffix = String(trimmed[cutIdx...])
+        guard let decoded = pathPart.removingPercentEncoding,
+              !decoded.contains(".."),
+              !decoded.contains("\\"),
+              !decoded.contains("\0"),
+              !decoded.hasPrefix("//")
+        else { return nil }
+
+        let base = URL(string: "http://local.invalid")!
+        let expectedPrefix = "/ext/\(extId)/"
+        guard let candidate = URL(string: "/ext/\(extId)\(pathPart)\(suffix)", relativeTo: base)?.standardized else {
+            return nil
+        }
+        let resolvedPath = candidate.path
+        guard resolvedPath == "/ext/\(extId)" || resolvedPath.hasPrefix(expectedPrefix) else {
+            return nil
+        }
+        return "\(pathPart)\(suffix)"
+    }
+
+    /// Validates that an external link requested by a panel is strictly `https://`.
+    public static func validateExternalHTTPSURL(_ raw: String) -> URL? {
+        guard let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              url.scheme?.lowercased() == "https",
+              url.host != nil
+        else { return nil }
+        return url
+    }
+
+    /// Builds the frozen `window.pitchfork` RPC stub injected after CSP meta and before author scripts.
+    public static func buildStubScript(nonce: String) -> String {
+        let safeNonce = (try? String(data: JSONSerialization.data(withJSONObject: [nonce]), encoding: .utf8)) ?? "[\"\"]"
+        let nonceExpr = "\(safeNonce)[0]"
+        return """
+        (function(){
+          var PROTO=\(protocolName.debugDescription);
+          var NONCE=\(nonceExpr);
+          var HANDLER=\(handlerName.debugDescription);
+          var pending=new Map();
+          var listeners=new Map();
+          var seq=0;
+          function applyTheme(vars){
+            if(!vars||typeof vars!=='object')return;
+            var root=document.documentElement;
+            if(!root||!root.style)return;
+            var keys=['--orbit-bg','--orbit-surface','--orbit-text','--orbit-muted','--orbit-border','--orbit-accent'];
+            for(var i=0;i<keys.length;i++){
+              var k=keys[i],v=vars[k];
+              if(typeof v==='string'&&v&&!/[;<>{}\\\\/]|url\\s*\\(|expression\\s*\\(/i.test(v)){
+                root.style.setProperty(k,v);
+              }
+            }
+          }
+          function receive(d){
+            if(!d||typeof d!=='object'||d.protocol!==PROTO||d.nonce!==NONCE)return;
+            if(typeof d.event==='string'){
+              if(d.event==='theme'&&d.data&&d.data.vars){applyTheme(d.data.vars);}
+              var list=listeners.get(d.event);
+              if(list){list.forEach(function(fn){try{fn(d.data);}catch(_e){}});}
+              return;
+            }
+            if(typeof d.id==='string'&&pending.has(d.id)){
+              var entry=pending.get(d.id);
+              pending.delete(d.id);
+              clearTimeout(entry.timer);
+              if(d.ok){entry.resolve(d.result);}
+              else{entry.reject(new Error((d.error&&d.error.message)||'Panel RPC error'));}
+            }
+          }
+          Object.defineProperty(window,'__pfPanelReceive',{value:receive,writable:false,configurable:false});
+          function call(method,params){
+            var bridge=window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers[HANDLER];
+            if(!bridge){return Promise.reject(new Error('Panel bridge unavailable'));}
+            var id='rpc_'+(++seq);
+            return new Promise(function(resolve,reject){
+              var timer=setTimeout(function(){pending.delete(id);reject(new Error('Panel RPC timed out: '+method));},15000);
+              pending.set(id,{resolve:resolve,reject:reject,timer:timer});
+              bridge.postMessage({protocol:PROTO,nonce:NONCE,id:id,method:method,params:params||{}});
+            });
+          }
+          function onEvent(name,fn){
+            if(typeof fn!=='function')return function(){};
+            var set=listeners.get(name);
+            if(!set){set=new Set();listeners.set(name,set);}
+            set.add(fn);
+            return function(){set.delete(fn);};
+          }
+          var api=Object.freeze({
+            protocol:PROTO,
+            call:call,
+            onEvent:onEvent,
+            view:Object.freeze({get:function(viewId){return call('view.get',{viewId:viewId});}}),
+            action:Object.freeze({
+              invoke:function(actionId,payload){return call('action.invoke',{actionId:actionId,payload:payload||{}});},
+              run:function(actionId,payload){return call('action.run',{actionId:actionId,payload:payload||{}});}
+            }),
+            route:Object.freeze({fetch:function(method,subPath,body){return call('route.fetch',{method:method,subPath:subPath,body:body});}}),
+            nav:Object.freeze({
+              openFallbackView:function(){return call('nav.openFallbackView',{});},
+              openExternalUrl:function(url){return call('nav.openExternalUrl',{url:url});}
+            }),
+            toast:function(message){return call('toast',{message:String(message||'')});},
+            theme:Object.freeze({get:function(){return call('theme.get',{});}})
+          });
+          try{Object.defineProperty(window,'pitchfork',{value:api,writable:false,configurable:false});}
+          catch(_e){window.pitchfork=api;}
+        })();
+        """
+    }
+
+    /// Wraps untrusted Tier-B HTML with strict CSP, Orbit theme CSS vars, and `window.pitchfork` stub
+    /// placed unconditionally inside our synthetic leading `<head>` BEFORE any untrusted comments/scripts.
+    public static func wrapPanelHTML(_ rawHTML: String, nonce: String, themeVars: [String: String]) -> String {
+        let stripped = SandboxedHTMLEmbed.wrap(rawHTML)
+        let themeDecls = themeVars
+            .filter { allowedThemeVars.contains($0.key) }
+            .sorted(by: { $0.key < $1.key })
+            .compactMap { pair -> String? in
+                guard let clean = sanitizeCSSValue(pair.value) else { return nil }
+                return "\(pair.key): \(clean);"
+            }
+            .joined(separator: " ")
+        let themeTag = themeDecls.isEmpty ? "" : "<style data-pf-orbit-theme>:root { \(themeDecls) }</style>\n"
+        let stubTag = "<script data-pf-panel-rpc>\(buildStubScript(nonce: nonce))</script>\n"
+        let cspTag = "<meta http-equiv=\"Content-Security-Policy\" content=\"\(SandboxedHTMLEmbed.cspPolicy)\">"
+        let prefix = "<!doctype html><head>\(cspTag)"
+        if stripped.hasPrefix(prefix) {
+            let tail = stripped.dropFirst(prefix.count)
+            return "\(prefix)\n\(themeTag)\(stubTag)\(tail)"
+        }
+        return "<!doctype html><head>\(cspTag)\n\(themeTag)\(stubTag)</head>\n\(stripped)"
+    }
+}
+
+#if canImport(WebKit)
+/// Weak trampoline preventing retain cycles between `WKUserContentController` and Coordinators.
+final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    private weak var target: (any WKScriptMessageHandler)?
+
+    init(_ target: any WKScriptMessageHandler) {
+        self.target = target
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.userContentController(userContentController, didReceive: message)
+    }
+}
+#endif
 
 #if canImport(UIKit) && canImport(WebKit)
 /// Strictly sandboxed `WKWebView` for inline HTML embeds and Design screen previews.

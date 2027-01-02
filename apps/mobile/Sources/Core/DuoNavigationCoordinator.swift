@@ -30,6 +30,8 @@ public enum LibraryRoute: Hashable, Sendable {
     case ledger
     case settings
     case thread(id: String)
+    case extensionView(extId: String, viewId: String, title: String)
+    case extensionPanel(extId: String, panelId: String, title: String, fallbackViewId: String?)
 }
 
 /// Shared navigation back-stack coordinator optimized for the folded iPhone Duo right rail.

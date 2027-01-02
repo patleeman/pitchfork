@@ -69,6 +69,7 @@ public enum ComposerLayoutMetrics: Sendable {
 
 public struct ComposerView: View {
     @Environment(PitchforkStore.self) private var store
+    @Environment(DuoNavigationCoordinator.self) private var duoNav
     @Environment(\.palette) private var palette
     @Environment(\.shellPosture) private var posture
     @Environment(\.shellInnerScreen) private var innerScreen
@@ -659,6 +660,7 @@ public struct ComposerView: View {
         _ = draftBuffer.syncRevision
         return ComposerSlashAutocomplete.items(
             installedSkills: store.installedSkills,
+            extensions: store.extensionsList,
             input: draftBuffer.text
         )
     }
@@ -672,11 +674,11 @@ public struct ComposerView: View {
                         applySlashCommand(entry)
                     } label: {
                         HStack(spacing: 5) {
-                            Text(entry.cmd)
+                            Text(ExtensionTextSanitizer.sanitize(entry.cmd))
                                 .font(.system(size: 12, weight: .semibold).monospaced())
                                 .foregroundStyle(entry.isSkill ? palette.accent : palette.ink)
                             if !entry.desc.isEmpty {
-                                Text(entry.desc)
+                                Text(ExtensionTextSanitizer.sanitize(entry.desc))
                                     .font(.system(size: 11))
                                     .foregroundStyle(palette.inkMuted)
                                     .lineLimit(1)
@@ -712,9 +714,33 @@ public struct ComposerView: View {
         case "/ledger":
             _ = draftBuffer.takeText()
             store.mainViewMode = (store.mainViewMode == .ledger) ? .chat : .ledger
+        case "/settings":
+            _ = draftBuffer.takeText()
+            duoNav.pushLibrary(.settings, on: store.selectedTab)
         default:
-            draftBuffer.replaceTextExternally("\(entry.cmd) ")
-            inputFocused = true
+            if let extId = entry.extensionId, let cmdName = entry.commandName {
+                _ = draftBuffer.takeText()
+                Task {
+                    do {
+                        let res = try await store.runExtensionCommand(extId: extId, cmdName: cmdName)
+                        if let open = res.openView {
+                            duoNav.pushLibrary(
+                                .extensionView(extId: open.extensionId, viewId: open.viewId, title: entry.desc),
+                                on: store.selectedTab
+                            )
+                        } else if let out = res.output, !out.isEmpty {
+                            store.showToast(ExtensionTextSanitizer.sanitize(out))
+                        } else {
+                            store.showToast(res.ok ? "Ran \(entry.cmd)" : "Command failed")
+                        }
+                    } catch {
+                        store.showToast("Command failed: \(error.localizedDescription)")
+                    }
+                }
+            } else {
+                draftBuffer.replaceTextExternally("\(entry.cmd) ")
+                inputFocused = true
+            }
         }
     }
 

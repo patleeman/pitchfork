@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::attention::{AttentionItem, sort_open_attention};
+use crate::extensions::{ExtensionManifest, ExtensionViewPayload};
 use crate::format::ClockCache;
 use crate::ledger_tree::LedgerFilter;
 use crate::projects::ProjectSortMode;
@@ -23,6 +24,7 @@ pub enum MainSurface {
     Wiki,
     NewTab,
     Settings,
+    ExtensionView,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -123,6 +125,13 @@ pub struct AppState {
     pub providers: Vec<ProviderStatus>,
     pub models_by_provider: HashMap<String, Vec<ModelInfo>>,
     pub installed_skills: Vec<InstalledSkill>,
+    pub extensions: Vec<ExtensionManifest>,
+    pub extensions_dirty: bool,
+    pub extension_view_dirty: Option<String>,
+    pub active_extension_view: Option<(String, String)>,
+    pub extension_view_payload: Option<ExtensionViewPayload>,
+    pub extension_view_error: Option<String>,
+    pub extension_settings_values: HashMap<String, serde_json::Map<String, serde_json::Value>>,
     pub queue: HashMap<String, Vec<QueuedMessage>>,
     pub active_turns: HashMap<String, ActiveTurn>,
     pub context_usage: HashMap<String, ContextUsage>,
@@ -477,6 +486,7 @@ impl AppState {
                 self.thumbnail_bump = self.thumbnail_bump.wrapping_add(1);
             }
             ServerEvent::ExtensionUpdated { extension_id, .. } => {
+                self.extensions_dirty = true;
                 if extension_id == "wiki-cull" {
                     self.wiki_cull_dirty = true;
                 } else if extension_id == "pages" {
@@ -484,6 +494,14 @@ impl AppState {
                 } else if extension_id == "designs" {
                     self.designs_dirty = true;
                     self.thumbnail_bump = self.thumbnail_bump.wrapping_add(1);
+                }
+                if extension_id == "*"
+                    || self
+                        .active_extension_view
+                        .as_ref()
+                        .is_some_and(|(active_ext, _)| active_ext == &extension_id)
+                {
+                    self.extension_view_dirty = Some(extension_id);
                 }
             }
             ServerEvent::AttentionCreated { item, .. } => {

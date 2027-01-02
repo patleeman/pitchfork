@@ -3,6 +3,7 @@
 
 pub mod attention;
 pub mod demo;
+pub mod extensions;
 pub mod format;
 pub mod ledger_tree;
 pub mod library;
@@ -15,6 +16,7 @@ pub mod timeline;
 pub mod types;
 
 pub use attention::*;
+pub use extensions::*;
 pub use format::{
     ClockCache, compact_tokens, format_wiki_breadcrumb, format_wiki_display_name, now_iso_utc,
     parse_iso_ms, plain_truncate, relative_time, sanitize_ledger_text, short_sha,
@@ -46,7 +48,10 @@ pub use servers::{
     save, save_bytes_atomic, save_to, serialize_store, servers_file, servers_file_from,
     validate_server_url, write_profile_token_file,
 };
-pub use skills::{SlashSuggestion, build_slash_suggestions, builtin_commands};
+pub use skills::{
+    SlashSuggestion, build_slash_suggestions, build_slash_suggestions_with_extensions,
+    builtin_commands,
+};
 pub use state::{
     ActiveTurn, ActiveTurnTool, AppState, MainSurface, MainViewMode, Toast, ToastLevel,
     effective_topic_filters,

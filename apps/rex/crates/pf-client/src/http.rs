@@ -976,6 +976,116 @@ impl FkdClient {
     ) -> Result<serde_json::Value, ClientError> {
         self.patch_json("/api/v1/settings", patch).await
     }
+
+    // ── Extensions v2 API ───────────────────────────────────────────────────
+
+    pub async fn extensions(&self) -> Result<pf_core::ExtensionsSnapshot, ClientError> {
+        self.get("/api/v1/extensions").await
+    }
+
+    pub async fn reload_extensions(&self) -> Result<pf_core::ExtensionReloadResult, ClientError> {
+        self.post_json("/api/v1/extensions/reload", &serde_json::json!({}))
+            .await
+    }
+
+    pub async fn set_extension_enabled(
+        &self,
+        id: &str,
+        enabled: bool,
+    ) -> Result<pf_core::ExtensionLifecycleResult, ClientError> {
+        let action = if enabled { "enable" } else { "disable" };
+        let path = format!("/api/v1/extensions/{}/{action}", encode_segment(id));
+        let resp = self
+            .request(Method::POST, &path)
+            .json(&serde_json::json!({}))
+            .send()
+            .await?;
+        let status = resp.status();
+        let bytes = resp.bytes().await?;
+        if (status.is_success() || status.as_u16() == 409)
+            && let Ok(parsed) = serde_json::from_slice::<pf_core::ExtensionLifecycleResult>(&bytes)
+        {
+            return Ok(parsed);
+        }
+        Err(ClientError::Api {
+            status: status.as_u16(),
+            message: String::from_utf8_lossy(&bytes).chars().take(240).collect(),
+        })
+    }
+
+    pub async fn approve_extension(
+        &self,
+        id: &str,
+        capabilities: Option<&[String]>,
+    ) -> Result<pf_core::ExtensionLifecycleResult, ClientError> {
+        let path = format!("/api/v1/extensions/{}/approve", encode_segment(id));
+        let body = match capabilities {
+            Some(caps) => serde_json::json!({ "capabilities": caps }),
+            None => serde_json::json!({}),
+        };
+        let resp = self.request(Method::POST, &path).json(&body).send().await?;
+        let status = resp.status();
+        let bytes = resp.bytes().await?;
+        if (status.is_success() || status.as_u16() == 409)
+            && let Ok(parsed) = serde_json::from_slice::<pf_core::ExtensionLifecycleResult>(&bytes)
+        {
+            return Ok(parsed);
+        }
+        Err(ClientError::Api {
+            status: status.as_u16(),
+            message: String::from_utf8_lossy(&bytes).chars().take(240).collect(),
+        })
+    }
+
+    pub async fn delete_extension(
+        &self,
+        id: &str,
+    ) -> Result<pf_core::ExtensionDeleteResult, ClientError> {
+        let path = format!("/api/v1/extensions/{}", encode_segment(id));
+        self.delete_json(&path).await
+    }
+
+    pub async fn extension_view(
+        &self,
+        ext_id: &str,
+        view_id: &str,
+    ) -> Result<pf_core::ExtensionViewPayload, ClientError> {
+        let path = format!(
+            "/api/v1/ext/{}/views/{}",
+            encode_segment(ext_id),
+            encode_segment(view_id)
+        );
+        self.get(&path).await
+    }
+
+    pub async fn extension_action(
+        &self,
+        ext_id: &str,
+        action_id: &str,
+        payload: &serde_json::Value,
+    ) -> Result<pf_core::ExtensionActionResult, ClientError> {
+        let path = format!(
+            "/api/v1/ext/{}/actions/{}",
+            encode_segment(ext_id),
+            encode_segment(action_id)
+        );
+        self.post_json(&path, payload).await
+    }
+
+    pub async fn extension_command(
+        &self,
+        ext_id: &str,
+        cmd_name: &str,
+        args: &[String],
+    ) -> Result<pf_core::ExtensionCommandResult, ClientError> {
+        let path = format!(
+            "/api/v1/ext/{}/commands/{}",
+            encode_segment(ext_id),
+            encode_segment(cmd_name)
+        );
+        self.post_json(&path, &serde_json::json!({ "args": args }))
+            .await
+    }
 }
 
 fn encode_segment(raw: &str) -> String {

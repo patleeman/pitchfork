@@ -25,6 +25,10 @@ public func libraryRouteDestinationView(_ route: LibraryRoute) -> some View {
         SettingsView()
     case .thread(let threadId):
         ThreadDetailView(threadId: threadId, embedded: false, isPushed: true)
+    case .extensionView(let extId, let viewId, let title):
+        ExtensionViewScreen(extId: extId, viewId: viewId, initialTitle: title)
+    case .extensionPanel(let extId, let panelId, let title, let fallbackViewId):
+        ExtensionPanelScreen(extId: extId, panelId: panelId, initialTitle: title, fallbackViewId: fallbackViewId)
     }
 }
 
@@ -47,6 +51,7 @@ public struct LibraryView: View {
 
     @State private var searchText = ""
     @State private var searchBackActionId = UUID()
+    @State private var showBuiltinExtensionTools = false
 
     public init() {}
 
@@ -74,7 +79,9 @@ public struct LibraryView: View {
                 }
 
                 ScrollView {
-                    if items.isEmpty {
+                    if duoNav.libraryKindFilter == .ext {
+                    extensionToolsSection(trailingPad: trailingPad)
+                } else if items.isEmpty {
                         VStack(spacing: 8) {
                             Image(systemName: "square.grid.2x2")
                                 .font(.title2)
@@ -245,7 +252,7 @@ public struct LibraryView: View {
         }
         .padding(.leading, 12)
         .padding(.trailing, trailingPad)
-        .padding(.vertical, 6)
+        .padding(.vertical, 10)
         .background(palette.bgElevated)
         .overlay(alignment: .bottom) { Divider().overlay(palette.line) }
     }
@@ -329,6 +336,149 @@ public struct LibraryView: View {
         .overlay(alignment: .bottom) {
             Divider().overlay(palette.line)
         }
+    }
+
+    @ViewBuilder
+    private func extensionToolsSection(trailingPad: CGFloat) -> some View {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let eligible = store.extensionsList.filter { ext in
+            guard ext.isEnabled else { return false }
+            if !ext.isUserExtension && !showBuiltinExtensionTools { return false }
+            return !((ext.views ?? []).isEmpty && (ext.panels ?? []).isEmpty)
+        }
+        let matchingViews: [(ext: ExtensionManifest, view: ExtensionViewDescriptor)] = eligible.flatMap { ext in
+            (ext.views ?? []).compactMap { v in
+                let hit = q.isEmpty
+                    || v.title.lowercased().contains(q)
+                    || v.description.lowercased().contains(q)
+                    || ext.name.lowercased().contains(q)
+                return hit ? (ext, v) : nil
+            }
+        }
+        let matchingPanels: [(ext: ExtensionManifest, panel: ExtensionWebPanelDescriptor)] = eligible.flatMap { ext in
+            (ext.panels ?? []).compactMap { p in
+                let hit = q.isEmpty
+                    || p.title.lowercased().contains(q)
+                    || (p.description ?? "").lowercased().contains(q)
+                    || ext.name.lowercased().contains(q)
+                return hit ? (ext, p) : nil
+            }
+        }
+
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle("Show built-in tools", isOn: $showBuiltinExtensionTools)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(palette.inkSecondary)
+                .padding(.leading, 14)
+                .padding(.trailing, trailingPad)
+                .padding(.top, 10)
+
+            if matchingViews.isEmpty && matchingPanels.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "puzzlepiece.extension")
+                        .font(.title2)
+                        .foregroundStyle(palette.inkMuted)
+                    Text("No extension views")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(palette.inkSecondary)
+                    Text("Enable extensions in Settings to browse declarative views and panels here.")
+                        .font(.caption)
+                        .foregroundStyle(palette.inkMuted)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 36)
+                .padding(.horizontal, 20)
+            } else {
+                LazyVStack(spacing: 0) {
+                    ForEach(matchingPanels, id: \.panel.id) { pair in
+                        NavigationLink(value: LibraryRoute.extensionPanel(
+                            extId: pair.ext.id,
+                            panelId: pair.panel.id,
+                            title: pair.panel.title,
+                            fallbackViewId: pair.panel.fallbackViewId
+                        )) {
+                            extensionSurfaceRow(
+                                icon: "lock.rectangle",
+                                title: pair.panel.title,
+                                subtitle: "\(pair.ext.name) · Sandboxed panel",
+                                badge: pair.ext.hasTrippedHookBreaker ? "Breaker" : "Tier B",
+                                warn: pair.ext.hasTrippedHookBreaker,
+                                trailingPad: trailingPad
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        Divider().overlay(palette.line.opacity(0.6)).padding(.leading, 48)
+                    }
+                    ForEach(matchingViews, id: \.view.id) { pair in
+                        NavigationLink(value: LibraryRoute.extensionView(
+                            extId: pair.ext.id,
+                            viewId: pair.view.id,
+                            title: pair.view.title
+                        )) {
+                            extensionSurfaceRow(
+                                icon: pair.ext.isTierCFrontend ? "desktopcomputer" : "rectangle.stack",
+                                title: pair.view.title,
+                                subtitle: pair.view.description.isEmpty ? pair.ext.name : pair.view.description,
+                                badge: pair.ext.isTierCFrontend ? "Fallback" : humanizeViewKind(pair.view.kind),
+                                warn: false,
+                                trailingPad: trailingPad
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        Divider().overlay(palette.line.opacity(0.6)).padding(.leading, 48)
+                    }
+                }
+            }
+        }
+    }
+
+    private func humanizeViewKind(_ raw: String) -> String {
+        switch raw.lowercased() {
+        case "list_detail": return "List"
+        case "table": return "Table"
+        case "kv": return "Metrics"
+        case "markdown": return "Note"
+        default: return raw.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
+
+    private func extensionSurfaceRow(
+        icon: String,
+        title: String,
+        subtitle: String,
+        badge: String,
+        warn: Bool,
+        trailingPad: CGFloat
+    ) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(warn ? palette.warning : palette.accent)
+                .frame(width: 28, height: 28)
+                .background((warn ? palette.warning : palette.accent).opacity(0.14), in: RoundedRectangle(cornerRadius: PitchforkMetrics.radiusXS))
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(ExtensionTextSanitizer.sanitize(title))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(palette.ink)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(badge)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(warn ? palette.warning : palette.inkMuted)
+                }
+                Text(ExtensionTextSanitizer.sanitize(subtitle))
+                    .font(.caption2)
+                    .foregroundStyle(palette.inkSecondary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, trailingPad)
+        .padding(.vertical, 10)
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
     }
 
     private func reviewBatchTray(trailingPad: CGFloat) -> some View {

@@ -12,6 +12,8 @@ import {
   runStdioRpcServer,
   startPitchforkDaemon,
 } from "@pitchfork/cli";
+import { discoverInstalledExtensions } from "../src/extensions-cli.js";
+import { buildExtensionsSnapshot } from "../src/routes/extensions.js";
 import type {
   ActiveSegment,
   CanonicalEvent,
@@ -535,5 +537,112 @@ console.log(JSON.stringify({ isError: json.result?.isError ?? false, error: json
     } finally {
       await daemon.close();
     }
+  });
+
+  it("reports status=error and redacts host paths when a loaded extension fails digest verification", () => {
+    const dataDir = makeTempDir();
+    const extId = "loaded-digest-fail";
+    const extDir = path.join(dataDir, "extensions", extId);
+    fs.mkdirSync(extDir, { recursive: true });
+    const manifest = {
+      id: extId,
+      name: "Loaded Digest Fail",
+      version: "1.0.0",
+      description: "Regression fixture for digest failure status precedence",
+      entry: "index.js",
+      capabilities: ["ui:slots"],
+      views: [],
+      commands: [],
+      tools: [],
+    };
+    fs.writeFileSync(path.join(extDir, "pitchfork.json"), JSON.stringify(manifest, null, 2));
+    fs.writeFileSync(path.join(extDir, "index.js"), "export function setup() {}\n");
+    // Symlink inside the extension directory causes computeExtensionDigest to throw with a host path.
+    const secretTarget = path.join(dataDir, "outside-secret-file.txt");
+    fs.writeFileSync(secretTarget, "secret");
+    fs.symlinkSync(secretTarget, path.join(extDir, "evil-link.txt"));
+
+    const registryPath = path.join(dataDir, "extensions", "registry.json");
+    fs.writeFileSync(
+      registryPath,
+      JSON.stringify(
+        {
+          extensions: [
+            {
+              id: extId,
+              version: "1.0.0",
+              enabled: true,
+              approved: true,
+              approvedHash:
+                "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+              approvedCapabilities: ["ui:slots"],
+            },
+          ],
+        },
+        null,
+        2,
+      ),
+    );
+
+    const disc = discoverInstalledExtensions(dataDir);
+    const discEntry = disc.discovered.find((e) => e.id === extId);
+    expect(discEntry).toBeDefined();
+    expect(discEntry?.status).toBe("error");
+    expect(discEntry?.approved).toBe(false);
+    expect(discEntry?.error).toMatch(/digest verification failed/i);
+    expect(discEntry?.error).not.toContain(dataDir);
+
+    const externalLoadErrors = new Map<string, string>([
+      [extId, `ENOENT: failed to read ${secretTarget}`],
+    ]);
+
+    const snap = buildExtensionsSnapshot({
+      dataDir,
+      externalLoadErrors,
+      extensions: {
+        listManifests: () => [manifest],
+        getSource: () => "user",
+        listContributions: () => [],
+        listIcons: () => [],
+        listThemes: () => [],
+        listAiServices: () => [],
+        getHookHealth: () => [],
+        getConfigSchema: () => undefined,
+      },
+    } as unknown as Parameters<typeof buildExtensionsSnapshot>[0]);
+
+    const entry = snap.extensions.find((e) => e.id === extId);
+    expect(entry).toBeDefined();
+    expect(entry?.loaded).toBe(true);
+    expect(entry?.approved).toBe(false);
+    expect(entry?.status).toBe("error");
+    expect(entry?.loadError).toMatch(/digest verification failed/i);
+    expect(entry?.loadError).not.toContain(dataDir);
+    expect(entry?.loadError).not.toContain(secretTarget);
+
+    // Also verify the unloaded branch prefers the sanitized digest error over cached externalLoadErrors.
+    const unloadedSnap = buildExtensionsSnapshot({
+      dataDir,
+      externalLoadErrors,
+      extensions: {
+        listManifests: () => [],
+        getSource: () => undefined,
+        listContributions: () => [],
+        listIcons: () => [],
+        listThemes: () => [],
+        listAiServices: () => [],
+        getHookHealth: () => [],
+        getConfigSchema: () => undefined,
+      },
+    } as unknown as Parameters<typeof buildExtensionsSnapshot>[0]);
+
+    const unloadedEntry = unloadedSnap.extensions.find((e) => e.id === extId);
+    expect(unloadedEntry).toBeDefined();
+    expect(unloadedEntry?.loaded).toBe(false);
+    expect(unloadedEntry?.approved).toBe(false);
+    expect(unloadedEntry?.status).toBe("error");
+    expect(unloadedEntry?.loadError).toMatch(/digest verification failed/i);
+    expect(unloadedEntry?.loadError).not.toContain(dataDir);
+    expect(unloadedEntry?.loadError).not.toContain(secretTarget);
   });
 });

@@ -188,12 +188,27 @@ public struct SlashCommandEntry: Identifiable, Sendable, Equatable {
     public let desc: String
     public let isSkill: Bool
     public let source: String?
+    public let extensionId: String?
+    public let commandName: String?
 
-    public init(cmd: String, desc: String, isSkill: Bool = false, source: String? = nil) {
+    public var isExtensionCommand: Bool {
+        extensionId != nil && commandName != nil
+    }
+
+    public init(
+        cmd: String,
+        desc: String,
+        isSkill: Bool = false,
+        source: String? = nil,
+        extensionId: String? = nil,
+        commandName: String? = nil
+    ) {
         self.cmd = cmd
         self.desc = desc
         self.isSkill = isSkill
         self.source = source
+        self.extensionId = extensionId
+        self.commandName = commandName
     }
 }
 
@@ -211,9 +226,10 @@ public enum ComposerSlashAutocomplete {
         SlashCommandEntry(cmd: "/help", desc: "Show available slash commands"),
     ]
 
-    /// Merges built-in commands with installed skills from `GET /api/v1/skills` without duplicates.
+    /// Merges built-in commands, installed skills, and enabled extension commands without duplicates.
     public static func items(
         installedSkills: [InstalledSkill],
+        extensions: [ExtensionManifest] = [],
         input: String
     ) -> [SlashCommandEntry] {
         guard input.hasPrefix("/"),
@@ -223,20 +239,42 @@ public enum ComposerSlashAutocomplete {
 
         let prefix = input.trimmingCharacters(in: .whitespaces).lowercased()
         let builtInSet = Set(builtInCommands.map { $0.cmd.lowercased() })
-        var seenSkills = Set<String>()
+        var seenDynamic = Set<String>()
 
         let skillEntries: [SlashCommandEntry] = installedSkills.compactMap { skill in
             let slug = skill.slug.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !slug.isEmpty else { return nil }
             let cmd = "/\(slug)"
             let lower = cmd.lowercased()
-            guard !builtInSet.contains(lower), !seenSkills.contains(lower) else { return nil }
-            seenSkills.insert(lower)
+            guard !builtInSet.contains(lower), !seenDynamic.contains(lower) else { return nil }
+            seenDynamic.insert(lower)
             let desc = !skill.summary.isEmpty ? skill.summary : (!skill.title.isEmpty ? skill.title : "Installed skill")
             return SlashCommandEntry(cmd: cmd, desc: desc, isSkill: true, source: skill.source)
         }
 
-        return (builtInCommands + skillEntries).filter {
+        var extEntries: [SlashCommandEntry] = []
+        for ext in extensions where ext.isEnabled && (ext.loaded == true || !ext.isUserExtension) {
+            for c in (ext.commands ?? []) {
+                let rawName = c.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                guard !rawName.isEmpty else { continue }
+                let cmd = "/\(rawName)"
+                let lower = cmd.lowercased()
+                guard !builtInSet.contains(lower), !seenDynamic.contains(lower) else { continue }
+                seenDynamic.insert(lower)
+                let desc = c.description.isEmpty ? ext.name : c.description
+                extEntries.append(SlashCommandEntry(
+                    cmd: cmd,
+                    desc: desc,
+                    isSkill: false,
+                    source: ext.id,
+                    extensionId: ext.id,
+                    commandName: rawName
+                ))
+            }
+        }
+
+        return (builtInCommands + extEntries + skillEntries).filter {
             $0.cmd.lowercased().hasPrefix(prefix)
         }
     }
@@ -901,6 +939,7 @@ public enum LibraryKindFilter: String, CaseIterable, Identifiable, Sendable {
     case all
     case page
     case design
+    case ext
 
     public var id: String { rawValue }
 
@@ -909,6 +948,7 @@ public enum LibraryKindFilter: String, CaseIterable, Identifiable, Sendable {
         case .all: return "All"
         case .page: return "Pages"
         case .design: return "Designs"
+        case .ext: return "Ext"
         }
     }
 }

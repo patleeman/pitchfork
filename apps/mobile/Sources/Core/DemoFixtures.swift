@@ -1056,4 +1056,338 @@ public enum DemoFixtures: Sendable {
             subtree: []
         )
     }
+
+    // MARK: - Extension System v2 Demo Fixtures
+
+    public static let extensionsList: [ExtensionManifest] = [
+        ExtensionManifest(
+            id: "tasks",
+            name: "Tasks & Smart Queue",
+            version: "0.1.0",
+            description: "Message queueing, batching, and triage.",
+            source: "builtin",
+            loaded: true,
+            enabled: true,
+            approved: true,
+            status: "loaded"
+        ),
+        ExtensionManifest(
+            id: "pages",
+            name: "Pages",
+            version: "0.1.0",
+            description: "Markdown specs, plans, and inline review comments.",
+            source: "builtin",
+            loaded: true,
+            enabled: true,
+            approved: true,
+            status: "loaded"
+        ),
+        ExtensionManifest(
+            id: "ops-status",
+            name: "Ops Status",
+            version: "1.4.0",
+            description: "Live service health, restart actions, and scheduled probes.",
+            views: [
+                ExtensionViewDescriptor(id: "overview", title: "Service Health", description: "Checks, latency, and quick actions.", kind: "list_detail"),
+                ExtensionViewDescriptor(id: "metrics", title: "SLA Summary", description: "Key uptime and error metrics.", kind: "kv"),
+            ],
+            commands: [
+                ExtensionCommandDescriptor(name: "ops", description: "Open Ops Status overview"),
+            ],
+            approvedHash: "sha256:9f4b2c8a1e7d3f6012ab34cd56ef789012ab34cd",
+            manifestHash: "sha256:9f4b2c8a1e7d3f6012ab34cd56ef789012ab34cd",
+            configSchema: .object([
+                "type": .string("object"),
+                "required": .array([.string("environment")]),
+                "properties": .object([
+                    "environment": .object([
+                        "type": .string("string"),
+                        "title": .string("Environment"),
+                        "enum": .array([.string("production"), .string("staging"), .string("local")]),
+                        "default": .string("production"),
+                    ]),
+                    "pollIntervalSec": .object([
+                        "type": .string("integer"),
+                        "title": .string("Poll Interval (seconds)"),
+                        "minimum": .number(10),
+                        "maximum": .number(3600),
+                        "default": .number(60),
+                    ]),
+                    "alertOnDegraded": .object([
+                        "type": .string("boolean"),
+                        "title": .string("Notify when degraded"),
+                        "default": .bool(true),
+                    ]),
+                    "webhookToken": .object([
+                        "type": .string("string"),
+                        "title": .string("Webhook Token"),
+                        "format": .string("password"),
+                        "description": .string("Stored securely outside settings.json."),
+                    ]),
+                ]),
+            ]),
+            source: "user",
+            loaded: true,
+            enabled: true,
+            approved: true,
+            capabilities: ["ui:slots", "routes:private", "settings:own"],
+            approvedCapabilities: ["ui:slots", "routes:private", "settings:own"],
+            status: "loaded"
+        ),
+        ExtensionManifest(
+            id: "metrics-panel",
+            name: "Metrics Panel",
+            version: "0.9.0",
+            description: "Sandboxed latency panel with native fallback view.",
+            views: [
+                ExtensionViewDescriptor(id: "fallback", title: "Latency Table", description: "Declarative fallback view.", kind: "table"),
+            ],
+            panels: [
+                ExtensionWebPanelDescriptor(
+                    id: "live",
+                    title: "Live Metrics",
+                    description: "Bridged via pf-panel-rpc/v1 with connect-src 'none'.",
+                    asset: "panel.html",
+                    fallbackViewId: "fallback"
+                ),
+            ],
+            approvedHash: "sha256:1a2b3c4d5e6f78901234567890abcdef12345678",
+            manifestHash: "sha256:7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e",
+            hookHealth: ExtensionHookHealth(
+                owner: "metrics-panel",
+                failures: 5,
+                consecutiveFailures: 5,
+                tripped: true,
+                lastError: "turn.after_finish timed out after 5000ms",
+                lastHook: "turn.after_finish"
+            ),
+            source: "user",
+            loaded: true,
+            enabled: true,
+            approved: false,
+            capabilities: ["ui:web-panel", "routes:private", "network:outbound", "hooks:runtime"],
+            approvedCapabilities: ["ui:web-panel", "routes:private"],
+            escalatedCapabilities: ["network:outbound", "hooks:runtime"],
+            status: "escalation",
+            loadError: "Escalation paused — requests network:outbound, hooks:runtime"
+        ),
+        ExtensionManifest(
+            id: "custom-widget",
+            name: "Timeline Widget",
+            version: "2.0.0",
+            description: "Trusted Desktop React directive renderer with Mobile fallback.",
+            views: [
+                ExtensionViewDescriptor(id: "summary", title: "Widget Summary", description: "Native view for Mobile and Terminal.", kind: "kv"),
+            ],
+            source: "user",
+            loaded: true,
+            enabled: true,
+            approved: true,
+            capabilities: ["ui:frontend", "ui:slots"],
+            approvedCapabilities: ["ui:frontend", "ui:slots"],
+            status: "loaded"
+        ),
+    ]
+
+    public static func extensionSettingsValues(extId: String) -> [String: JSONValue] {
+        if extId == "ops-status" {
+            return [
+                "environment": .string("staging"),
+                "pollIntervalSec": .number(45),
+                "alertOnDegraded": .bool(true),
+            ]
+        }
+        return [:]
+    }
+
+    public static func extensionViewPayload(extId: String, viewId: String) -> ExtensionViewPayload {
+        if extId == "metrics-panel" || viewId == "fallback" {
+            return ExtensionViewPayload(
+                kind: "table",
+                title: "Latency Summary",
+                summary: "Fallback declarative view while the Tier-B panel is unavailable or paused.",
+                columns: ["Route", "p50", "p95", "Errors"],
+                rows: [
+                    ["/api/v1/status", "12 ms", "28 ms", "0.0%"],
+                    ["/api/v1/main/message", "184 ms", "410 ms", "0.2%"],
+                    ["/ext/ops-status/health", "9 ms", "19 ms", "0.0%"],
+                ]
+            )
+        }
+        if viewId == "metrics" || viewId == "summary" {
+            return ExtensionViewPayload(
+                kind: "kv",
+                title: extId == "custom-widget" ? "Widget Summary" : "SLA Summary",
+                summary: extId == "custom-widget"
+                    ? "Desktop-only UI extension showing its declarative fallback on Mobile."
+                    : "Rolling 24-hour service health metrics.",
+                entries: [
+                    ExtensionKvEntry(key: "Uptime", value: "99.98%"),
+                    ExtensionKvEntry(key: "Median latency", value: "14 ms"),
+                    ExtensionKvEntry(key: "Healthy checks", value: "3 / 4"),
+                    ExtensionKvEntry(key: "Last probe", value: "12s ago"),
+                ]
+            )
+        }
+        return ExtensionViewPayload(
+            kind: "list_detail",
+            title: "Service Health",
+            summary: "3 checks configured · updated 12s ago",
+            items: [
+                ExtensionViewItem(
+                    id: "api-gateway",
+                    label: "API Gateway",
+                    badge: "Healthy",
+                    description: "12 ms median · 99.99% uptime",
+                    detailMarkdown: "Responding on loopback health probe with valid TLS cert (expires in 68 days).",
+                    actions: [
+                        ExtensionViewActionDef(
+                            id: "restart",
+                            label: "Restart",
+                            key: "r",
+                            style: "danger",
+                            confirm: "Restart API Gateway? Active requests may briefly pause."
+                        ),
+                        ExtensionViewActionDef(
+                            id: "run_probe",
+                            label: "Run probe…",
+                            key: "p",
+                            style: "primary",
+                            fields: [
+                                ExtensionActionFieldDef(
+                                    name: "region",
+                                    label: "Probe region",
+                                    kind: "select",
+                                    required: true,
+                                    options: ["us-east", "us-west", "eu-central"],
+                                    allowCustom: true
+                                ),
+                                ExtensionActionFieldDef(
+                                    name: "timeoutSec",
+                                    label: "Timeout (seconds)",
+                                    kind: "number",
+                                    required: true,
+                                    defaultValue: .number(15)
+                                ),
+                                ExtensionActionFieldDef(
+                                    name: "verbose",
+                                    label: "Include trace headers",
+                                    kind: "boolean",
+                                    defaultValue: .bool(false)
+                                ),
+                            ]
+                        ),
+                    ]
+                ),
+                ExtensionViewItem(
+                    id: "queue-worker",
+                    label: "Queue Worker",
+                    badge: "Degraded",
+                    description: "184 ms p95 · 2 retries pending",
+                    detailMarkdown: "Last batch finished with transient timeout warnings. Retry backlog is draining.",
+                    actions: [
+                        ExtensionViewActionDef(id: "drain", label: "Flush queue", style: "default"),
+                    ]
+                ),
+                ExtensionViewItem(
+                    id: "artifact-store",
+                    label: "Artifact Store",
+                    badge: "Healthy",
+                    description: "9 ms median · 42% disk free"
+                ),
+            ],
+            globalActions: [
+                ExtensionViewActionDef(id: "refresh_all", label: "Probe all", style: "primary"),
+            ]
+        )
+    }
+
+    public static func extensionPanelHTML(extId: String, panelId: String) -> String {
+        """
+        <!doctype html>
+        <html lang="en">
+        <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>Live Metrics</title>
+        <style>
+          body {
+            margin: 0;
+            padding: 16px;
+            background: var(--orbit-bg, #111214);
+            color: var(--orbit-text, #e6e8ec);
+            font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+          }
+          .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+          .card {
+            background: var(--orbit-surface, #1a1b1f);
+            border: 1px solid var(--orbit-border, #2c2f36);
+            border-radius: 10px;
+            padding: 12px;
+          }
+          .label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--orbit-muted, #9aa0ab); margin-bottom: 4px; }
+          .value { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+          .bars-wrap { display: flex; align-items: stretch; gap: 8px; padding-top: 10px; }
+          .y-axis { display: flex; flex-direction: column; justify-content: space-between; font-size: 10px; color: var(--orbit-muted, #9aa0ab); font-variant-numeric: tabular-nums; padding-bottom: 2px; }
+          .bars { flex: 1; display: flex; align-items: flex-end; gap: 6px; height: 96px; }
+          .bar { flex: 1; border-radius: 4px 4px 2px 2px; background: var(--orbit-accent, #6aa2ff); opacity: 0.85; }
+          .row { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; gap: 8px; }
+          .btn {
+            border: 1px solid var(--orbit-border, #2c2f36);
+            background: var(--orbit-surface, #1a1b1f);
+            color: var(--orbit-text, #e6e8ec);
+            border-radius: 8px;
+            padding: 9px 14px;
+            font-size: 13px;
+            font-weight: 600;
+          }
+          .note { font-size: 12px; color: var(--orbit-muted, #9aa0ab); line-height: 1.4; }
+        </style>
+        </head>
+        <body>
+          <div class="grid">
+            <div class="card"><div class="label">Requests / min</div><div class="value" id="rpm">1,284</div></div>
+            <div class="card"><div class="label">p95 Latency</div><div class="value" id="p95">28 ms</div></div>
+            <div class="card"><div class="label">Error Rate</div><div class="value">0.08%</div></div>
+            <div class="card"><div class="label">Active Checks</div><div class="value">3 / 3</div></div>
+          </div>
+          <div class="card">
+            <div class="label">Latency Window (ms, last 12 intervals)</div>
+            <div class="bars-wrap">
+              <div class="y-axis"><span>50</span><span>25</span><span>0</span></div>
+              <div class="bars">
+                <div class="bar" style="height:36%"></div>
+                <div class="bar" style="height:52%"></div>
+                <div class="bar" style="height:44%"></div>
+                <div class="bar" style="height:68%"></div>
+                <div class="bar" style="height:41%"></div>
+                <div class="bar" style="height:32%"></div>
+                <div class="bar" style="height:48%"></div>
+                <div class="bar" style="height:74%"></div>
+                <div class="bar" style="height:58%"></div>
+                <div class="bar" style="height:43%"></div>
+                <div class="bar" style="height:39%"></div>
+                <div class="bar" style="height:46%"></div>
+              </div>
+            </div>
+          </div>
+          <div class="row">
+            <button class="btn" id="pingBtn" type="button">Check Route Health</button>
+            <div class="note" id="status">Last check OK</div>
+          </div>
+          <script>
+            if (window.pitchfork) {
+              document.getElementById('pingBtn').onclick = function() {
+                window.pitchfork.route.fetch('GET', '/health').then(function(r) {
+                  document.getElementById('status').textContent = 'Route OK (HTTP ' + r.status + ')';
+                }).catch(function(e) {
+                  document.getElementById('status').textContent = e.message;
+                });
+              };
+            }
+          </script>
+        </body>
+        </html>
+        """
+    }
 }

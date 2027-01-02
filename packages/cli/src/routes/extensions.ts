@@ -20,6 +20,7 @@ import {
   loadManifestFromInstalledDir,
   resolveExtensionsRootStrict,
   setInstalledExtensionEnabled,
+  uninstallExtension,
 } from "../extensions-cli.js";
 import type { SettingsStore } from "../settings.js";
 import { HttpApiError, readJsonBody, sendJson } from "./context.js";
@@ -218,7 +219,19 @@ export function buildExtensionsSnapshot(ctx: ExtensionRoutesContext): {
     const themes = ctx.extensions.listThemes(m.id);
     const aiServices = ctx.extensions.listAiServices(m.id);
     const hookHealth = ctx.extensions.getHookHealth(m.id)[0];
-    const loadError = ctx.externalLoadErrors.get(m.id) ?? disc?.error;
+    const configSchema = ctx.extensions.getConfigSchema(m.id) ?? disc?.configSchema;
+    const loadError =
+      disc?.status === "error" && disc.error
+        ? disc.error
+        : (ctx.externalLoadErrors.get(m.id) ?? disc?.error);
+    const status =
+      disc?.status === "error" || hookHealth?.tripped
+        ? "error"
+        : disc && disc.escalatedCapabilities.length > 0
+          ? "escalation"
+          : disc && !disc.approved
+            ? "unapproved"
+            : "loaded";
     out.push({
       id: m.id,
       name: m.name,
@@ -234,6 +247,9 @@ export function buildExtensionsSnapshot(ctx: ExtensionRoutesContext): {
       ...(themes.length > 0 ? { themes } : {}),
       ...(aiServices.length > 0 ? { aiServices } : {}),
       ...(hookHealth ? { hookHealth } : {}),
+      ...(configSchema ? { configSchema } : {}),
+      ...(disc?.approvedHash ? { approvedHash: disc.approvedHash } : {}),
+      ...(disc?.manifestHash ? { manifestHash: disc.manifestHash } : {}),
       source,
       loaded: true,
       enabled: disc ? disc.enabled : true,
@@ -241,19 +257,17 @@ export function buildExtensionsSnapshot(ctx: ExtensionRoutesContext): {
       capabilities: disc?.capabilities ?? [],
       approvedCapabilities: disc?.approvedCapabilities ?? [],
       escalatedCapabilities: disc?.escalatedCapabilities ?? [],
-      status:
-        disc && disc.escalatedCapabilities.length > 0
-          ? "escalation"
-          : hookHealth?.tripped
-            ? "error"
-            : "loaded",
+      status,
       ...(loadError !== undefined ? { loadError } : {}),
     });
   }
 
   for (const disc of discovery.discovered) {
     if (seen.has(disc.id)) continue;
-    const loadError = ctx.externalLoadErrors.get(disc.id) ?? disc.error;
+    const loadError =
+      disc.status === "error" && disc.error
+        ? disc.error
+        : (ctx.externalLoadErrors.get(disc.id) ?? disc.error);
     out.push({
       id: disc.id,
       name: disc.name,
@@ -265,6 +279,9 @@ export function buildExtensionsSnapshot(ctx: ExtensionRoutesContext): {
       panels: [],
       decisionProviders: [],
       routes: [],
+      ...(disc.configSchema ? { configSchema: disc.configSchema } : {}),
+      ...(disc.approvedHash ? { approvedHash: disc.approvedHash } : {}),
+      ...(disc.manifestHash ? { manifestHash: disc.manifestHash } : {}),
       source: "user",
       loaded: false,
       enabled: disc.enabled,
@@ -945,6 +962,106 @@ export async function handleExtensionManagementRoutes(
       };
     });
     sendJson(res, outcome.status, outcome.body);
+    return true;
+  }
+
+  const deleteMatch = /^\/api\/v1\/extensions\/([^/]+)$/.exec(pathname);
+  if (method === "DELETE" && deleteMatch) {
+    let extId: string;
+    try {
+      extId = decodeURIComponent(deleteMatch[1]!);
+    } catch {
+      throw new HttpApiError(400, "Malformed extension id encoding");
+    }
+    if (!isValidExtensionId(extId)) {
+      throw new HttpApiError(400, `Invalid extension id '${extId}'`);
+    }
+    const body = await runSerializedExtensionMutation(ctx.extensions, async () => {
+      if (ctx.extensions.getSource(extId) === "builtin") {
+        throw new HttpApiError(
+          403,
+          `Cannot remove built-in extension '${extId}' via user extension routes`,
+        );
+      }
+      // Validate extensions root, registry integrity, target presence, and containment
+      // BEFORE unloading any live user extension so failed deletes never drop live state.
+      const extensionsDir = path.join(path.resolve(ctx.dataDir), "extensions");
+      let rootExists = false;
+      try {
+        fs.lstatSync(extensionsDir);
+        rootExists = true;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+          throw new HttpApiError(403, err instanceof Error ? err.message : String(err));
+        }
+      }
+      if (!rootExists) {
+        throw new HttpApiError(404, `Extension '${extId}' is not installed`);
+      }
+      let realRoot: string;
+      let existing: ReturnType<typeof readRegistry>;
+      try {
+        realRoot = resolveExtensionsRootStrict(ctx.dataDir);
+        existing = readRegistry(ctx.dataDir);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new HttpApiError(/symlink|escapes|outside/i.test(msg) ? 403 : 409, msg);
+      }
+      const hadRegistry = existing.some((e) => e.id === extId);
+      const target = path.join(realRoot, extId);
+      let hasTarget = false;
+      try {
+        const lstat = fs.lstatSync(target);
+        hasTarget = true;
+        if (!lstat.isSymbolicLink()) {
+          const realTarget = fs.realpathSync(target);
+          if (
+            !isInsideRealDir(realRoot, realTarget) ||
+            path.relative(realRoot, realTarget) !== extId
+          ) {
+            throw new HttpApiError(
+              403,
+              `Refusing to uninstall path outside extensions root: '${extId}'`,
+            );
+          }
+        }
+      } catch (err) {
+        if (err instanceof HttpApiError) throw err;
+        if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+          throw new HttpApiError(403, err instanceof Error ? err.message : String(err));
+        }
+      }
+      if (!hasTarget && !hadRegistry) {
+        throw new HttpApiError(404, `Extension '${extId}' is not installed`);
+      }
+
+      const unloaded =
+        ctx.loadedUserExtensionIds.has(extId) || ctx.extensions.getSource(extId) === "user"
+          ? await ctx.extensions.unload(extId)
+          : false;
+      let removed: ReturnType<typeof uninstallExtension>;
+      try {
+        removed = uninstallExtension(ctx.dataDir, extId);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/symlink|escapes|outside/i.test(msg)) {
+          throw new HttpApiError(403, msg);
+        }
+        throw new HttpApiError(/not installed/i.test(msg) ? 404 : 400, msg);
+      }
+      ctx.loadedUserExtensionIds.delete(extId);
+      ctx.externalLoadErrors.delete(extId);
+      ctx.runtime.emitExtensionUpdated(extId);
+      refreshSettingsSchema(ctx.settings);
+      return {
+        ok: true,
+        id: extId,
+        unloaded,
+        removedDir: removed.removedDir,
+        removedRegistry: removed.removedRegistry,
+      };
+    });
+    sendJson(res, 200, body);
     return true;
   }
 

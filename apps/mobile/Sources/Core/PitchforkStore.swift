@@ -273,6 +273,8 @@ public final class PitchforkStore {
         costProvider: { $0.utf8.count }
     )
     public var extensionsList: [ExtensionManifest] = []
+    public var extensionUpdateSeq: Int = 0
+    public var lastExtensionUpdatedId: String = ""
     public var settingsRawText: String = "{}"
     public var settingsFilePath: String = ""
     public var traceCache: [Int: [CompactToolCall]] = [:]
@@ -973,12 +975,7 @@ public final class PitchforkStore {
         for (path, body) in DemoFixtures.wikiBodies {
             wikiBodies.setValue(body, forKey: path)
         }
-        extensionsList = [
-            ExtensionManifest(id: "tasks", name: "Tasks & Smart Queue", version: "0.1.0", description: "Message queueing, batching, and triage.", source: "builtin", loaded: true, enabled: true, approved: true, status: "loaded"),
-            ExtensionManifest(id: "pages", name: "Pages", version: "0.1.0", description: "Markdown specs, plans, and inline review comments.", source: "builtin", loaded: true, enabled: true, approved: true, status: "loaded"),
-            ExtensionManifest(id: "designs", name: "Designs & Whiteboards", version: "0.1.0", description: "Collaborative canvas and HTML design screens.", source: "builtin", loaded: true, enabled: true, approved: true, status: "loaded"),
-            ExtensionManifest(id: "push-notifications", name: "Push Notifications", version: "0.1.0", description: "Direct HTTP/2 APNs and relay alerts.", source: "builtin", loaded: true, enabled: true, approved: true, status: "loaded"),
-        ]
+        extensionsList = DemoFixtures.extensionsList
         settingsRawText = """
         {
           "triage": {
@@ -2068,6 +2065,8 @@ public final class PitchforkStore {
         case .statusBoardUpdated:
             scheduleStatusBoardRefresh()
         case .extensionUpdated(let extId):
+            extensionUpdateSeq += 1
+            lastExtensionUpdatedId = extId
             if extId == "wiki-cull" {
                 Task { await loadWikiCullBatches() }
             } else if extId == "topics" {
@@ -2077,6 +2076,8 @@ public final class PitchforkStore {
                 Task { await refreshMonologueStatus() }
             } else if extId == "tasks" {
                 scheduleStatusBoardRefresh()
+            } else {
+                Task { await loadExtensions() }
             }
         case .pagesUpdated:
             schedulePagesRefresh()

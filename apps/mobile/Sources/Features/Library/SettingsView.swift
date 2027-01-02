@@ -6,6 +6,7 @@ import UIKit
 
 public struct SettingsView: View {
     @Environment(PitchforkStore.self) private var store
+    @Environment(DuoNavigationCoordinator.self) private var duoNav
     @Environment(\.palette) private var palette
     @Environment(\.shellPosture) private var posture
 
@@ -16,7 +17,7 @@ public struct SettingsView: View {
     @State private var triageError: String?
     @State private var busyExtensionIds: Set<String> = []
     @State private var reloadingExtensions = false
-    @State private var extensionToApprove: ExtensionManifest?
+    @State private var reviewedExtension: (id: String, tab: ExtensionReviewSheet.InitialTab)?
     @State private var showRawEditor = false
     @State private var rawDraft = ""
     @State private var showServerEditor = false
@@ -329,27 +330,36 @@ public struct SettingsView: View {
                     ForEach(store.extensionsList) { ext in
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(alignment: .center, spacing: 8) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    HStack(spacing: 6) {
-                                        Text(ext.name)
-                                            .font(.subheadline.weight(.medium))
-                                            .foregroundStyle(palette.ink)
-                                        Text(ext.version)
+                                Button {
+                                    reviewedExtension = (id: ext.id, tab: .review)
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(spacing: 6) {
+                                            Text(ExtensionTextSanitizer.sanitize(ext.name))
+                                                .font(.subheadline.weight(.medium))
+                                                .foregroundStyle(palette.ink)
+                                                .lineLimit(1)
+                                            Text(ExtensionTextSanitizer.sanitize(ext.version))
+                                                .font(.caption2)
+                                                .tabularDigits()
+                                                .foregroundStyle(palette.inkMuted)
+                                        }
+                                        Text(ExtensionTextSanitizer.sanitize(ext.description))
                                             .font(.caption2)
-                                            .tabularDigits()
                                             .foregroundStyle(palette.inkMuted)
+                                            .fixedSize(horizontal: false, vertical: true)
                                     }
-                                    Text(ext.description)
-                                        .font(.caption2)
-                                        .foregroundStyle(palette.inkMuted)
-                                        .fixedSize(horizontal: false, vertical: true)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
                                 }
-                                Spacer(minLength: 6)
+                                .buttonStyle(.plain)
+
                                 if ext.isUserExtension {
+                                    let isPaused = ext.needsApproval || ext.hasTrippedHookBreaker
                                     Toggle(
                                         "",
                                         isOn: Binding(
-                                            get: { ext.isEnabled },
+                                            get: { !isPaused && ext.isEnabled },
                                             set: { enabled in
                                                 guard !busyExtensionIds.contains(ext.id) else { return }
                                                 busyExtensionIds.insert(ext.id)
@@ -361,7 +371,7 @@ public struct SettingsView: View {
                                         )
                                     )
                                     .labelsHidden()
-                                    .disabled(busyExtensionIds.contains(ext.id) || store.isDemo || (ext.needsApproval && !ext.isEnabled))
+                                    .disabled(busyExtensionIds.contains(ext.id) || store.isDemo || isPaused)
                                     .accessibilityLabel("Enable \(ext.name)")
                                 } else {
                                     Text("Built-in")
@@ -370,35 +380,87 @@ public struct SettingsView: View {
                                 }
                             }
 
-                            if ext.isUserExtension {
-                                HStack(spacing: 8) {
+                            if ext.isUserExtension || ext.hasTrippedHookBreaker {
+                                HStack(spacing: 6) {
                                     Text(ext.statusLabel)
-                                        .font(.caption2.weight(.medium))
-                                        .foregroundStyle(ext.needsApproval || ext.loadError != nil ? palette.warning : palette.inkSecondary)
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(
+                                            (ext.hasTrippedHookBreaker || ext.needsApproval)
+                                                ? palette.warning
+                                                : (ext.loadError != nil ? palette.danger : palette.inkSecondary)
+                                        )
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(
+                                            ((ext.hasTrippedHookBreaker || ext.needsApproval)
+                                                ? palette.warning
+                                                : (ext.loadError != nil ? palette.danger : palette.inkSecondary)
+                                            ).opacity(0.14),
+                                            in: Capsule()
+                                        )
+
+                                    if ext.isTierCFrontend {
+                                        Text("Desktop-only UI")
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundStyle(palette.inkMuted)
+                                    }
+
+                                    Spacer(minLength: 4)
+
                                     if ext.needsApproval {
-                                        Spacer()
-                                        Button {
-                                            extensionToApprove = ext
-                                        } label: {
-                                            Text("Approve…")
-                                                .font(.caption.weight(.semibold))
-                                                .foregroundStyle(palette.accent)
-                                                .padding(.horizontal, 10)
-                                                .padding(.vertical, 5)
-                                                .background(palette.accentSoft, in: Capsule())
-                                                .frame(minWidth: 44, minHeight: 44)
-                                                .contentShape(Rectangle())
+                                        Button("Review…") {
+                                            reviewedExtension = (id: ext.id, tab: .review)
                                         }
-                                        .disabled(busyExtensionIds.contains(ext.id) || store.isDemo)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(palette.accent)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(palette.accentSoft, in: Capsule())
+                                        .frame(minWidth: 44, minHeight: 44)
+                                        .contentShape(Rectangle())
+                                        .buttonStyle(.plain)
+                                    } else if !ext.settingsFields.isEmpty {
+                                        Button("Configure") {
+                                            reviewedExtension = (id: ext.id, tab: .settings)
+                                        }
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(palette.accent)
+                                        .frame(minHeight: 34)
+                                        .buttonStyle(.plain)
+                                    } else if let firstPanel = ext.panels?.first {
+                                        Button("Open") {
+                                            duoNav.pushLibrary(
+                                                .extensionPanel(extId: ext.id, panelId: firstPanel.id, title: firstPanel.title, fallbackViewId: firstPanel.fallbackViewId),
+                                                on: store.selectedTab
+                                            )
+                                        }
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(palette.accent)
+                                        .frame(minHeight: 34)
+                                        .buttonStyle(.plain)
+                                    } else if let firstView = ext.views?.first {
+                                        Button("Open") {
+                                            duoNav.pushLibrary(
+                                                .extensionView(extId: ext.id, viewId: firstView.id, title: firstView.title),
+                                                on: store.selectedTab
+                                            )
+                                        }
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(palette.accent)
+                                        .frame(minHeight: 34)
                                         .buttonStyle(.plain)
                                     }
                                 }
                             }
 
                             if let loadError = ext.loadError, !loadError.isEmpty {
-                                Text(loadError)
+                                let cleanErr = ExtensionTextSanitizer.sanitize(loadError)
+                                let isEscalationNote = ext.hasEscalation || cleanErr.lowercased().contains("escalation")
+                                Text(isEscalationNote && cleanErr.lowercased().hasPrefix("capability escalation paused:")
+                                     ? "Escalation paused — requests " + cleanErr.dropFirst("capability escalation paused:".count).trimmingCharacters(in: .whitespaces)
+                                     : cleanErr)
                                     .font(.caption2)
-                                    .foregroundStyle(palette.danger)
+                                    .foregroundStyle(isEscalationNote ? palette.warning : palette.danger)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
@@ -492,33 +554,27 @@ public struct SettingsView: View {
                 }
             }
         }
-        .confirmationDialog("Approve extension capabilities?", isPresented: Binding(
-            get: { extensionToApprove != nil },
-            set: { if !$0 { extensionToApprove = nil } }
-        ), titleVisibility: .visible) {
-            if let ext = extensionToApprove {
-                Button("Approve \(ext.name)") {
-                    let extId = ext.id
-                    let caps = ext.capabilities
-                    extensionToApprove = nil
-                    busyExtensionIds.insert(extId)
-                    Task {
-                        defer { busyExtensionIds.remove(extId) }
-                        _ = await store.approveExtension(id: extId, capabilities: caps)
+        .sheet(isPresented: Binding(
+            get: { reviewedExtension != nil },
+            set: { if !$0 { reviewedExtension = nil } }
+        )) {
+            if let target = reviewedExtension {
+                ExtensionReviewSheet(
+                    extensionId: target.id,
+                    initialTab: target.tab,
+                    onOpenView: { viewId, title in
+                        duoNav.pushLibrary(
+                            .extensionView(extId: target.id, viewId: viewId, title: title),
+                            on: store.selectedTab
+                        )
+                    },
+                    onOpenPanel: { panelId, title, fallbackViewId in
+                        duoNav.pushLibrary(
+                            .extensionPanel(extId: target.id, panelId: panelId, title: title, fallbackViewId: fallbackViewId),
+                            on: store.selectedTab
+                        )
                     }
-                }
-                Button("Cancel", role: .cancel) {
-                    extensionToApprove = nil
-                }
-            }
-        } message: {
-            if let ext = extensionToApprove {
-                let caps = (ext.escalatedCapabilities?.isEmpty == false ? ext.escalatedCapabilities : ext.capabilities) ?? []
-                if caps.isEmpty {
-                    Text("Approve \(ext.name) to run on your daemon.")
-                } else {
-                    Text("Requested capabilities: \(caps.joined(separator: ", "))")
-                }
+                )
             }
         }
         .task {

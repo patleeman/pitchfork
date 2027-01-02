@@ -3207,7 +3207,7 @@ final class PitchforkMobileTests: XCTestCase {
         XCTAssertFalse(wrappedFragment.lowercased().contains("evil.example"))
         XCTAssertFalse(wrappedFragment.lowercased().contains("unsafe-eval"))
         XCTAssertFalse(wrappedFragment.lowercased().contains("<base "))
-        XCTAssertTrue(wrappedFragment.contains("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';"))
+        XCTAssertTrue(wrappedFragment.contains("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';"))
         XCTAssertTrue(wrappedFragment.contains("<!doctype html>"))
         XCTAssertTrue(wrappedFragment.contains("#111214"))
         XCTAssertTrue(wrappedFragment.contains("#e6e8ec"))

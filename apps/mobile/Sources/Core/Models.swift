@@ -3072,11 +3072,603 @@ public enum AppVersionInfo {
     }
 }
 
+// MARK: - Extension Protocol v2 (Phase 2: Tier A / B / C, Review & Declarative Settings)
+
+public enum ExtensionTextSanitizer {
+    /// Strips ANSI escape sequences, OSC sequences, C0/C1 control chars, and bidi overrides
+    /// from untrusted extension strings before display.
+    public static func sanitize(_ raw: String) -> String {
+        var result = ""
+        result.reserveCapacity(raw.count)
+        let scalars = Array(raw.unicodeScalars)
+        var i = 0
+        while i < scalars.count {
+            let s = scalars[i]
+            // Strip ANSI CSI / OSC escape sequences starting with ESC (0x1B).
+            if s.value == 0x1B {
+                if i + 1 < scalars.count {
+                    let next = scalars[i + 1].value
+                    if next == 0x5B { // CSI '['
+                        i += 2
+                        while i < scalars.count && !(0x40...0x7E).contains(scalars[i].value) {
+                            i += 1
+                        }
+                        if i < scalars.count { i += 1 }
+                        continue
+                    } else if next == 0x5D { // OSC ']'
+                        i += 2
+                        while i < scalars.count {
+                            if scalars[i].value == 0x07 || scalars[i].value == 0x9C {
+                                i += 1
+                                break
+                            }
+                            if scalars[i].value == 0x1B && i + 1 < scalars.count && scalars[i + 1].value == 0x5C {
+                                i += 2
+                                break
+                            }
+                            i += 1
+                        }
+                        continue
+                    }
+                }
+                i += 1
+                continue
+            }
+            // Strip 8-bit C1 CSI sequences (0x9B ... 0x40..0x7E).
+            if s.value == 0x9B {
+                i += 1;
+                while i < scalars.count && !(0x40...0x7E).contains(scalars[i].value) {
+                    i += 1
+                }
+                if i < scalars.count { i += 1 }
+                continue
+            }
+            // Strip 8-bit C1 OSC sequences (0x9D ... BEL / 0x9C ST / ESC \).
+            if s.value == 0x9D {
+                i += 1
+                while i < scalars.count {
+                    if scalars[i].value == 0x07 || scalars[i].value == 0x9C {
+                        i += 1
+                        break
+                    }
+                    if scalars[i].value == 0x1B && i + 1 < scalars.count && scalars[i + 1].value == 0x5C {
+                        i += 2
+                        break
+                    }
+                    i += 1
+                }
+                continue
+            }
+            // Allow standard newline and tab; drop other C0, DEL, C1 controls, and bidi overrides.
+            let v = s.value
+            if v == 0x0A || v == 0x09 {
+                result.unicodeScalars.append(s)
+            } else if v < 0x20 || (v >= 0x7F && v <= 0x9F)
+                || (v >= 0x202A && v <= 0x202E)
+                || (v >= 0x2066 && v <= 0x2069)
+                || v == 0x200E || v == 0x200F || v == 0x061C {
+                // Skip unsafe control or bidi override scalar.
+            } else {
+                result.unicodeScalars.append(s)
+            }
+            i += 1
+        }
+        return result
+    }
+}
+
+public enum ExtensionCapabilityRisk: String, Sendable {
+    case low
+    case medium
+    case high
+
+    public var label: String {
+        switch self {
+        case .low: return "Low"
+        case .medium: return "Standard"
+        case .high: return "High risk"
+        }
+    }
+
+    public static func classify(_ capability: String) -> ExtensionCapabilityRisk {
+        switch capability {
+        case "ui:frontend", "routes:public", "network:outbound", "secrets:request":
+            return .high
+        case "ui:web-panel", "sqlite:local", "services:background", "hooks:runtime",
+             "providers:register", "decision:register", "ai:register", "tools:mcp",
+             "attention:write", "rpc:cross-ext", "files:write":
+            return .medium
+        default:
+            return .low
+        }
+    }
+
+    public static func description(for capability: String) -> String {
+        switch capability {
+        case "ui:frontend": return "Loads trusted Desktop-only React UI code (same-origin renderer access)."
+        case "ui:web-panel": return "Renders sandboxed HTML/JS panels with strict CSP (no direct network)."
+        case "ui:slots": return "Contributes native declarative views, actions, and forms."
+        case "routes:private": return "Mounts authenticated HTTP routes under /ext/<id>/."
+        case "routes:public": return "Mounts unauthenticated public HTTP routes reachable without Bearer token."
+        case "network:outbound": return "Makes SSRF-checked outbound HTTP requests via daemon proxy."
+        case "secrets:request": return "Requests user-supplied secrets via the Attention queue."
+        case "sqlite:local": return "Uses an isolated SQLite database under the extension data directory."
+        case "settings:own": return "Reads and writes its own non-secret settings namespace."
+        case "services:background": return "Runs background services or scheduled jobs inside fkd."
+        case "hooks:runtime": return "Subscribes to daemon lifecycle and dispatch hooks."
+        case "tools:mcp": return "Registers MCP agent tools."
+        case "attention:write": return "Creates and updates extension-scoped Attention items."
+        case "providers:register": return "Registers agent execution providers."
+        case "decision:register": return "Registers decision model providers."
+        case "ai:register": return "Registers helper completion or transcription services."
+        case "themes:register": return "Registers validated color theme token packs."
+        case "rpc:cross-ext": return "Calls exported RPC methods on other extensions."
+        case "resources:read", "threads:read", "projects:read", "wiki:read", "files:read":
+            return "Reads scoped workspace resources."
+        case "files:write": return "Writes workspace files."
+        default: return "Declared extension capability."
+        }
+    }
+}
+
+public struct ExtensionViewDescriptor: Codable, Sendable, Identifiable, Equatable, Hashable {
+    public let id: String
+    public let title: String
+    public let description: String
+    public let kind: String
+
+    public init(id: String, title: String, description: String = "", kind: String = "list_detail") {
+        self.id = id
+        self.title = title
+        self.description = description
+        self.kind = kind
+    }
+}
+
+public struct ExtensionCommandDescriptor: Codable, Sendable, Identifiable, Equatable, Hashable {
+    public var id: String { name }
+    public let name: String
+    public let description: String
+    public let usage: String?
+
+    public init(name: String, description: String = "", usage: String? = nil) {
+        self.name = name
+        self.description = description
+        self.usage = usage
+    }
+}
+
+public struct ExtensionToolDescriptor: Codable, Sendable, Identifiable, Equatable, Hashable {
+    public var id: String { name }
+    public let name: String
+    public let description: String
+    public let supervisorOnly: Bool?
+
+    public init(name: String, description: String = "", supervisorOnly: Bool? = nil) {
+        self.name = name
+        self.description = description
+        self.supervisorOnly = supervisorOnly
+    }
+}
+
+public struct ExtensionWebPanelDescriptor: Codable, Sendable, Identifiable, Equatable, Hashable {
+    public let id: String
+    public let title: String
+    public let description: String?
+    public let asset: String
+    public let fallbackViewId: String?
+
+    public init(
+        id: String,
+        title: String,
+        description: String? = nil,
+        asset: String = "panel.html",
+        fallbackViewId: String? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.description = description
+        self.asset = asset
+        self.fallbackViewId = fallbackViewId
+    }
+}
+
+public struct ExtensionDecisionProviderDescriptor: Codable, Sendable, Identifiable, Equatable, Hashable {
+    public let id: String
+    public let displayName: String
+    public let description: String?
+
+    public init(id: String, displayName: String, description: String? = nil) {
+        self.id = id
+        self.displayName = displayName
+        self.description = description
+    }
+}
+
+public struct ExtensionRouteDescriptor: Codable, Sendable, Equatable, Hashable {
+    public let method: String
+    public let path: String
+    public let isPublic: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case method
+        case path
+        case isPublic = "public"
+    }
+
+    public init(method: String, path: String, isPublic: Bool? = nil) {
+        self.method = method
+        self.path = path
+        self.isPublic = isPublic
+    }
+}
+
+public struct ExtensionHookHealth: Codable, Sendable, Equatable, Hashable {
+    public let owner: String
+    public let failures: Int
+    public let consecutiveFailures: Int
+    public let tripped: Bool
+    public let trippedAt: String?
+    public let lastError: String?
+    public let lastErrorAt: String?
+    public let lastHook: String?
+
+    public init(
+        owner: String,
+        failures: Int = 0,
+        consecutiveFailures: Int = 0,
+        tripped: Bool = false,
+        trippedAt: String? = nil,
+        lastError: String? = nil,
+        lastErrorAt: String? = nil,
+        lastHook: String? = nil
+    ) {
+        self.owner = owner
+        self.failures = failures
+        self.consecutiveFailures = consecutiveFailures
+        self.tripped = tripped
+        self.trippedAt = trippedAt
+        self.lastError = lastError
+        self.lastErrorAt = lastErrorAt
+        self.lastHook = lastHook
+    }
+}
+
+public struct ExtensionActionFieldChoice: Codable, Sendable, Equatable, Hashable {
+    public let value: String
+    public let label: String
+    public let description: String?
+
+    public init(value: String, label: String, description: String? = nil) {
+        self.value = value
+        self.label = label
+        self.description = description
+    }
+}
+
+public struct ExtensionActionFieldDef: Codable, Sendable, Identifiable, Equatable {
+    public var id: String { name }
+    public let name: String
+    public let label: String
+    public let kind: String // text, textarea, select, boolean, number, secret
+    public let required: Bool?
+    public let placeholder: String?
+    public let defaultValue: JSONValue?
+    public let options: [String]?
+    public let choices: [ExtensionActionFieldChoice]?
+    public let allowCustom: Bool?
+
+    public init(
+        name: String,
+        label: String,
+        kind: String,
+        required: Bool? = nil,
+        placeholder: String? = nil,
+        defaultValue: JSONValue? = nil,
+        options: [String]? = nil,
+        choices: [ExtensionActionFieldChoice]? = nil,
+        allowCustom: Bool? = nil
+    ) {
+        self.name = name
+        self.label = label
+        self.kind = kind
+        self.required = required
+        self.placeholder = placeholder
+        self.defaultValue = defaultValue
+        self.options = options
+        self.choices = choices
+        self.allowCustom = allowCustom
+    }
+
+    public var resolvedChoices: [ExtensionActionFieldChoice] {
+        if let choices, !choices.isEmpty { return choices }
+        return (options ?? []).map { ExtensionActionFieldChoice(value: $0, label: $0) }
+    }
+}
+
+public struct ExtensionViewActionDef: Codable, Sendable, Identifiable, Equatable {
+    public let id: String
+    public let label: String
+    public let key: String?
+    public let style: String? // default, primary, danger
+    public let confirm: String?
+    public let fields: [ExtensionActionFieldDef]?
+    public let payload: [String: JSONValue]?
+
+    public init(
+        id: String,
+        label: String,
+        key: String? = nil,
+        style: String? = nil,
+        confirm: String? = nil,
+        fields: [ExtensionActionFieldDef]? = nil,
+        payload: [String: JSONValue]? = nil
+    ) {
+        self.id = id
+        self.label = label
+        self.key = key
+        self.style = style
+        self.confirm = confirm
+        self.fields = fields
+        self.payload = payload
+    }
+}
+
+public struct ExtensionViewItem: Codable, Sendable, Identifiable, Equatable {
+    public let id: String
+    public let label: String
+    public let badge: String?
+    public let description: String?
+    public let detailMarkdown: String?
+    public let actions: [ExtensionViewActionDef]?
+
+    public init(
+        id: String,
+        label: String,
+        badge: String? = nil,
+        description: String? = nil,
+        detailMarkdown: String? = nil,
+        actions: [ExtensionViewActionDef]? = nil
+    ) {
+        self.id = id
+        self.label = label
+        self.badge = badge
+        self.description = description
+        self.detailMarkdown = detailMarkdown
+        self.actions = actions
+    }
+}
+
+public struct ExtensionKvEntry: Codable, Sendable, Identifiable, Equatable {
+    public var id: String { "\(key)|\(value)" }
+    public let key: String
+    public let value: String
+
+    public init(key: String, value: String) {
+        self.key = key
+        self.value = value
+    }
+}
+
+public struct ExtensionViewPayload: Codable, Sendable, Equatable {
+    public let kind: String // list_detail, table, markdown, kv
+    public let title: String
+    public let summary: String?
+    public let emptyMessage: String?
+    public let items: [ExtensionViewItem]?
+    public let columns: [String]?
+    public let rows: [[String]]?
+    public let markdown: String?
+    public let entries: [ExtensionKvEntry]?
+    public let globalActions: [ExtensionViewActionDef]?
+
+    public init(
+        kind: String,
+        title: String,
+        summary: String? = nil,
+        emptyMessage: String? = nil,
+        items: [ExtensionViewItem]? = nil,
+        columns: [String]? = nil,
+        rows: [[String]]? = nil,
+        markdown: String? = nil,
+        entries: [ExtensionKvEntry]? = nil,
+        globalActions: [ExtensionViewActionDef]? = nil
+    ) {
+        self.kind = kind
+        self.title = title
+        self.summary = summary
+        self.emptyMessage = emptyMessage
+        self.items = items
+        self.columns = columns
+        self.rows = rows
+        self.markdown = markdown
+        self.entries = entries
+        self.globalActions = globalActions
+    }
+}
+
+public struct ExtensionActionResult: Codable, Sendable, Equatable {
+    public let ok: Bool
+    public let message: String?
+    public let data: JSONValue?
+    public let refresh: Bool?
+
+    public init(ok: Bool, message: String? = nil, data: JSONValue? = nil, refresh: Bool? = nil) {
+        self.ok = ok
+        self.message = message
+        self.data = data
+        self.refresh = refresh
+    }
+}
+
+public struct ExtensionCommandResult: Codable, Sendable, Equatable {
+    public struct OpenViewTarget: Codable, Sendable, Equatable {
+        public let extensionId: String
+        public let viewId: String
+
+        public init(extensionId: String, viewId: String) {
+            self.extensionId = extensionId
+            self.viewId = viewId
+        }
+    }
+
+    public let ok: Bool
+    public let output: String?
+    public let data: JSONValue?
+    public let openView: OpenViewTarget?
+
+    public init(ok: Bool, output: String? = nil, data: JSONValue? = nil, openView: OpenViewTarget? = nil) {
+        self.ok = ok
+        self.output = output
+        self.data = data
+        self.openView = openView
+    }
+}
+
+public struct ExtensionDeleteResult: Codable, Sendable, Equatable {
+    public let ok: Bool
+    public let id: String
+    public let unloaded: Bool?
+    public let removedDir: Bool?
+    public let removedRegistry: Bool?
+}
+
+public struct ExtensionConfigField: Identifiable, Sendable, Equatable {
+    public enum Kind: String, Sendable {
+        case string
+        case number
+        case integer
+        case boolean
+        case select
+        case secret
+    }
+
+    public var id: String { key }
+    public let key: String
+    public let title: String
+    public let description: String?
+    public let kind: Kind
+    public let required: Bool
+    public let enumValues: [String]
+    public let defaultValue: JSONValue?
+    public let minimum: Double?
+    public let maximum: Double?
+}
+
+public enum ExtensionConfigSchemaParser {
+    public static func parseFields(from schema: JSONValue?) -> [ExtensionConfigField] {
+        guard case .object(let root) = schema,
+              case .object(let properties) = root["properties"]
+        else { return [] }
+
+        let requiredSet: Set<String>
+        if case .array(let reqArr) = root["required"] {
+            requiredSet = Set(reqArr.compactMap(\.stringValue))
+        } else {
+            requiredSet = []
+        }
+
+        return properties.keys.sorted().compactMap { key in
+            guard case .object(let prop) = properties[key] else { return nil }
+            let rawType = prop["type"]?.stringValue ?? "string"
+            let format = prop["format"]?.stringValue?.lowercased()
+            let isSecret = prop["secret"]?.boolValue == true
+                || prop["x-secret"]?.boolValue == true
+                || format == "password"
+            let enumValues: [String]
+            if case .array(let vals) = prop["enum"] {
+                enumValues = vals.compactMap { v in
+                    if let s = v.stringValue { return s }
+                    if let n = v.doubleValue { return String(n) }
+                    if let b = v.boolValue { return String(b) }
+                    return nil
+                }
+            } else {
+                enumValues = []
+            }
+
+            let kind: ExtensionConfigField.Kind
+            if isSecret {
+                kind = .secret
+            } else if !enumValues.isEmpty {
+                kind = .select
+            } else if rawType == "boolean" {
+                kind = .boolean
+            } else if rawType == "integer" {
+                kind = .integer
+            } else if rawType == "number" {
+                kind = .number
+            } else {
+                kind = .string
+            }
+
+            return ExtensionConfigField(
+                key: key,
+                title: prop["title"]?.stringValue ?? key,
+                description: prop["description"]?.stringValue,
+                kind: kind,
+                required: requiredSet.contains(key),
+                enumValues: enumValues,
+                defaultValue: prop["default"],
+                minimum: prop["minimum"]?.doubleValue,
+                maximum: prop["maximum"]?.doubleValue
+            )
+        }
+    }
+
+    public static func validate(field: ExtensionConfigField, rawValue: String) -> String? {
+        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if field.required && trimmed.isEmpty && field.kind != .boolean {
+            return "\(field.title) is required."
+        }
+        guard !trimmed.isEmpty else { return nil }
+        switch field.kind {
+        case .integer:
+            guard let num = Int(trimmed) else {
+                return "\(field.title) must be a whole number."
+            }
+            if let min = field.minimum, Double(num) < min {
+                return "\(field.title) must be at least \(Int(min))."
+            }
+            if let max = field.maximum, Double(num) > max {
+                return "\(field.title) must be at most \(Int(max))."
+            }
+        case .number:
+            guard let num = Double(trimmed), num.isFinite else {
+                return "\(field.title) must be a finite number."
+            }
+            if let min = field.minimum, num < min {
+                return "\(field.title) must be at least \(min)."
+            }
+            if let max = field.maximum, num > max {
+                return "\(field.title) must be at most \(max)."
+            }
+        case .select:
+            if !field.enumValues.isEmpty && !field.enumValues.contains(rawValue) {
+                return "Choose a valid option for \(field.title)."
+            }
+        case .string, .secret, .boolean:
+            break
+        }
+        return nil
+    }
+}
+
 public struct ExtensionManifest: Codable, Sendable, Identifiable, Equatable {
     public let id: String
     public let name: String
     public let version: String
     public let description: String
+    public let views: [ExtensionViewDescriptor]?
+    public let commands: [ExtensionCommandDescriptor]?
+    public let tools: [ExtensionToolDescriptor]?
+    public let panels: [ExtensionWebPanelDescriptor]?
+    public let decisionProviders: [ExtensionDecisionProviderDescriptor]?
+    public let routes: [ExtensionRouteDescriptor]?
+    public let approvedHash: String?
+    public let manifestHash: String?
+    public let hookHealth: ExtensionHookHealth?
+    public let configSchema: JSONValue?
     public let source: String?
     public let loaded: Bool?
     public let enabled: Bool?
@@ -3092,6 +3684,16 @@ public struct ExtensionManifest: Codable, Sendable, Identifiable, Equatable {
         name: String,
         version: String,
         description: String,
+        views: [ExtensionViewDescriptor]? = nil,
+        commands: [ExtensionCommandDescriptor]? = nil,
+        tools: [ExtensionToolDescriptor]? = nil,
+        panels: [ExtensionWebPanelDescriptor]? = nil,
+        decisionProviders: [ExtensionDecisionProviderDescriptor]? = nil,
+        routes: [ExtensionRouteDescriptor]? = nil,
+        approvedHash: String? = nil,
+        manifestHash: String? = nil,
+        hookHealth: ExtensionHookHealth? = nil,
+        configSchema: JSONValue? = nil,
         source: String? = nil,
         loaded: Bool? = nil,
         enabled: Bool? = nil,
@@ -3106,6 +3708,16 @@ public struct ExtensionManifest: Codable, Sendable, Identifiable, Equatable {
         self.name = name
         self.version = version
         self.description = description
+        self.views = views
+        self.commands = commands
+        self.tools = tools
+        self.panels = panels
+        self.decisionProviders = decisionProviders
+        self.routes = routes
+        self.approvedHash = approvedHash
+        self.manifestHash = manifestHash
+        self.hookHealth = hookHealth
+        self.configSchema = configSchema
         self.source = source
         self.loaded = loaded
         self.enabled = enabled
@@ -3138,7 +3750,36 @@ public struct ExtensionManifest: Codable, Sendable, Identifiable, Equatable {
         isUserExtension && (!isApproved || hasEscalation || status == "unapproved")
     }
 
+    public var hasTrippedHookBreaker: Bool {
+        hookHealth?.tripped == true
+    }
+
+    public var isTierCFrontend: Bool {
+        (capabilities ?? []).contains("ui:frontend")
+    }
+
+    public var preferredFallbackViewId: String? {
+        if let panelFallback = panels?.first(where: { !($0.fallbackViewId ?? "").isEmpty })?.fallbackViewId {
+            return panelFallback
+        }
+        return views?.first?.id
+    }
+
+    public var displayHashPrefix: String? {
+        let candidate = (manifestHash?.isEmpty == false ? manifestHash : approvedHash)
+        guard let candidate, !candidate.isEmpty else { return nil }
+        let stripped = candidate.hasPrefix("sha256:")
+            ? String(candidate.dropFirst("sha256:".count))
+            : candidate
+        return String(stripped.prefix(12))
+    }
+
+    public var settingsFields: [ExtensionConfigField] {
+        ExtensionConfigSchemaParser.parseFields(from: configSchema)
+    }
+
     public var statusLabel: String {
+        if hasTrippedHookBreaker { return "Breaker tripped" }
         if !isUserExtension { return "Built-in" }
         if let loadError, !loadError.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return "Error"
@@ -3146,7 +3787,7 @@ public struct ExtensionManifest: Codable, Sendable, Identifiable, Equatable {
         if hasEscalation { return "Escalation" }
         if !isApproved || status == "unapproved" { return "Needs approval" }
         if !isEnabled { return "Disabled" }
-        return loaded == true ? "Enabled" : "Enabled"
+        return "Enabled"
     }
 }
 

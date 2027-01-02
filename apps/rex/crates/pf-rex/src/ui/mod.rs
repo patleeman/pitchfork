@@ -1,5 +1,6 @@
 pub mod attention;
 pub mod composer;
+pub mod extensions;
 pub mod library;
 pub mod main_view;
 pub mod media_overlay;

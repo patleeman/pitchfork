@@ -24,6 +24,7 @@ pub struct SettingsViewParams<'a> {
     pub store: &'a ServerStore,
     pub tg_available: bool,
     pub scroll: usize,
+    pub selected_ext: usize,
     pub theme: &'a Theme,
 }
 
@@ -34,6 +35,7 @@ pub fn render_settings_view(frame: &mut Frame, area: Rect, params: SettingsViewP
         store,
         tg_available,
         scroll,
+        selected_ext,
         theme,
     } = params;
     let block = Block::default()
@@ -226,6 +228,76 @@ pub fn render_settings_view(frame: &mut Frame, area: Rect, params: SettingsViewP
                 Style::default().fg(theme.text),
             ),
         ]));
+    }
+    lines.push(Line::from(""));
+
+    // Extensions v2 section
+    lines.push(Line::from(Span::styled(
+        format!(" Extensions ({})", state.extensions.len()),
+        Style::default()
+            .fg(theme.heading)
+            .add_modifier(Modifier::BOLD),
+    )));
+    if state.extensions.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "   No extensions reported. Press [R] to reload.",
+            Style::default().fg(theme.muted),
+        )));
+    } else {
+        for (idx, ext) in state.extensions.iter().enumerate() {
+            let is_sel = idx == selected_ext;
+            let marker = if is_sel { "▸ " } else { "  " };
+            let status_color = if ext.has_tripped_hook_breaker() || ext.needs_approval() {
+                theme.warning
+            } else if ext.load_error.is_some() {
+                theme.danger
+            } else if !ext.is_enabled() {
+                theme.subtle
+            } else {
+                theme.success
+            };
+            let name = pf_core::sanitize_terminal_text(&ext.name);
+            let ver = pf_core::sanitize_terminal_text(&ext.version);
+            let badge = format!("[{} · {}]", ext.tier_label(), ext.status_label());
+            let left_budget = w.saturating_sub(badge.len() + 3);
+            let left = truncate_to_width(&format!(" {marker}{name} {ver}"), left_budget);
+            let base_style = if is_sel {
+                Style::default()
+                    .bg(theme.active_bg)
+                    .fg(theme.heading)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme.text)
+            };
+            let badge_style = if is_sel {
+                Style::default()
+                    .bg(theme.active_bg)
+                    .fg(status_color)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(status_color)
+            };
+            lines.push(Line::from(vec![
+                Span::styled(format!("{left}  "), base_style),
+                Span::styled(badge, badge_style),
+            ]));
+            if is_sel && let Some(err) = ext.load_error.as_deref() {
+                lines.push(Line::from(Span::styled(
+                    truncate_to_width(
+                        &format!("     ! {}", pf_core::sanitize_terminal_text(err)),
+                        w,
+                    ),
+                    Style::default().fg(theme.warning),
+                )));
+            }
+        }
+        lines.push(Line::from(Span::styled(
+            truncate_to_width(
+                "   [j/k] Ext  [e] Toggle  [a] Review  [c] Config  [o] Open  [R] Reload  [x] Remove",
+                w,
+            ),
+            Style::default().fg(theme.subtle),
+        )));
     }
     lines.push(Line::from(""));
 

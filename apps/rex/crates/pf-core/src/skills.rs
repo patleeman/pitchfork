@@ -1,6 +1,7 @@
 //! Dynamic `/<skill>` slash autocomplete merging built-in client commands
 //! with installed skills returned by `GET /api/v1/skills`.
 
+use crate::extensions::ExtensionManifest;
 use crate::types::InstalledSkill;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -10,6 +11,8 @@ pub struct SlashSuggestion {
     pub summary: String,
     pub source: String,
     pub is_builtin: bool,
+    pub extension_id: Option<String>,
+    pub command_name: Option<String>,
 }
 
 pub fn builtin_commands() -> Vec<SlashSuggestion> {
@@ -20,6 +23,8 @@ pub fn builtin_commands() -> Vec<SlashSuggestion> {
             summary: "Reset the active Main conversation segment".to_string(),
             source: "builtin".to_string(),
             is_builtin: true,
+            extension_id: None,
+            command_name: None,
         },
         SlashSuggestion {
             command: "/ledger".to_string(),
@@ -27,6 +32,8 @@ pub fn builtin_commands() -> Vec<SlashSuggestion> {
             summary: "Toggle Main between Chat and Ledger views".to_string(),
             source: "builtin".to_string(),
             is_builtin: true,
+            extension_id: None,
+            command_name: None,
         },
         SlashSuggestion {
             command: "/inbox".to_string(),
@@ -34,6 +41,8 @@ pub fn builtin_commands() -> Vec<SlashSuggestion> {
             summary: "Open unified Attention queue (decisions and pending approvals)".to_string(),
             source: "builtin".to_string(),
             is_builtin: true,
+            extension_id: None,
+            command_name: None,
         },
         SlashSuggestion {
             command: "/projects".to_string(),
@@ -41,6 +50,8 @@ pub fn builtin_commands() -> Vec<SlashSuggestion> {
             summary: "Clear active Project filter and show all Main activity".to_string(),
             source: "builtin".to_string(),
             is_builtin: true,
+            extension_id: None,
+            command_name: None,
         },
         SlashSuggestion {
             command: "/model".to_string(),
@@ -48,6 +59,8 @@ pub fn builtin_commands() -> Vec<SlashSuggestion> {
             summary: "Open the collapsed model and reasoning selector".to_string(),
             source: "builtin".to_string(),
             is_builtin: true,
+            extension_id: None,
+            command_name: None,
         },
         SlashSuggestion {
             command: "/help".to_string(),
@@ -55,6 +68,8 @@ pub fn builtin_commands() -> Vec<SlashSuggestion> {
             summary: "Show keyboard shortcuts and navigation hints".to_string(),
             source: "builtin".to_string(),
             is_builtin: true,
+            extension_id: None,
+            command_name: None,
         },
         SlashSuggestion {
             command: "/servers".to_string(),
@@ -62,6 +77,8 @@ pub fn builtin_commands() -> Vec<SlashSuggestion> {
             summary: "Switch, add, or remove saved fkd server profiles".to_string(),
             source: "builtin".to_string(),
             is_builtin: true,
+            extension_id: None,
+            command_name: None,
         },
     ]
 }
@@ -79,8 +96,45 @@ pub fn active_slash_query(draft: &str) -> Option<&str> {
 
 /// Builds ranked autocomplete suggestions merging built-in commands and dynamic skills.
 pub fn build_slash_suggestions(query: &str, skills: &[InstalledSkill]) -> Vec<SlashSuggestion> {
+    build_slash_suggestions_with_extensions(query, skills, &[])
+}
+
+/// Builds ranked autocomplete suggestions merging built-in commands, installed skills,
+/// and enabled extension slash commands without duplicates.
+pub fn build_slash_suggestions_with_extensions(
+    query: &str,
+    skills: &[InstalledSkill],
+    extensions: &[ExtensionManifest],
+) -> Vec<SlashSuggestion> {
     let needle = query.trim().trim_start_matches('/').to_ascii_lowercase();
     let mut all = builtin_commands();
+    for ext in extensions {
+        if !ext.is_enabled() || (ext.is_user() && ext.loaded != Some(true)) {
+            continue;
+        }
+        for c in &ext.commands {
+            let cmd_name = c.name.trim().trim_start_matches('/');
+            if cmd_name.is_empty() {
+                continue;
+            }
+            let command = format!("/{cmd_name}");
+            if all
+                .iter()
+                .any(|existing| existing.command.eq_ignore_ascii_case(&command))
+            {
+                continue;
+            }
+            all.push(SlashSuggestion {
+                command,
+                title: ext.name.clone(),
+                summary: c.description.clone(),
+                source: ext.id.clone(),
+                is_builtin: false,
+                extension_id: Some(ext.id.clone()),
+                command_name: Some(cmd_name.to_string()),
+            });
+        }
+    }
     for skill in skills {
         let slug = skill.slug.trim().trim_start_matches('/');
         if slug.is_empty() {
@@ -103,6 +157,8 @@ pub fn build_slash_suggestions(query: &str, skills: &[InstalledSkill]) -> Vec<Sl
             summary: skill.summary.clone(),
             source: skill.source.clone(),
             is_builtin: false,
+            extension_id: None,
+            command_name: None,
         });
     }
 

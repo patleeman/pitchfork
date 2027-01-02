@@ -30,6 +30,9 @@ export interface DiscoveredExtensionRecord {
   readonly capabilities: readonly string[];
   readonly approvedCapabilities: readonly string[];
   readonly escalatedCapabilities: readonly string[];
+  readonly approvedHash?: string;
+  readonly manifestHash?: string;
+  readonly configSchema?: Readonly<Record<string, unknown>>;
   readonly status: "ready" | "disabled" | "unapproved" | "escalation" | "error";
   readonly error?: string;
 }
@@ -266,16 +269,23 @@ export function discoverInstalledExtensions(dataDir: string): {
       let status: DiscoveredExtensionRecord["status"] = "ready";
       let error: string | undefined;
       let digestMismatch = false;
+      let manifestHash: string | undefined;
+      let digestFailed = false;
+      try {
+        manifestHash = computeExtensionDigest(full, manifest);
+      } catch {
+        // Record failure without leaking raw host filesystem paths into API responses.
+        digestFailed = true;
+      }
       if (approved && reg) {
         if (reg.version !== manifest.version) {
           digestMismatch = true;
           error = `approval invalidated: approved version ${reg.version} != manifest version ${manifest.version}`;
-        } else {
-          const actualDigest = computeExtensionDigest(full, manifest);
-          if (!reg.approvedHash || reg.approvedHash !== actualDigest) {
-            digestMismatch = true;
-            error = "approval invalidated: extension content hash mismatch (re-approve required)";
-          }
+        } else if (!reg.approvedHash || !manifestHash || reg.approvedHash !== manifestHash) {
+          digestMismatch = true;
+          error = digestFailed
+            ? "approval invalidated: manifest digest verification failed (re-approve required)"
+            : "approval invalidated: extension content hash mismatch (re-approve required)";
         }
         if (digestMismatch) {
           approved = false;
@@ -284,6 +294,10 @@ export function discoverInstalledExtensions(dataDir: string): {
       if (!registryOk) {
         status = "error";
         error = registryError;
+      } else if (digestFailed) {
+        approved = false;
+        status = "error";
+        error = error ?? "manifest digest verification failed";
       } else if (!enabled) {
         status = "disabled";
       } else if (!approved) {
@@ -304,6 +318,9 @@ export function discoverInstalledExtensions(dataDir: string): {
         capabilities: requested,
         approvedCapabilities: approvedCaps,
         escalatedCapabilities: escalated,
+        ...(reg?.approvedHash !== undefined ? { approvedHash: reg.approvedHash } : {}),
+        ...(manifestHash !== undefined ? { manifestHash } : {}),
+        ...(manifest.configSchema !== undefined ? { configSchema: manifest.configSchema } : {}),
         status,
         ...(error !== undefined ? { error } : {}),
       });

@@ -1138,7 +1138,7 @@ public final class FkdClient: Sendable {
     }
 
     public func setExtensionEnabled(id: String, enabled: Bool) async throws -> ExtensionLifecycleResult {
-        let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let enc = try Self.strictPathSegment(id, label: "extension id")
         let action = enabled ? "enable" : "disable"
         let path = "/api/v1/extensions/\(enc)/\(action)"
         let encoded = try JSONSerialization.data(withJSONObject: [:])
@@ -1159,7 +1159,7 @@ public final class FkdClient: Sendable {
     }
 
     public func approveExtension(id: String, capabilities: [String]? = nil) async throws -> ExtensionLifecycleResult {
-        let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let enc = try Self.strictPathSegment(id, label: "extension id")
         let path = "/api/v1/extensions/\(enc)/approve"
         var body: [String: Any] = [:]
         if let capabilities { body["capabilities"] = capabilities }
@@ -1181,6 +1181,130 @@ public final class FkdClient: Sendable {
 
     public func reloadExtensions() async throws -> ExtensionReloadResult {
         try await post("/api/v1/extensions/reload", body: [:], as: ExtensionReloadResult.self)
+    }
+
+    private static let strictSegmentAllowed = CharacterSet(
+        charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"
+    )
+
+    /// Strict single URL path-segment encoder: rejects traversal, slashes, query/fragment delimiters,
+    /// percent-encoding bypasses, and control characters so untrusted IDs can never escape a route.
+    static func strictPathSegment(_ raw: String, label: String) throws -> String {
+        guard !raw.isEmpty,
+              raw != ".",
+              raw != "..",
+              !raw.contains(".."),
+              !raw.contains("/"),
+              !raw.contains("\\"),
+              !raw.contains("?"),
+              !raw.contains("#"),
+              !raw.contains("%"),
+              !raw.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }),
+              let enc = raw.addingPercentEncoding(withAllowedCharacters: Self.strictSegmentAllowed)
+        else {
+            throw FkdAPIError(status: 400, message: "Invalid \(label)", route: label)
+        }
+        return enc
+    }
+
+    public func deleteExtension(id: String) async throws -> ExtensionDeleteResult {
+        let enc = try Self.strictPathSegment(id, label: "extension id")
+        let path = "/api/v1/extensions/\(enc)"
+        let req = try makeRequest(method: "DELETE", path: path, body: nil)
+        let (data, response) = try await session.data(for: req)
+        guard let http = response as? HTTPURLResponse else {
+            throw FkdAPIError(status: 0, message: "Non-HTTP response from daemon", route: "DELETE \(path)")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            let parsed = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            let msg = (parsed?["error"] as? String) ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
+            throw FkdAPIError(status: http.statusCode, message: msg, route: "DELETE \(path)")
+        }
+        return try decoder.decode(ExtensionDeleteResult.self, from: data)
+    }
+
+    public func extensionView(extId: String, viewId: String) async throws -> ExtensionViewPayload {
+        let encExt = try Self.strictPathSegment(extId, label: "extension id")
+        let encView = try Self.strictPathSegment(viewId, label: "view id")
+        return try await get("/api/v1/ext/\(encExt)/views/\(encView)", as: ExtensionViewPayload.self)
+    }
+
+    public func extensionActionData(
+        extId: String,
+        actionId: String,
+        payloadData: Data
+    ) async throws -> ExtensionActionResult {
+        let encExt = try Self.strictPathSegment(extId, label: "extension id")
+        let encAction = try Self.strictPathSegment(actionId, label: "action id")
+        let path = "/api/v1/ext/\(encExt)/actions/\(encAction)"
+        let req = try makeRequest(method: "POST", path: path, body: payloadData)
+        let (data, response) = try await session.data(for: req)
+        guard let http = response as? HTTPURLResponse else {
+            throw FkdAPIError(status: 0, message: "Non-HTTP response from daemon", route: "POST \(path)")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            let parsed = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            let msg = (parsed?["error"] as? String) ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
+            throw FkdAPIError(status: http.statusCode, message: msg, route: "POST \(path)")
+        }
+        return try decoder.decode(ExtensionActionResult.self, from: data)
+    }
+
+    public func extensionCommand(
+        extId: String,
+        cmdName: String,
+        args: [String] = []
+    ) async throws -> ExtensionCommandResult {
+        let encExt = try Self.strictPathSegment(extId, label: "extension id")
+        let encCmd = try Self.strictPathSegment(cmdName, label: "command name")
+        return try await post(
+            "/api/v1/ext/\(encExt)/commands/\(encCmd)",
+            body: ["args": .array(args.map { .string($0) })],
+            as: ExtensionCommandResult.self
+        )
+    }
+
+    /// Fetches Tier-B panel HTML using Bearer auth on the host side so tokens never enter WKWebView URLs or JS.
+    public func extensionPanelHtml(extId: String, panelId: String) async throws -> String {
+        let encExt = try Self.strictPathSegment(extId, label: "extension id")
+        let encPanel = try Self.strictPathSegment(panelId, label: "panel id")
+        let path = "/api/v1/extensions/\(encExt)/panels/\(encPanel)"
+        var req = try makeRequest(method: "GET", path: path, body: nil)
+        req.setValue("text/html, */*", forHTTPHeaderField: "Accept")
+        let (data, response) = try await session.data(for: req)
+        guard let http = response as? HTTPURLResponse else {
+            throw FkdAPIError(status: 0, message: "Non-HTTP response from daemon", route: "GET \(path)")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            let parsed = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            let msg = (parsed?["error"] as? String) ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
+            throw FkdAPIError(status: http.statusCode, message: msg, route: "GET \(path)")
+        }
+        return String(data: data, encoding: .utf8) ?? ""
+    }
+
+    /// Host-side authenticated proxy for Tier-B panel `route.fetch`, strictly scoped to `/ext/<extId>/`.
+    public func extensionRouteFetchData(
+        extId: String,
+        method: String,
+        subPath: String,
+        bodyData: Data? = nil
+    ) async throws -> (ok: Bool, status: Int, data: Data) {
+        let cleanMethod = method.uppercased()
+        guard ["GET", "POST", "PUT", "PATCH", "DELETE"].contains(cleanMethod) else {
+            throw FkdAPIError(status: 400, message: "Unsupported route method: \(method)", route: "route.fetch")
+        }
+        guard let safeSub = PanelRpcBridge.validateRouteSubPath(subPath, extId: extId) else {
+            throw FkdAPIError(status: 403, message: "Extension route path escapes /ext/\(extId)/ namespace", route: "route.fetch")
+        }
+        let path = "/ext/\(extId)\(safeSub)"
+        var req = try makeRequest(method: cleanMethod, path: path, body: cleanMethod == "GET" ? nil : bodyData)
+        req.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
+        let (data, response) = try await session.data(for: req)
+        guard let http = response as? HTTPURLResponse else {
+            throw FkdAPIError(status: 0, message: "Non-HTTP response from daemon", route: "\(cleanMethod) \(path)")
+        }
+        return (ok: (200..<300).contains(http.statusCode), status: http.statusCode, data: data)
     }
 
     /// Calls `POST /api/v1/push/devices` if the daemon mounts it; returns `.missingRoute` on 404 so UI can show CLI fallback.

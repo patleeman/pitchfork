@@ -268,6 +268,30 @@ public enum DuoLaunchFlags {
         #endif
     }
 
+    public static var qaExtReview: String? {
+        #if DEBUG || targetEnvironment(simulator)
+        argumentValue("-qaExtReview")
+        #else
+        nil
+        #endif
+    }
+
+    public static var qaExtView: String? {
+        #if DEBUG || targetEnvironment(simulator)
+        argumentValue("-qaExtView")
+        #else
+        nil
+        #endif
+    }
+
+    public static var qaExtPanel: String? {
+        #if DEBUG || targetEnvironment(simulator)
+        argumentValue("-qaExtPanel")
+        #else
+        nil
+        #endif
+    }
+
     public static var qaSwapPanes: Bool {
         #if DEBUG || targetEnvironment(simulator)
         ProcessInfo.processInfo.arguments.contains("-qaSwapPanes")
