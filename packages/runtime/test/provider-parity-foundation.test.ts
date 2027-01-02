@@ -69,13 +69,14 @@ describe("Managed skills materializer", () => {
     );
     expect(formatted.content).toContain("# Release Check\n\n## Procedure");
 
-    // 1. Initial sync materializes bootstrap `/skills/wiki-maintenance.md`.
+    // 1. Initial sync materializes built-in `pitchfork` skill and bootstrap `/skills/wiki-maintenance.md`.
     const first = syncWikiSkills(wiki, dir);
     expect(first.changed).toBe(true);
     expect(first.rootDir).not.toBeNull();
-    expect(first.skills.map((s) => s.slug)).toEqual(["wiki-maintenance"]);
+    expect(first.skills.map((s) => s.slug)).toEqual(["pitchfork", "wiki-maintenance"]);
     const firstSkillFile = path.join(first.rootDir!, "wiki-maintenance", "SKILL.md");
     expect(fs.existsSync(firstSkillFile)).toBe(true);
+    expect(fs.existsSync(path.join(first.rootDir!, "pitchfork", "SKILL.md"))).toBe(true);
     const stat1 = fs.statSync(firstSkillFile);
     if (process.platform !== "win32") {
       expect(stat1.mode & 0o777).toBe(0o600);
@@ -109,7 +110,11 @@ describe("Managed skills materializer", () => {
     const third = syncWikiSkills(wiki, dir);
     expect(third.changed).toBe(true);
     expect(third.bundleHash).not.toBe(first.bundleHash);
-    expect(third.skills.map((s) => s.slug)).toEqual(["alpha-audit", "wiki-maintenance"]);
+    expect(third.skills.map((s) => s.slug)).toEqual([
+      "alpha-audit",
+      "pitchfork",
+      "wiki-maintenance",
+    ]);
     expect(fs.existsSync(path.join(third.rootDir!, "alpha-audit", "SKILL.md"))).toBe(true);
     expect(fs.existsSync(path.join(third.rootDir!, "wiki-maintenance", "SKILL.md"))).toBe(true);
     // Stale bundle dir is pruned so old bundles never accumulate.

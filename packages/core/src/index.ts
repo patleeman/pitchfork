@@ -1,6 +1,7 @@
 export * from "./ask-directive.js";
 export * from "./attention.js";
 export * from "./audio-directive.js";
+export * from "./builtin-skills.js";
 export * from "./client.js";
 export * from "./context-window.js";
 export * from "./design-directive.js";

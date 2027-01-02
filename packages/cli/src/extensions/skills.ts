@@ -157,7 +157,16 @@ export function createSkillsExtension(): PitchforkExtension {
         },
       });
 
-      const listSkills = () => api.runtime.wiki.buildTreeMap("/skills/");
+      const listSkills = () =>
+        api.runtime
+          .listInstalledSkills()
+          .map(({ slug, title, summary, source, path: skillPath }) => ({
+            slug,
+            title,
+            summary,
+            source,
+            path: skillPath,
+          }));
 
       const importSkillFile = async (filePath: string, customSlug?: string) => {
         const resolved = path.resolve(filePath);
@@ -202,7 +211,7 @@ export function createSkillsExtension(): PitchforkExtension {
         {
           name: "skills_list",
           description:
-            "List all skill nodes currently installed under `/skills/` in the Tree Wiki and active materialized skill directories.",
+            "List all installed skills (wiki nodes under `/skills/`, built-in Pitchfork skills, and extra skill directories) plus active materialized skill directories.",
           supervisorOnly: false,
           inputSchema: { type: "object", properties: {} },
         },
@@ -239,23 +248,26 @@ export function createSkillsExtension(): PitchforkExtension {
           kind: "list_detail",
         },
         (): ExtensionViewPayload => {
-          const skills = listSkills();
+          const skills = api.runtime.listInstalledSkills();
+          const wikiCount = skills.filter((s) => s.source === "wiki").length;
+          const builtinCount = skills.filter((s) => s.source === "builtin").length;
+          const dirCount = skills.filter((s) => s.source === "dir").length;
           const items: ExtensionViewItem[] = skills.map((s) => {
-            const node = api.runtime.wiki.readNode(s.path);
+            const node = s.source === "wiki" ? api.runtime.wiki.readNode(s.path) : null;
             return {
               id: s.path,
               label: `${s.title} (${s.path})`,
-              badge: s.involvement,
+              badge: node?.frontmatter.involvement ?? s.source,
               description: s.summary,
-              detailMarkdown: node?.raw ?? s.summary,
+              detailMarkdown: node?.raw ?? s.content,
             };
           });
           return {
             kind: "list_detail",
             title: "Installed Skills",
-            summary: `${skills.length} skill(s) in /skills/`,
+            summary: `${skills.length} skill(s) (${builtinCount} built-in, ${wikiCount} wiki, ${dirCount} external)`,
             emptyMessage:
-              "No skills installed in /skills/ yet. Press [i] to import a local SKILL.md.",
+              "No skills installed yet. Press [i] to import a local SKILL.md into /skills/.",
             items,
             globalActions: [
               {

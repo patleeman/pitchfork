@@ -63,7 +63,12 @@ describe("Skill slash commands (/<skill-slug> [prompt])", () => {
     );
 
     const skills = listInstalledSkills(wiki, [extraDir]);
-    expect(skills.map((s) => s.slug)).toEqual(["custom-audit", "swarm", "wiki-maintenance"]);
+    expect(skills.map((s) => s.slug)).toEqual([
+      "custom-audit",
+      "pitchfork",
+      "swarm",
+      "wiki-maintenance",
+    ]);
     expect(skills.find((s) => s.slug === "swarm")).toMatchObject({
       source: "wiki",
       path: "/skills/swarm.md",

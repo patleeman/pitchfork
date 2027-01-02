@@ -549,4 +549,163 @@ describe("CodexProviderAdapter wire protocol parity", () => {
       "thread/start",
     ]);
   });
+
+  it("materializes portable config.skills fallback when skillDirs is empty and cleans up on stop", async () => {
+    const fake = createFakeCodexServer();
+    const adapter = new CodexProviderAdapter({ executable: fake.executable });
+
+    const active = await adapter.startSegment(
+      makeSegmentConfig({
+        cwd: makeTempDir(),
+        skills: [
+          {
+            slug: "pitchfork",
+            name: "pitchfork",
+            description: "Pitchfork skill",
+            content: '---\nname: pitchfork\ndescription: "Pitchfork"\n---\n\n# Pitchfork\n',
+            sha256: "abc",
+          },
+          {
+            slug: "../escape",
+            name: "../escape",
+            description: "Invalid",
+            content: "nope",
+            sha256: "bad",
+          },
+        ],
+      }),
+    );
+
+    const record = fake.readRecord();
+    const setRoots = record.messages.find((m) => m["method"] === "skills/extraRoots/set");
+    const extraRoots = (setRoots?.["params"] as { extraRoots?: string[] } | undefined)?.extraRoots;
+    expect(extraRoots).toHaveLength(1);
+    const tempSkillsRoot = extraRoots![0]!;
+    const skillFile = path.join(tempSkillsRoot, "pitchfork", "SKILL.md");
+    expect(fs.existsSync(skillFile)).toBe(true);
+    expect(fs.readFileSync(skillFile, "utf8")).toContain("# Pitchfork");
+    expect(fs.existsSync(path.join(tempSkillsRoot, "..", "escape"))).toBe(false);
+
+    await adapter.stopSegment(active, "release");
+    expect(fs.existsSync(tempSkillsRoot)).toBe(false);
+  });
+
+  it("guards delayed onClose by process-state identity when restarting the same segmentId", async () => {
+    const dir = makeTempDir("fk-codex-reuse-");
+    const executable = path.join(dir, "fake-codex-delayed.mjs");
+    const logFile = path.join(dir, "events.jsonl");
+    const firstMarker = path.join(dir, "first-started");
+    const releaseFirst = path.join(dir, "release-first");
+    const firstExited = path.join(dir, "first-exited");
+
+    fs.writeFileSync(
+      executable,
+      `#!/usr/bin/env node
+import fs from "node:fs";
+import readline from "node:readline";
+
+const logFile = ${JSON.stringify(logFile)};
+const firstMarker = ${JSON.stringify(firstMarker)};
+const releaseFirst = ${JSON.stringify(releaseFirst)};
+const firstExited = ${JSON.stringify(firstExited)};
+const isFirst = !fs.existsSync(firstMarker);
+if (isFirst) {
+  fs.writeFileSync(firstMarker, String(process.pid));
+  process.on("SIGTERM", () => {
+    const timer = setInterval(() => {
+      if (fs.existsSync(releaseFirst)) {
+        clearInterval(timer);
+        fs.writeFileSync(firstExited, "done");
+        process.exit(0);
+      }
+    }, 10);
+  });
+}
+
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  fs.appendFileSync(logFile, JSON.stringify({ isFirst, method: msg.method, params: msg.params }) + "\\n");
+  if (msg.method === "initialize") send({ jsonrpc: "2.0", id: msg.id, result: {} });
+  else if (msg.method === "skills/extraRoots/set") send({ jsonrpc: "2.0", id: msg.id, result: {} });
+  else if (msg.method === "thread/start") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: isFirst ? "cx_1" : "cx_2" } } });
+  } else if (msg.method === "turn/start") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: "turn_2" } } });
+    send({ jsonrpc: "2.0", method: "item/agentMessage/delta", params: { delta: "ok-from-replacement" } });
+    send({ jsonrpc: "2.0", method: "turn/completed", params: { turn: { id: "turn_2", status: "completed" } } });
+  }
+});
+`,
+      { mode: 0o755 },
+    );
+
+    const adapter = new CodexProviderAdapter({ executable });
+    const sharedSegmentId = newSegmentId();
+    const skill = {
+      slug: "pitchfork",
+      name: "pitchfork",
+      description: "Pitchfork skill",
+      content: '---\nname: pitchfork\ndescription: "Pitchfork"\n---\n\n# Pitchfork\n',
+      sha256: "abc",
+    };
+
+    const seg1 = await adapter.startSegment(
+      makeSegmentConfig({ segmentId: sharedSegmentId, cwd: dir, skills: [skill] }),
+    );
+    await adapter.stopSegment(seg1, "release");
+
+    // Restart immediately on the exact same segmentId before process #1 finishes exiting.
+    const seg2 = await adapter.startSegment(
+      makeSegmentConfig({ segmentId: sharedSegmentId, cwd: dir, skills: [skill] }),
+    );
+    expect(seg2.nativeSessionId).toBe("cx_2");
+
+    // Now allow process #1 to exit and fire its delayed onClose handler.
+    fs.writeFileSync(releaseFirst, "go");
+    const deadline = Date.now() + 2_000;
+    while (!fs.existsSync(firstExited) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(fs.existsSync(firstExited)).toBe(true);
+    // Give Node's close event loop tick a moment to dispatch onClose for process #1.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    const entries = fs
+      .readFileSync(logFile, "utf8")
+      .trim()
+      .split("\n")
+      .map(
+        (l) =>
+          JSON.parse(l) as {
+            isFirst: boolean;
+            method?: string;
+            params?: { extraRoots?: string[] };
+          },
+      );
+    const root1 = entries.find((e) => e.isFirst && e.method === "skills/extraRoots/set")?.params
+      ?.extraRoots?.[0];
+    const root2 = entries.find((e) => !e.isFirst && e.method === "skills/extraRoots/set")?.params
+      ?.extraRoots?.[0];
+    expect(root1).toBeDefined();
+    expect(root2).toBeDefined();
+    expect(root1).not.toBe(root2);
+    expect(fs.existsSync(root1!)).toBe(false);
+    expect(fs.existsSync(root2!)).toBe(true);
+
+    // Replacement segment #2 must still be registered and able to run a turn.
+    const seenTexts: string[] = [];
+    let completed = false;
+    for await (const ev of adapter.sendTurn(seg2, { clientRequestId: "r2", text: "ping" })) {
+      if (ev.kind === "text_delta") seenTexts.push(ev.text);
+      if (ev.kind === "turn_completed" && ev.status === "completed") completed = true;
+    }
+    expect(completed).toBe(true);
+    expect(seenTexts.join("")).toBe("ok-from-replacement");
+
+    await adapter.stopSegment(seg2, "release");
+    expect(fs.existsSync(root2!)).toBe(false);
+  });
 });

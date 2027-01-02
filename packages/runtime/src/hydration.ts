@@ -187,6 +187,7 @@ export function buildSystemInstructions(
     ...(options.readOnlyReflection
       ? []
       : [
+          "- Load the built-in `pitchfork` skill (or `/pitchfork`) for Pitchfork's philosophy, role boundaries, and tool playbook. Override it anytime with `/skills/pitchfork.md` in your wiki.",
           "- Workers may write Pages. For plans, audits, specs, or research reports longer than about 20 lines, use `pages_create` or `pages_edit`. Post a short summary with the Page ID and title in chat.",
           "- Always use Pitchfork `schedule_message` (one-shot wakeups/reminders) and `automation_create` (recurring script jobs), never provider built-in `schedule`, timer, or cron tools.",
         ]),

@@ -12,6 +12,7 @@ import type {
   ProviderCapabilities,
   SegmentConfig,
   SegmentRecord,
+  SkillDescriptor,
   SteerInput,
   StopIntent,
   TurnInput,
@@ -30,6 +31,7 @@ import {
 interface CodexProcessState {
   readonly managed: ManagedProcess;
   readonly config: SegmentConfig;
+  readonly tempSkillsDir?: string;
   codexThreadId?: string;
   activeTurnId?: string;
   hydrationPending: boolean;
@@ -129,6 +131,50 @@ export function buildCodexInstructionParams(
     return { baseInstructions: config.systemInstructions };
   }
   return { developerInstructions: config.systemInstructions };
+}
+
+const SAFE_SKILL_SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+function materializeCodexPortableSkills(skills: readonly SkillDescriptor[]): string | null {
+  if (skills.length === 0) return null;
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pitchfork-codex-skills-"));
+  try {
+    fs.chmodSync(tempRoot, 0o700);
+    let count = 0;
+    const sorted = [...skills].sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
+    const seen = new Set<string>();
+    for (const skill of sorted) {
+      if (!SAFE_SKILL_SLUG.test(skill.slug) || seen.has(skill.slug)) continue;
+      if (skill.content.trim().length === 0) continue;
+      seen.add(skill.slug);
+      const skillDir = path.join(tempRoot, skill.slug);
+      fs.mkdirSync(skillDir, { recursive: true, mode: 0o700 });
+      const skillFile = path.join(skillDir, "SKILL.md");
+      fs.writeFileSync(skillFile, skill.content, { encoding: "utf8", mode: 0o600 });
+      fs.chmodSync(skillFile, 0o600);
+      count++;
+    }
+    if (count === 0) {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+      return null;
+    }
+    return tempRoot;
+  } catch (err) {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+    throw err;
+  }
+}
+
+function cleanupCodexTempDir(dir?: string): void {
+  if (!dir) return;
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+  } catch (err) {
+    console.warn(
+      `[codex] failed to remove temp skills dir ${dir}:`,
+      err instanceof Error ? err.message : String(err),
+    );
+  }
 }
 
 export function normalizeCodexSkillDirs(skillDirs?: readonly string[]): string[] {
@@ -981,6 +1027,7 @@ export class CodexProviderAdapter implements ProviderAdapter {
     state.managed.endStdin();
     state.managed.kill("SIGTERM");
     state.activeQueue?.close();
+    cleanupCodexTempDir(state.tempSkillsDir);
   }
 
   async #openAppServer(
@@ -995,114 +1042,141 @@ export class CodexProviderAdapter implements ProviderAdapter {
     const args = ["app-server"];
 
     let state!: CodexProcessState;
-    const managed = spawnManagedProcess({
-      bin: this.#bin,
-      args,
-      cwd,
-      env,
-      stdio: ["pipe", "pipe", "pipe"],
-      onStdoutLine: (line) => {
-        if (!line.trim().startsWith("{")) return;
-        let msg: Record<string, unknown>;
-        try {
-          msg = JSON.parse(line) as Record<string, unknown>;
-        } catch {
-          return;
-        }
+    let tempSkillsDir: string | undefined;
+    const configuredRoots = config.readOnlyReflection
+      ? []
+      : normalizeCodexSkillDirs(config.skillDirs);
+    if (
+      !config.readOnlyReflection &&
+      configuredRoots.length === 0 &&
+      config.skills &&
+      config.skills.length > 0
+    ) {
+      const materialized = materializeCodexPortableSkills(config.skills);
+      if (materialized) {
+        tempSkillsDir = materialized;
+      }
+    }
+    const extraRoots = tempSkillsDir ? [tempSkillsDir] : configuredRoots;
 
-        const method = typeof msg["method"] === "string" ? msg["method"] : undefined;
-        const hasId = msg["id"] !== undefined;
-
-        // Response to one of our outgoing JSON-RPC requests.
-        if (!method && hasId && typeof msg["id"] === "number") {
-          const resolver = state.pendingClientRequests.get(msg["id"]);
-          if (resolver) {
-            state.pendingClientRequests.delete(msg["id"]);
-            resolver(msg);
-          }
-          return;
-        }
-
-        // Server-initiated interactive approval / user input request.
-        if (method && hasId) {
-          const params = (msg["params"] ?? {}) as Record<string, unknown>;
-          // In default YOLO ("full") mode, auto-accept provider tool/command/MCP approvals
-          // while still surfacing explicit user-input questions (`requestUserInput`).
-          if (
-            state.config.options.permissionMode === "full" &&
-            method !== "item/tool/requestUserInput"
-          ) {
-            const autoResult = buildCodexApprovalResponse(method, params, {
-              kind: "approval",
-              decision: "allow",
-            });
-            this.#writeJson(state, { jsonrpc: "2.0", id: msg["id"], result: autoResult });
+    let managed: ManagedProcess;
+    try {
+      managed = spawnManagedProcess({
+        bin: this.#bin,
+        args,
+        cwd,
+        env,
+        stdio: ["pipe", "pipe", "pipe"],
+        onStdoutLine: (line) => {
+          if (!line.trim().startsWith("{")) return;
+          let msg: Record<string, unknown>;
+          try {
+            msg = JSON.parse(line) as Record<string, unknown>;
+          } catch {
             return;
           }
-          const interactionId = `codex_req_${String(msg["id"])}`;
-          state.pendingServerRequests.set(interactionId, { rpcId: msg["id"], method, params });
-          const title =
-            typeof params["message"] === "string" && params["message"].trim().length > 0
-              ? params["message"]
-              : typeof params["reason"] === "string" && params["reason"].trim().length > 0
-                ? params["reason"]
-                : method === "mcpServer/elicitation/request"
-                  ? `MCP request (${typeof params["serverName"] === "string" ? params["serverName"] : "pitchfork"})`
-                  : `Codex approval (${method})`;
-          state.activeQueue?.push({
-            kind: "interaction_requested",
-            interactionId,
-            payload: {
-              kind: "approval",
-              subject: method.includes("fileChange")
-                ? "file_change"
-                : method === "mcpServer/elicitation/request"
-                  ? "tool_use"
-                  : method.includes("permissions")
-                    ? "permission_grant"
-                    : "command",
-              title,
-              input: params,
-            },
-          });
-          return;
-        }
 
-        // Server notification.
-        if (method) {
-          const params = (msg["params"] ?? {}) as Record<string, unknown>;
-          const translated = translateCodexNotification(method, params, state);
-          if (state.activeQueue) {
-            for (const ev of translated.events) {
-              state.activeQueue.push(ev);
+          const method = typeof msg["method"] === "string" ? msg["method"] : undefined;
+          const hasId = msg["id"] !== undefined;
+
+          // Response to one of our outgoing JSON-RPC requests.
+          if (!method && hasId && typeof msg["id"] === "number") {
+            const resolver = state.pendingClientRequests.get(msg["id"]);
+            if (resolver) {
+              state.pendingClientRequests.delete(msg["id"]);
+              resolver(msg);
             }
-            if (translated.turnDone) {
-              state.activeQueue.close();
-              state.activeQueue = null;
+            return;
+          }
+
+          // Server-initiated interactive approval / user input request.
+          if (method && hasId) {
+            const params = (msg["params"] ?? {}) as Record<string, unknown>;
+            // In default YOLO ("full") mode, auto-accept provider tool/command/MCP approvals
+            // while still surfacing explicit user-input questions (`requestUserInput`).
+            if (
+              state.config.options.permissionMode === "full" &&
+              method !== "item/tool/requestUserInput"
+            ) {
+              const autoResult = buildCodexApprovalResponse(method, params, {
+                kind: "approval",
+                decision: "allow",
+              });
+              this.#writeJson(state, { jsonrpc: "2.0", id: msg["id"], result: autoResult });
+              return;
+            }
+            const interactionId = `codex_req_${String(msg["id"])}`;
+            state.pendingServerRequests.set(interactionId, { rpcId: msg["id"], method, params });
+            const title =
+              typeof params["message"] === "string" && params["message"].trim().length > 0
+                ? params["message"]
+                : typeof params["reason"] === "string" && params["reason"].trim().length > 0
+                  ? params["reason"]
+                  : method === "mcpServer/elicitation/request"
+                    ? `MCP request (${typeof params["serverName"] === "string" ? params["serverName"] : "pitchfork"})`
+                    : `Codex approval (${method})`;
+            state.activeQueue?.push({
+              kind: "interaction_requested",
+              interactionId,
+              payload: {
+                kind: "approval",
+                subject: method.includes("fileChange")
+                  ? "file_change"
+                  : method === "mcpServer/elicitation/request"
+                    ? "tool_use"
+                    : method.includes("permissions")
+                      ? "permission_grant"
+                      : "command",
+                title,
+                input: params,
+              },
+            });
+            return;
+          }
+
+          // Server notification.
+          if (method) {
+            const params = (msg["params"] ?? {}) as Record<string, unknown>;
+            const translated = translateCodexNotification(method, params, state);
+            if (state.activeQueue) {
+              for (const ev of translated.events) {
+                state.activeQueue.push(ev);
+              }
+              if (translated.turnDone) {
+                state.activeQueue.close();
+                state.activeQueue = null;
+              }
             }
           }
-        }
-      },
-      onClose: () => {
-        this.#processes.delete(config.segmentId);
-        if (state.activeQueue) {
-          const detail = managed.stderr().trim() || "Codex exited before turn completion.";
-          state.activeQueue.push({
-            kind: "error",
-            message: detail,
-            retryable: true,
-          });
-          state.activeQueue.push({ kind: "turn_completed", status: "failed" });
-          state.activeQueue.close();
-          state.activeQueue = null;
-        }
-      },
-    });
+        },
+        onClose: () => {
+          if (this.#processes.get(config.segmentId) === state) {
+            this.#processes.delete(config.segmentId);
+          }
+          cleanupCodexTempDir(tempSkillsDir);
+          if (state.activeQueue) {
+            const detail = managed.stderr().trim() || "Codex exited before turn completion.";
+            state.activeQueue.push({
+              kind: "error",
+              message: detail,
+              retryable: true,
+            });
+            state.activeQueue.push({ kind: "turn_completed", status: "failed" });
+            state.activeQueue.close();
+            state.activeQueue = null;
+          }
+        },
+      });
+    } catch (error) {
+      cleanupCodexTempDir(tempSkillsDir);
+      throw error;
+    }
     const proc = managed.proc;
 
     state = {
       managed,
       config,
+      ...(tempSkillsDir !== undefined ? { tempSkillsDir } : {}),
       hydrationPending: hydrateFirstTurn,
       activeQueue: null,
       accumulatedText: "",
@@ -1126,7 +1200,6 @@ export class CodexProviderAdapter implements ProviderAdapter {
       });
       this.#writeJson(state, { jsonrpc: "2.0", method: "initialized" });
 
-      const extraRoots = config.readOnlyReflection ? [] : normalizeCodexSkillDirs(config.skillDirs);
       if (extraRoots.length > 0) {
         try {
           await this.#rpcCall(state, "skills/extraRoots/set", { extraRoots });
@@ -1158,8 +1231,12 @@ export class CodexProviderAdapter implements ProviderAdapter {
         restorable: true,
       };
     } catch (error) {
+      if (this.#processes.get(config.segmentId) === state) {
+        this.#processes.delete(config.segmentId);
+      }
       managed.endStdin();
       managed.kill("SIGTERM");
+      cleanupCodexTempDir(tempSkillsDir);
       throw error;
     }
   }
