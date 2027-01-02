@@ -39,6 +39,7 @@
     "targets": ["app", "dmg"],
     "category": "DeveloperTool",
     "shortDescription": "Pitchfork Desktop",
+    "longDescription": "Native desktop client for Pitchfork: one permanent agent conversation across your coding harnesses, background workers, inherited Wiki, and Workbench.",
     "copyright": "Pitchfork",
     "icon": [
       "icons/32x32.png",
@@ -48,7 +49,18 @@
       "icons/icon.ico"
     ],
     "macOS": {
-      "minimumSystemVersion": "13.0"
+      "minimumSystemVersion": "13.0",
+      "hardenedRuntime": true,
+      "entitlements": "Entitlements.plist"
+    },
+    "linux": {
+      "deb": {
+        "section": "devel",
+        "priority": "optional"
+      },
+      "appimage": {
+        "bundleMediaFramework": false
+      }
     }
   }
 }

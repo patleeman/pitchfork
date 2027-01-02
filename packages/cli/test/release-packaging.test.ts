@@ -254,14 +254,38 @@ describe("release workflow", () => {
     expect(desktopText).toContain("APPLE_CERTIFICATE");
     expect(desktopText).toContain("APPLE_CERTIFICATE_PASSWORD");
     expect(desktopText).toContain("APPLE_SIGNING_IDENTITY");
+    expect(desktopText).toContain("APPLE_API_KEY");
+    expect(desktopText).toContain("APPLE_API_ISSUER");
+    expect(desktopText).toContain("APPLE_API_KEY_P8");
+    expect(desktopText).toContain("unset APPLE_API_KEY_P8");
     expect(desktopText).toContain("APPLE_ID");
     expect(desktopText).toContain("APPLE_PASSWORD");
     expect(desktopText).toContain("APPLE_TEAM_ID");
     expect(desktopText).toContain("--bundles app,dmg");
     expect(desktopText).not.toContain("--target app,dmg");
 
+    expect(jobs["rex-linux-arm64"]?.["runs-on"]).toBe("ubuntu-24.04-arm");
+    expect(JSON.stringify(jobs["rex-linux-arm64"])).toContain("aarch64-unknown-linux-gnu");
+    expect(jobs["cli-linux-arm64"]?.["runs-on"]).toBe("ubuntu-24.04-arm");
+    expect(JSON.stringify(jobs["cli-linux-arm64"])).toContain("pitchfork-cli-linux-arm64-");
+
+    const desktopLinuxText = JSON.stringify(jobs["desktop-linux"]);
+    expect(jobs["desktop-linux"]?.["runs-on"]).toBe("ubuntu-22.04");
+    expect(desktopLinuxText).toContain("libwebkit2gtk-4.1-dev");
+    expect(desktopLinuxText).toContain("--bundles appimage,deb");
+
+    expect([...(jobs.publish?.needs as string[])].sort()).toEqual([
+      "cli",
+      "cli-linux-arm64",
+      "desktop",
+      "desktop-linux",
+      "rex",
+      "rex-linux-arm64",
+    ]);
     const publishText = JSON.stringify(jobs.publish);
     expect(publishText).toContain("SHA256SUMS.txt");
+    expect(publishText).toContain("*.AppImage");
+    expect(publishText).toContain("*.deb");
     expect(publishText).toContain("release-assets/install.sh");
     expect(publishText).toContain("render-homebrew-formula");
     expect(publishText).toContain("fail_on_unmatched_files");

@@ -20,11 +20,19 @@ new terminal and run:
 fk --help
 ```
 
-## Download the macOS Desktop app
+## Download the Desktop app (macOS or Linux)
 
-Download the direct macOS `.dmg` from `https://pitchfork.work/download/macos`
-(or from the latest GitHub Release). Open the disk image and drag
-`Pitchfork.app` to Applications.
+- **macOS Apple Silicon (`.dmg`):** Download from `https://pitchfork.work/download/macos`
+  (or from the latest GitHub Release). Open the disk image and drag
+  `Pitchfork.app` to Applications. Intel Macs can use the CLI and
+  `fk-rex` binaries via Homebrew or `install.sh`.
+- **Linux `x86_64` (`.AppImage` / `.deb`):** Prebuilt `.AppImage` and
+  `.deb` bundles ship starting with the next tagged release via
+  `.github/workflows/release.yml`. Until then, `https://pitchfork.work/download/linux`
+  redirects to the latest GitHub Release page.
+  - `.AppImage`: `chmod +x Pitchfork-v*-linux-x86_64.AppImage && ./Pitchfork-v*-linux-x86_64.AppImage`
+    (if FUSE is unavailable, add `--appimage-extract-and-run`).
+  - `.deb`: `sudo apt install ./Pitchfork-v*-linux-x86_64.deb`.
 
 ## Agent-assisted install
 
@@ -33,12 +41,17 @@ install, setup, and verification commands.
 
 ## Install on macOS or Linux with the script
 
-**Prerequisite:** Node.js `>= 24` must be on your `PATH` (for example
-`brew install node@24` on macOS, or `fnm` / `nvm` on Linux).
+Supported platforms: macOS (`arm64`, `x86_64`) and Linux (`x86_64`, `arm64`).
+
+If Node.js `>= 24` is already on your `PATH`, the script uses it. If Node
+is missing or older than 24, the script automatically downloads an
+official Node 24 LTS tarball into `~/.local/share/pitchfork/node`
+(verified against Node's official `SHASUMS256.txt`) and configures the
+installed `fk`, `fkd`, and `fk-runner` wrappers to fall back to it.
 
 The script installs to `$HOME/.local` by default. It downloads a
-release, checks its hash, places the commands on your path, and runs
-`fk setup --auto`.
+release, checks its SHA-256 hash, places the commands on your path, runs
+`fk setup --auto`, and starts `fkd` on interactive installs.
 
 ```sh
 curl -fsSL https://github.com/patleeman/pitchfork/releases/latest/download/install.sh | sh
@@ -56,23 +69,20 @@ Preview the plan without downloading:
 curl -fsSL https://github.com/patleeman/pitchfork/releases/latest/download/install.sh | sh -s -- --dry-run
 ```
 
-Skip the terminal client and install only the command-line tools:
+Useful flags:
 
-```sh
-curl -fsSL https://github.com/patleeman/pitchfork/releases/latest/download/install.sh | sh -s -- --skip-tui
-```
-
-Skip automatic harness setup (`fk setup --auto`):
-
-```sh
-curl -fsSL https://github.com/patleeman/pitchfork/releases/latest/download/install.sh | sh -s -- --no-setup
-```
-
-Use another install folder:
-
-```sh
-curl -fsSL https://github.com/patleeman/pitchfork/releases/latest/download/install.sh | sh -s -- --prefix "$HOME/.local"
-```
+| Flag                | Effect                                                                                           |
+| ------------------- | ------------------------------------------------------------------------------------------------ |
+| `--version VERSION` | Release tag to install (default: `latest`)                                                       |
+| `--prefix DIR`      | Install root (default: `$HOME/.local`)                                                           |
+| `--dry-run`         | Print the install plan and exit without downloading                                              |
+| `--skip-tui`        | Install only `fk`/`fkd`/`fk-runner`, skip `fk-rex`                                               |
+| `--no-setup`        | Skip automatic `fk setup --auto` harness detection                                               |
+| `--no-node-install` | Fail instead of installing managed Node 24 LTS if missing or `< 24`                              |
+| `--start`           | Start `fkd` and verify `fk daemon status` after install                                          |
+| `--no-start`        | Do not start `fkd` after install (even in an interactive terminal)                               |
+| `--install-desktop` | Download the matching Desktop bundle (`.dmg` on macOS `arm64`, `.AppImage` on Linux `x86_64`)    |
+| `--yes`, `-y`       | Run non-interactively (`PITCHFORK_YES=1`; never prompt or auto-start unless `--start` is passed) |
 
 After install, add `$HOME/.local/bin` to your `PATH` if the shell does
 not find `fk`. Then run:
@@ -109,8 +119,8 @@ See [Operations](operations.md) for how the daemon runs and
 
 Install gives you the daemon and the terminal client. Pick a view:
 
-- [Desktop](desktop.md): The macOS app. Best for Main, Workers, and
-  the Attention Dock.
+- [Desktop](desktop.md): The macOS and Linux desktop app. Best for Main,
+  Workers, and the Attention Dock.
 - [CLI and TUI](cli-and-tui.md): Terminal commands and the full-screen
   client.
 - [Mobile](mobile.md): iPhone access to the same workspace (public beta:
@@ -143,8 +153,9 @@ conversationally through Main's `hydration.extend` hook (scanning your
 harnesses and repos, confirming defaults, suggesting a starter task, and
 setting involvement) once a working coding harness is available.
 
-If no coding harness is installed yet, Pitchfork returns a clear setup
-error instead of starting a broken turn:
+If no coding harness is installed yet, the installer prints install
+commands for Claude Code, Codex, and OpenCode, and Pitchfork returns a
+clear setup error instead of starting a broken turn:
 
 1. Install Claude Code, Codex, or OpenCode (or another supported CLI).
 2. Run `fk setup` to detect the new harness and set `defaultProvider`.
@@ -167,6 +178,63 @@ fk daemon status
 ```
 
 See [Troubleshooting](troubleshooting.md) for the next steps.
+
+## macOS code signing and notarization
+
+Pitchfork Desktop enables macOS hardened runtime with minimal
+entitlements in `apps/desktop/src-tauri/Entitlements.plist`
+(`com.apple.security.device.audio-input` for optional voice dictation).
+No personal Team IDs or certificates are checked into the repo.
+
+### Sign and notarize locally on macOS (5-minute setup)
+
+1. Confirm your **Developer ID Application** certificate is in Keychain:
+
+   ```sh
+   security find-identity -v -p codesigning
+   ```
+2. Export notarization credentials (recommended: App Store Connect API
+   Key from **Users and Access → Integrations → Team Keys**):
+
+   ```sh
+   export APPLE_API_KEY="YOUR_KEY_ID"
+   export APPLE_API_ISSUER="YOUR_ISSUER_UUID"
+   export APPLE_API_KEY_PATH="$HOME/.private_keys/AuthKey_${APPLE_API_KEY}.p8"
+   ```
+
+   Or use an Apple ID with an app-specific password:
+
+   ```sh
+   export APPLE_ID="you@example.com"
+   export APPLE_PASSWORD="app-specific-password"
+   export APPLE_TEAM_ID="YOUR_TEAM_ID"
+   ```
+3. Build, sign, notarize, verify, and staple the DMG:
+
+   ```sh
+   sh scripts/sign-macos-release.sh --output dist/Pitchfork.dmg
+   ```
+
+   Pass `--skip-notarize` to sign without submitting to Apple.
+
+### Sign and notarize in GitHub Actions
+
+Add these repository secrets in **Settings → Secrets and variables → Actions**:
+
+- Signing (required together):
+  - `APPLE_CERTIFICATE`: base64-encoded Developer ID Application `.p12`
+  - `APPLE_CERTIFICATE_PASSWORD`: password for the `.p12`
+  - `APPLE_SIGNING_IDENTITY`: exact identity string (`Developer ID Application: ... (TEAMID)`)
+- Notarization — **Option A (App Store Connect API Key, recommended)**:
+  - `APPLE_API_KEY`: Key ID
+  - `APPLE_API_ISSUER`: Issuer UUID
+  - `APPLE_API_KEY_P8`: raw or base64-encoded `.p8` private key contents
+- Notarization — **Option B (Apple ID)**:
+  - `APPLE_ID`, `APPLE_PASSWORD` (app-specific), `APPLE_TEAM_ID`
+
+When `APPLE_CERTIFICATE` and `APPLE_SIGNING_IDENTITY` are both unset, the
+`release.yml` workflow builds an unsigned DMG cleanly so tagged releases
+still succeed.
 
 ## Next steps
 
