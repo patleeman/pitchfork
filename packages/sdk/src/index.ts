@@ -34,6 +34,12 @@ export type {
   ExtensionActionFieldDef,
   ExtensionActionFieldKind,
   ExtensionActionResult,
+  ExtensionAiCompleteRequest,
+  ExtensionAiCompleteResponse,
+  ExtensionAiService,
+  ExtensionAiStatus,
+  ExtensionAiTranscribeRequest,
+  ExtensionAiTranscribeResponse,
   ExtensionAttentionApi,
   ExtensionAttentionCreateInput,
   ExtensionAttentionResolveInput,
@@ -44,11 +50,19 @@ export type {
   ExtensionCommandDescriptor,
   ExtensionCommandResult,
   ExtensionContributions,
+  ExtensionHookFailPolicy,
+  ExtensionHookHealth,
+  ExtensionHookOptions,
   ExtensionKvViewPayload,
   ExtensionListDetailViewPayload,
   ExtensionManifest,
   ExtensionMarkdownViewPayload,
+  ExtensionNetApi,
+  ExtensionNetFetchInit,
+  ExtensionNetFetchResponse,
   ExtensionTableViewPayload,
+  ExtensionThemePack,
+  ExtensionThemeVariantTokens,
   ExtensionToolDescriptor,
   ExtensionViewActionDef,
   ExtensionViewDescriptor,
@@ -99,11 +113,14 @@ export type {
 import type {
   DecisionModelProvider,
   ExtensionActionResult,
+  ExtensionAiService,
   ExtensionAttentionApi,
   ExtensionCliCommandRegistration,
   ExtensionCliCommandSpec,
   ExtensionCommandDescriptor,
   ExtensionCommandResult,
+  ExtensionHookOptions,
+  ExtensionNetApi,
   ExtensionViewDescriptor,
   ExtensionViewPayload,
   ExtensionWebPanelDescriptor,
@@ -198,7 +215,16 @@ export interface ExtensionApi {
   registerProvider(adapter: ProviderAdapter): void;
   unregisterProvider(id: string): void;
   registerDecisionProvider(provider: DecisionModelProvider): { dispose: () => void };
-  onHook(hook: HookName, handler: (ctx: unknown) => unknown): () => void;
+  readonly ai?: {
+    register(service: ExtensionAiService): { dispose: () => void };
+    unregister(id: string): void;
+  };
+  readonly net?: ExtensionNetApi;
+  onHook(
+    hook: HookName,
+    handler: (ctx: unknown) => unknown,
+    options?: ExtensionHookOptions,
+  ): () => void;
   recheckHook(hook: "turn.before_dispatch"): void;
   onEvent(listener: (event: unknown) => void): () => void;
   emitUpdate(viewId?: string): void;

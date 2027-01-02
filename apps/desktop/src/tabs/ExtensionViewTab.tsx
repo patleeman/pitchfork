@@ -77,17 +77,26 @@ function SafeMarkdownBlock({ markdown }: { markdown: string }) {
   );
 }
 
+const CUSTOM_SELECT_VALUE = "__pf_custom__";
+
 export function ExtensionViewTab({ tab }: TabProps) {
   const parsed = useMemo(() => parseExtRef(tab.ref), [tab.ref]);
   const manifest = useStore(data, (s) =>
     parsed ? s.extensions.find((e) => e.id === parsed.extId) : undefined,
   );
+  const lastExtUpdate = useStore(data, (s) => s.lastExtensionUpdate);
 
   const [payload, setPayload] = useState<ExtensionViewPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [busyActionId, setBusyActionId] = useState<string | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    action: ExtensionViewActionDef;
+    itemId?: string;
+    formValues?: Record<string, unknown>;
+  } | null>(null);
+  const [customFields, setCustomFields] = useState<Record<string, boolean>>({});
   const [activeForm, setActiveForm] = useState<{
     action: ExtensionViewActionDef;
     itemId?: string;
@@ -95,6 +104,7 @@ export function ExtensionViewTab({ tab }: TabProps) {
   } | null>(null);
   const reqGenRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+  const lastHandledSeqRef = useRef<number>(lastExtUpdate?.seq ?? 0);
 
   const loadView = useCallback(async () => {
     const reqGen = ++reqGenRef.current;
@@ -141,15 +151,50 @@ export function ExtensionViewTab({ tab }: TabProps) {
     };
   }, [loadView]);
 
+  // Live refresh when daemon emits `extension_updated` for this extension/view.
+  useEffect(() => {
+    if (!parsed || !lastExtUpdate) return;
+    if (lastExtUpdate.seq <= lastHandledSeqRef.current) return;
+    const matchesExt =
+      lastExtUpdate.extensionId === "*" || lastExtUpdate.extensionId === parsed.extId;
+    const matchesView = !lastExtUpdate.viewId || lastExtUpdate.viewId === parsed.viewId;
+    if (matchesExt && matchesView) {
+      lastHandledSeqRef.current = lastExtUpdate.seq;
+      void loadView();
+    }
+  }, [lastExtUpdate, parsed, loadView]);
+
+  // Close Orbit confirm dialog cleanly on Escape.
+  useEffect(() => {
+    if (!pendingConfirm) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setPendingConfirm(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [pendingConfirm]);
+
   const executeAction = async (
     action: ExtensionViewActionDef,
     itemId?: string,
     formValues?: Record<string, unknown>,
+    confirmed = false,
   ) => {
     if (!parsed) return;
-    if (action.confirm && !formValues) {
-      if (typeof window !== "undefined" && !window.confirm(action.confirm)) return;
+    if (action.confirm && !confirmed) {
+      setActiveForm(null);
+      setCustomFields({});
+      setPendingConfirm({
+        action,
+        ...(itemId ? { itemId } : {}),
+        ...(formValues ? { formValues } : {}),
+      });
+      return;
     }
+    setPendingConfirm(null);
     setBusyActionId(action.id);
     try {
       const body: Record<string, unknown> = {
@@ -163,6 +208,7 @@ export function ExtensionViewTab({ tab }: TabProps) {
       if (res) {
         if (res.message) notify(res.message, res.ok ? "info" : "error");
         setActiveForm(null);
+        setCustomFields({});
         if (res.refresh !== false) await loadView();
       }
     } finally {
@@ -172,6 +218,8 @@ export function ExtensionViewTab({ tab }: TabProps) {
 
   const triggerAction = (action: ExtensionViewActionDef, itemId?: string) => {
     if (action.fields && action.fields.length > 0) {
+      setPendingConfirm(null);
+      setCustomFields({});
       setActiveForm({
         action,
         ...(itemId ? { itemId } : {}),
@@ -191,7 +239,7 @@ export function ExtensionViewTab({ tab }: TabProps) {
     <div className="flex h-full min-h-0 flex-col bg-background" data-ext-view-tab={tab.ref ?? ""}>
       <Surface level="canvas" bordered="bottom" padding="md" className="shrink-0">
         <Row justify="between" align="center" gap="sm" wrap>
-          <Stack gap="none" className="min-w-0 flex-1">
+          <Stack gap="none" className="min-w-[180px] flex-1">
             <Row gap="xs" align="center">
               <Text variant="heading" tone="heading" truncate className="text-[15px]">
                 {payload?.title ?? tab.title}
@@ -236,6 +284,55 @@ export function ExtensionViewTab({ tab }: TabProps) {
       </Surface>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+        {pendingConfirm && (
+          <Surface
+            level="raised"
+            bordered="all"
+            radius="md"
+            padding="md"
+            className="mb-4"
+            role="alertdialog"
+            aria-modal="false"
+            aria-labelledby="ext-confirm-title"
+            data-ext-confirm-dialog={pendingConfirm.action.id}
+          >
+            <Stack gap="sm">
+              <Text
+                id="ext-confirm-title"
+                variant="secondary"
+                tone="heading"
+                className="font-medium"
+              >
+                Confirm {pendingConfirm.action.label}
+              </Text>
+              <Text variant="muted" tone="subtle">
+                {pendingConfirm.action.confirm}
+              </Text>
+              <Row gap="xs">
+                <ActionButton
+                  variant={pendingConfirm.action.style === "danger" ? "danger" : "primary"}
+                  size="xs"
+                  data-ext-confirm-submit=""
+                  disabled={busyActionId === pendingConfirm.action.id}
+                  onClick={() =>
+                    void executeAction(
+                      pendingConfirm.action,
+                      pendingConfirm.itemId,
+                      pendingConfirm.formValues,
+                      true,
+                    )
+                  }
+                >
+                  <span>Confirm</span>
+                </ActionButton>
+                <ActionButton variant="ghost" size="xs" onClick={() => setPendingConfirm(null)}>
+                  <span>Cancel</span>
+                </ActionButton>
+              </Row>
+            </Stack>
+          </Surface>
+        )}
+
         {activeForm && (
           <Surface
             level="recessed"
@@ -280,21 +377,55 @@ export function ExtensionViewTab({ tab }: TabProps) {
                         className="size-4 accent-primary"
                       />
                     ) : field.kind === "select" ? (
-                      <select
-                        id={fieldId}
-                        value={String(val ?? "")}
-                        onChange={(e) => update(e.target.value)}
-                        className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground focus:border-input focus:outline-none"
-                      >
-                        {(
+                      (() => {
+                        const choices =
                           field.choices ??
-                          (field.options ?? []).map((o) => ({ value: o, label: o }))
-                        ).map((choice) => (
-                          <option key={choice.value} value={choice.value}>
-                            {choice.label}
-                          </option>
-                        ))}
-                      </select>
+                          (field.options ?? []).map((o) => ({ value: o, label: o }));
+                        const strVal = String(val ?? "");
+                        const knownValues = new Set(choices.map((c) => c.value));
+                        const usingCustom =
+                          field.allowCustom === true &&
+                          (customFields[field.name] === true ||
+                            (strVal !== "" && !knownValues.has(strVal)));
+                        return (
+                          <Stack gap="xs">
+                            <select
+                              id={fieldId}
+                              value={usingCustom ? CUSTOM_SELECT_VALUE : strVal}
+                              onChange={(e) => {
+                                if (e.target.value === CUSTOM_SELECT_VALUE) {
+                                  setCustomFields((prev) => ({ ...prev, [field.name]: true }));
+                                  if (knownValues.has(strVal)) update("");
+                                } else {
+                                  setCustomFields((prev) => ({ ...prev, [field.name]: false }));
+                                  update(e.target.value);
+                                }
+                              }}
+                              className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground focus:border-input focus:outline-none"
+                            >
+                              {choices.map((choice) => (
+                                <option key={choice.value} value={choice.value}>
+                                  {choice.label}
+                                </option>
+                              ))}
+                              {field.allowCustom && (
+                                <option value={CUSTOM_SELECT_VALUE}>Custom value…</option>
+                              )}
+                            </select>
+                            {usingCustom && (
+                              <input
+                                type="text"
+                                aria-label={`${field.label} custom value`}
+                                data-ext-custom-input={field.name}
+                                value={strVal}
+                                placeholder={field.placeholder ?? "Enter custom value"}
+                                onChange={(e) => update(e.target.value)}
+                                className="h-8 rounded-md border border-border bg-background px-2.5 text-xs text-foreground focus:border-input focus:outline-none"
+                              />
+                            )}
+                          </Stack>
+                        );
+                      })()
                     ) : (
                       <input
                         id={fieldId}

@@ -3,7 +3,10 @@ import os from "node:os";
 import path from "node:path";
 import type { ExtensionViewItem, ExtensionViewPayload } from "@pitchfork/core";
 import type { ExtensionApi, PitchforkExtension } from "@pitchfork/runtime";
+import { vetSkillMarkdown } from "@pitchfork/runtime";
 import { BOOTSTRAP_WIKI_FILES } from "@pitchfork/wiki";
+
+export { vetSkillMarkdown };
 
 export const MAX_SKILL_FILE_BYTES = 256 * 1024;
 
@@ -29,38 +32,6 @@ const FORBIDDEN_SKILL_PATH_RE =
   /(?:^|\/)\.(?:ssh|gnupg|aws|kube|docker|config|netrc|npmrc|pypirc|bashrc|zshrc|profile|bash_profile|zprofile)(?:\/|$)/i;
 
 const ALLOWED_SKILL_EXTENSIONS = new Set([".md", ".markdown"]);
-
-const SUSPICIOUS_PATTERNS: readonly {
-  readonly code: string;
-  readonly re: RegExp;
-  readonly note: string;
-}[] = [
-  {
-    code: "prompt_override",
-    re: /ignore (?:all )?previous instructions|disregard system prompt/i,
-    note: "Contains prompt-override wording",
-  },
-  {
-    code: "pipe_to_shell",
-    re: /curl\s+[^|\n]+\|\s*(?:ba)?sh|wget\s+[^|\n]+\|\s*(?:ba)?sh/i,
-    note: "Pipes remote download directly into shell",
-  },
-  {
-    code: "credential_exfil",
-    re: /~\/\.ssh|id_rsa|\.aws\/credentials|printenv.*curl/i,
-    note: "References sensitive credential paths",
-  },
-];
-
-export function vetSkillMarkdown(raw: string): string[] {
-  const warnings: string[] = [];
-  for (const check of SUSPICIOUS_PATTERNS) {
-    if (check.re.test(raw)) {
-      warnings.push(`${check.code}: ${check.note}`);
-    }
-  }
-  return warnings;
-}
 
 export function assertSafeSkillSourcePath(
   filePath: string,

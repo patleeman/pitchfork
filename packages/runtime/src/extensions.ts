@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -8,6 +9,13 @@ import type {
   DecisionModelProviderConfig,
   DecisionRequest,
   ExtensionActionResult,
+  ExtensionAiCompleteRequest,
+  ExtensionAiCompleteResponse,
+  ExtensionAiService,
+  ExtensionAiServiceDescriptor,
+  ExtensionAiStatus,
+  ExtensionAiTranscribeRequest,
+  ExtensionAiTranscribeResponse,
   ExtensionAttentionApi,
   ExtensionAttentionCreateInput,
   ExtensionAttentionResolveInput,
@@ -15,8 +23,13 @@ import type {
   ExtensionCommandDescriptor,
   ExtensionCommandResult,
   ExtensionContributions,
+  ExtensionHookHealth,
+  ExtensionHookOptions,
+  ExtensionIconDescriptor,
   ExtensionManifest,
+  ExtensionNetApi,
   ExtensionReloadResult,
+  ExtensionThemePack,
   ExtensionToolDescriptor,
   ExtensionViewDescriptor,
   ExtensionViewPayload,
@@ -29,6 +42,7 @@ import type {
 import { assertValidProviderAdapter, normalizeAttentionOptions } from "@pitchfork/core";
 import { DecisionProviderRegistry } from "./decision-providers.js";
 import type { PitchforkRuntime, RuntimeEventListener } from "./engine.js";
+import { type ValidatedSkillFile, validateConfigAgainstSchema } from "./extension-assets.js";
 import {
   canonicalizeCapability,
   type ExtensionRegistryEntry,
@@ -38,7 +52,8 @@ import {
   resolveWithinExtensionDir,
   validateRelativeExtensionPath,
 } from "./extension-manifest.js";
-import type { HookHandler, HookName } from "./hooks.js";
+import { createSafeOutboundFetch } from "./extension-net.js";
+import { type HookHandler, type HookName, runWithTimeout } from "./hooks.js";
 import type { ExternalMcpToolHandler, McpToolDefinition, PitchforkMcpServer } from "./mcp.js";
 import type { ThreadTokenClaims } from "./tokens.js";
 
@@ -175,8 +190,17 @@ export interface ExtensionApi {
   unregisterProvider(id: string): void;
   readonly decisionProviders: DecisionProviderRegistry;
   registerDecisionProvider(provider: DecisionModelProvider): { dispose: () => void };
+  readonly ai: {
+    register(service: ExtensionAiService): { dispose: () => void };
+    unregister(id: string): void;
+  };
+  readonly net: ExtensionNetApi;
   registerTasksSummaryProvider?(provider: ExtensionTasksSummaryProvider): void;
-  onHook<K extends HookName>(hook: K, handler: HookHandler<K>): () => void;
+  onHook<K extends HookName>(
+    hook: K,
+    handler: HookHandler<K>,
+    options?: ExtensionHookOptions,
+  ): () => void;
   recheckHook(hook: "turn.before_dispatch"): void;
   onEvent(listener: RuntimeEventListener): () => void;
   emitUpdate(viewId?: string): void;
@@ -198,6 +222,14 @@ export interface ExtensionRegisterOptions {
   readonly extensionDir?: string;
   /** Declared capabilities (missing/undefined on untrusted/user extensions defaults to `[]`). */
   readonly capabilities?: readonly string[];
+  /** Optional validated JSON Schema from `pitchfork.json` for extension settings. */
+  readonly configSchema?: Readonly<Record<string, unknown>>;
+  /** Pre-validated bundled skill files materialized into an isolated staging root (no sibling exposure). */
+  readonly bundledSkillFiles?: readonly ValidatedSkillFile[];
+  /** Pre-validated immutable SVG icon buffers (`name -> Buffer`) from `manifest.icons`. */
+  readonly bundledIcons?: ReadonlyMap<string, Buffer>;
+  /** Pre-validated theme packs from `manifest.themes`. */
+  readonly bundledThemes?: readonly ExtensionThemePack[];
 }
 
 export interface LoadFromDirectoryOptions {
@@ -248,6 +280,10 @@ interface LoadedExtensionRecord {
   readonly databases: DatabaseSync[];
   readonly decisionProviders: DecisionModelProvider[];
   readonly providerAdapters: ProviderAdapter[];
+  readonly aiServices: Map<string, ExtensionAiService>;
+  readonly bundledSkillDir?: string;
+  readonly bundledIcons: ReadonlyMap<string, Buffer>;
+  readonly bundledThemes: readonly ExtensionThemePack[];
 }
 
 export interface ExtensionHostOptions {
@@ -256,6 +292,7 @@ export interface ExtensionHostOptions {
   readonly dataDir: string;
   readonly settings?: SettingsBackend;
   readonly getSocketPath?: () => string | undefined;
+  readonly outboundFetch?: ExtensionNetApi["fetch"];
 }
 
 /**
@@ -269,6 +306,7 @@ export class ExtensionHost {
   readonly #dataDir: string;
   readonly #settings?: SettingsBackend;
   readonly #getSocketPath: () => string | undefined;
+  readonly #outboundFetch: ExtensionNetApi["fetch"];
   readonly #loaded = new Map<string, LoadedExtensionRecord>();
   readonly #pendingRegistrations = new Set<string>();
   readonly decisionProviders = new DecisionProviderRegistry();
@@ -281,6 +319,8 @@ export class ExtensionHost {
     this.#dataDir = path.resolve(options.dataDir);
     if (options.settings) this.#settings = options.settings;
     this.#getSocketPath = options.getSocketPath ?? (() => undefined);
+    this.#outboundFetch = options.outboundFetch ?? createSafeOutboundFetch();
+    this.#runtime.setExtensionSkillDirsProvider(() => this.getBundledSkillDirs());
   }
 
   get dataDir(): string {
@@ -358,6 +398,18 @@ export class ExtensionHost {
     rec.databases.length = 0;
     rec.decisionProviders.length = 0;
     rec.providerAdapters.length = 0;
+    rec.aiServices.clear();
+    if (rec.bundledSkillDir) {
+      try {
+        fs.rmSync(rec.bundledSkillDir, { recursive: true, force: true });
+      } catch (err) {
+        console.warn(
+          `[extensions] failed to clean staged skill dir for '${rec.id}':`,
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+    }
+    this.#runtime.hooks.resetHealth(rec.id);
     delete rec.tasksSummaryProvider;
   }
 
@@ -392,6 +444,40 @@ export class ExtensionHost {
       const extDataDir = path.join(this.#dataDir, "ext", extId);
       fs.mkdirSync(extDataDir, { recursive: true });
 
+      // Materialize ONLY the exact vetted skill files into an isolated staging directory
+      // so undeclared sibling markdown files in the extension folder are never exposed.
+      let bundledSkillDir: string | undefined;
+      if (options?.bundledSkillFiles && options.bundledSkillFiles.length > 0) {
+        const hash = crypto.createHash("sha256");
+        for (const sf of options.bundledSkillFiles) {
+          hash.update(sf.slug);
+          hash.update("\0");
+          hash.update(sf.sha256);
+          hash.update("\0");
+        }
+        const stageDir = path.join(
+          this.#dataDir,
+          "runtime",
+          "ext-skills",
+          `${extId}-${hash.digest("hex").slice(0, 12)}`,
+        );
+        fs.rmSync(stageDir, { recursive: true, force: true });
+        for (const sf of options.bundledSkillFiles) {
+          const skillDir = path.join(stageDir, sf.slug);
+          fs.mkdirSync(skillDir, { recursive: true });
+          fs.writeFileSync(path.join(skillDir, "SKILL.md"), sf.raw, "utf8");
+        }
+        bundledSkillDir = stageDir;
+      }
+
+      // Clone validated SVG icon buffers so callers cannot mutate host memory post-load.
+      const clonedIcons = new Map<string, Buffer>();
+      if (options?.bundledIcons) {
+        for (const [iconName, iconBuf] of options.bundledIcons) {
+          clonedIcons.set(iconName, Buffer.from(iconBuf));
+        }
+      }
+
       const rec: LoadedExtensionRecord = {
         id: extId,
         name: extName,
@@ -414,6 +500,10 @@ export class ExtensionHost {
         databases: [],
         decisionProviders: [],
         providerAdapters: [],
+        aiServices: new Map(),
+        ...(bundledSkillDir ? { bundledSkillDir } : {}),
+        bundledIcons: clonedIcons,
+        bundledThemes: options?.bundledThemes ? [...options.bundledThemes] : [],
       };
 
       const assertActive = (): void => {
@@ -434,6 +524,8 @@ export class ExtensionHost {
           | "services"
           | "providers"
           | "decision"
+          | "ai"
+          | "network"
           | "ui"
           | "ui:panel"
           | "hooks",
@@ -473,6 +565,12 @@ export class ExtensionHost {
           case "decision":
             ok = canonicalCaps.has("decision:register");
             break;
+          case "ai":
+            ok = canonicalCaps.has("ai:register");
+            break;
+          case "network":
+            ok = canonicalCaps.has("network:outbound");
+            break;
           case "ui:panel":
             ok = canonicalCaps.has("ui:web-panel");
             break;
@@ -506,6 +604,19 @@ export class ExtensionHost {
       let fallbackValues: Record<string, unknown> = {};
       const fallbackListeners = new Set<(next: Record<string, unknown>) => void>();
 
+      const assertConfigSchemaValid = (candidate: unknown, phase: "load" | "update"): void => {
+        if (!options?.configSchema) return;
+        const issues = validateConfigAgainstSchema(
+          options.configSchema as Record<string, unknown>,
+          candidate,
+        );
+        if (issues.length > 0) {
+          throw new Error(
+            `Extension '${extId}' settings failed configSchema validation on ${phase}: ${issues.join("; ")}`,
+          );
+        }
+      };
+
       const settingsBase = {
         define: (fields: readonly SettingFieldSchema[], description?: string) => {
           assertActive();
@@ -518,8 +629,12 @@ export class ExtensionHost {
               fields,
             );
             rec.unsubscribers.push(unsub);
+            assertConfigSchemaValid(this.#settings.getExtensionSettings(extId), "load");
           } else {
             fallbackSchema = fields;
+            const initial: Record<string, unknown> = {};
+            for (const f of fields) initial[f.key] = f.default;
+            assertConfigSchemaValid({ ...initial, ...fallbackValues }, "load");
           }
         },
         get: <T extends object = Record<string, unknown>>(): T => {
@@ -535,6 +650,8 @@ export class ExtensionHost {
         update: <T extends object = Record<string, unknown>>(patch: Partial<T>): T => {
           assertActive();
           requireCapability("settings", "settings.update");
+          const current = settingsBase.get<Record<string, unknown>>();
+          assertConfigSchemaValid({ ...current, ...patch }, "update");
           if (this.#settings) {
             return this.#settings.updateExtensionSettings<T>(extId, patch);
           }
@@ -879,14 +996,68 @@ export class ExtensionHost {
           rec.decisionProviders.push(provider);
           return handle;
         },
-        onHook: <K extends HookName>(hook: K, handler: HookHandler<K>) => {
+        ai: Object.freeze({
+          register: (service: ExtensionAiService) => {
+            assertActive();
+            requireCapability("ai", "api.ai.register");
+            if (!service || typeof service.id !== "string" || !service.id.trim()) {
+              throw new Error(`Extension '${extId}': AI service requires a non-empty 'id'`);
+            }
+            if (typeof service.displayName !== "string" || !service.displayName.trim()) {
+              throw new Error(
+                `Extension '${extId}': AI service '${service.id}' requires a non-empty 'displayName'`,
+              );
+            }
+            if (
+              typeof service.complete !== "function" &&
+              typeof service.transcribe !== "function" &&
+              typeof service.status !== "function"
+            ) {
+              throw new Error(
+                `Extension '${extId}': AI service '${service.id}' must implement complete, transcribe, or status`,
+              );
+            }
+            rec.aiServices.set(service.id, service);
+            return {
+              dispose: () => {
+                // Only remove if this exact registration instance is still active.
+                if (rec.aiServices.get(service.id) === service) {
+                  rec.aiServices.delete(service.id);
+                }
+              },
+            };
+          },
+          unregister: (id: string) => {
+            assertActive();
+            requireCapability("ai", "api.ai.unregister");
+            rec.aiServices.delete(id);
+          },
+        }),
+        net: Object.freeze({
+          fetch: async (url: string, init?: Parameters<ExtensionNetApi["fetch"]>[1]) => {
+            assertActive();
+            requireCapability("network", "api.net.fetch");
+            return this.#outboundFetch(url, init);
+          },
+        }),
+        onHook: <K extends HookName>(
+          hook: K,
+          handler: HookHandler<K>,
+          hookOptions?: ExtensionHookOptions,
+        ) => {
           assertActive();
           requireCapability("hooks", `onHook(${hook})`);
           const wrapped: HookHandler<K> = ((ctx: unknown) => {
             if (rec.disposed) return undefined;
             return (handler as (c: unknown) => unknown)(ctx);
           }) as HookHandler<K>;
-          const unsub = this.#runtime.onHook(hook, wrapped, extId);
+          // Security invariant: ONLY trusted built-in extensions may use `failPolicy: "closed"`.
+          // External extensions ALWAYS run fail-open under the circuit breaker.
+          const effectiveOptions: ExtensionHookOptions = {
+            failPolicy: isTrusted ? (hookOptions?.failPolicy ?? "closed") : "open",
+            ...(hookOptions?.timeoutMs !== undefined ? { timeoutMs: hookOptions.timeoutMs } : {}),
+          };
+          const unsub = this.#runtime.onHook(hook, wrapped, extId, effectiveOptions);
           rec.unsubscribers.push(unsub);
           return unsub;
         },
@@ -941,6 +1112,12 @@ export class ExtensionHost {
               rec.tasksSummaryProvider = provider;
             },
           };
+
+      // Validate persisted settings against `configSchema` on load even before `settings.define()`.
+      if (this.#settings && options?.configSchema) {
+        const persisted = this.#settings.getExtensionSettings(extId);
+        assertConfigSchemaValid(persisted, "load");
+      }
 
       try {
         await ext.setup(api);
@@ -1318,5 +1495,105 @@ export class ExtensionHost {
       }
     }
     return undefined;
+  }
+
+  getBundledSkillDirs(): string[] {
+    const out: string[] = [];
+    for (const rec of this.#loaded.values()) {
+      if (rec.bundledSkillDir) out.push(rec.bundledSkillDir);
+    }
+    return out;
+  }
+
+  listIcons(extensionId: string): ExtensionIconDescriptor[] {
+    const rec = this.#loaded.get(extensionId);
+    if (!rec) return [];
+    return Array.from(rec.bundledIcons.keys(), (name) => ({
+      name,
+      url: `/api/v1/extensions/${encodeURIComponent(extensionId)}/icons/${encodeURIComponent(name)}.svg`,
+    }));
+  }
+
+  getIconAssetBytes(extensionId: string, name: string): Buffer | undefined {
+    const rec = this.#loaded.get(extensionId);
+    if (!rec) return undefined;
+    const buf = rec.bundledIcons.get(name);
+    return buf ? Buffer.from(buf) : undefined;
+  }
+
+  listThemes(extensionId?: string): ExtensionThemePack[] {
+    const out: ExtensionThemePack[] = [];
+    for (const [id, rec] of this.#loaded) {
+      if (extensionId && id !== extensionId) continue;
+      out.push(...rec.bundledThemes);
+    }
+    return out;
+  }
+
+  listAiServices(
+    extensionId?: string,
+  ): (ExtensionAiServiceDescriptor & { readonly extensionId: string })[] {
+    const out: (ExtensionAiServiceDescriptor & { readonly extensionId: string })[] = [];
+    for (const [extId, rec] of this.#loaded) {
+      if (extensionId && extId !== extensionId) continue;
+      for (const svc of rec.aiServices.values()) {
+        out.push({
+          extensionId: extId,
+          id: svc.id,
+          displayName: svc.displayName,
+          ...(svc.description ? { description: svc.description } : {}),
+          capabilities: {
+            complete: typeof svc.complete === "function",
+            transcribe: typeof svc.transcribe === "function",
+            status: typeof svc.status === "function",
+          },
+        });
+      }
+    }
+    return out;
+  }
+
+  async invokeAiComplete(
+    extensionId: string,
+    serviceId: string,
+    req: ExtensionAiCompleteRequest,
+  ): Promise<ExtensionAiCompleteResponse> {
+    const svc = this.#loaded.get(extensionId)?.aiServices.get(serviceId);
+    if (!svc || typeof svc.complete !== "function") {
+      throw new Error(`AI complete service '${extensionId}/${serviceId}' not found`);
+    }
+    return runWithTimeout(svc.complete(req), 5_000, `ai.complete:${extensionId}/${serviceId}`);
+  }
+
+  async invokeAiTranscribe(
+    extensionId: string,
+    serviceId: string,
+    req: ExtensionAiTranscribeRequest,
+  ): Promise<ExtensionAiTranscribeResponse> {
+    const svc = this.#loaded.get(extensionId)?.aiServices.get(serviceId);
+    if (!svc || typeof svc.transcribe !== "function") {
+      throw new Error(`AI transcribe service '${extensionId}/${serviceId}' not found`);
+    }
+    return runWithTimeout(svc.transcribe(req), 10_000, `ai.transcribe:${extensionId}/${serviceId}`);
+  }
+
+  async getAiStatus(extensionId: string, serviceId: string): Promise<ExtensionAiStatus> {
+    const svc = this.#loaded.get(extensionId)?.aiServices.get(serviceId);
+    if (!svc || typeof svc.status !== "function") {
+      throw new Error(`AI status service '${extensionId}/${serviceId}' not found`);
+    }
+    return runWithTimeout(svc.status(), 5_000, `ai.status:${extensionId}/${serviceId}`);
+  }
+
+  getHookHealth(extensionId?: string): ExtensionHookHealth[] {
+    if (extensionId) {
+      const one = this.#runtime.hooks.getHealth(extensionId);
+      return one ? [one] : [];
+    }
+    return this.#runtime.hooks.listHealth();
+  }
+
+  resetHookHealth(extensionId: string): void {
+    this.#runtime.hooks.resetHealth(extensionId);
   }
 }

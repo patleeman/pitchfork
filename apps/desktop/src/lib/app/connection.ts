@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { syncExtensionThemes } from "../../theme/registry";
 import { FkdClient, FkdError, isMissingRoute } from "../api";
 import type { TourBackendControls } from "../demo";
 import { isEmbedRequest, type TourScenario, wantsDemoMode } from "../embed";
@@ -1135,6 +1136,8 @@ export async function refreshExtensions(generation = connRef.connectGeneration) 
     ) {
       return;
     }
+    const extThemes = snap.extensions.flatMap((ext) => ext.themes ?? []);
+    syncExtensionThemes(extThemes);
     data.set({
       extensions: snap.extensions,
       extensionsRegistryError: snap.registryError ?? "",

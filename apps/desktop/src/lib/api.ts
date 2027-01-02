@@ -1002,6 +1002,91 @@ export class FkdClient {
   }
 
   /**
+   * Host-side authenticated proxy for Tier-B panel `route.fetch` RPC requests.
+   * Keeps Bearer tokens strictly inside the Desktop host; credentials never enter iframes.
+   */
+  async extensionRouteFetch(
+    extId: string,
+    method: string,
+    subPath: string,
+    body?: unknown,
+    options?: { signal?: AbortSignal },
+  ): Promise<{ ok: boolean; status: number; body: unknown }> {
+    const cleanMethod = method.toUpperCase();
+    if (!["GET", "POST", "PUT", "PATCH", "DELETE"].includes(cleanMethod)) {
+      throw new Error(`Unsupported route method: ${method}`);
+    }
+    if (!extId || !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(extId)) {
+      throw new Error(`Invalid extension id: ${extId}`);
+    }
+    const rawSub = subPath.trim();
+    if (
+      !rawSub.startsWith("/") ||
+      rawSub.startsWith("//") ||
+      rawSub.includes("\\") ||
+      rawSub.includes("\0")
+    ) {
+      throw new Error("Extension route path must be a relative path starting with '/'");
+    }
+    const lowerRaw = rawSub.toLowerCase();
+    if (
+      rawSub.includes("..") ||
+      lowerRaw.includes("%2e") ||
+      lowerRaw.includes("%2f") ||
+      lowerRaw.includes("%5c") ||
+      lowerRaw.includes("%00")
+    ) {
+      throw new Error("Extension route path contains disallowed traversal or encoded separators");
+    }
+    let decodedSub: string;
+    try {
+      decodedSub = decodeURIComponent(rawSub);
+    } catch {
+      throw new Error("Extension route path has malformed URL encoding");
+    }
+    if (
+      decodedSub.includes("..") ||
+      decodedSub.includes("\\") ||
+      decodedSub.includes("\0") ||
+      decodedSub.startsWith("//")
+    ) {
+      throw new Error("Extension route path escapes extension namespace");
+    }
+    const encodedExtId = encodeURIComponent(extId);
+    const expectedPrefix = `/ext/${encodedExtId}/`;
+    const base = new URL(this.baseUrl);
+    const full = new URL(`/ext/${encodedExtId}${rawSub}`, base);
+    if (
+      full.origin !== base.origin ||
+      (full.pathname !== `/ext/${encodedExtId}` && !full.pathname.startsWith(expectedPrefix))
+    ) {
+      throw new Error("Extension route path escapes extension namespace");
+    }
+    const headers: [string, string][] = [["Accept", "application/json, text/plain, */*"]];
+    if (this.token) headers.push(["Authorization", `Bearer ${this.token}`]);
+    let encodedBody: string | undefined;
+    if (body !== undefined && cleanMethod !== "GET") {
+      headers.push(["Content-Type", "application/json"]);
+      encodedBody = JSON.stringify(body);
+    }
+    const res = await this.transport.request({
+      method: cleanMethod,
+      url: full.toString(),
+      headers,
+      ...(encodedBody !== undefined ? { body: encodedBody } : {}),
+      timeoutMs: 15_000,
+      ...(options?.signal ? { signal: options.signal } : {}),
+    });
+    let parsed: unknown = res.body;
+    try {
+      parsed = res.body ? JSON.parse(res.body) : null;
+    } catch {
+      parsed = res.body;
+    }
+    return { ok: res.status >= 200 && res.status < 300, status: res.status, body: parsed };
+  }
+
+  /**
    * Fetches a Tier-B sandboxed extension panel HTML document via Bearer auth header.
    * The credential never enters an iframe URL: callers render the returned HTML with
    * `srcDoc` inside a strict `<iframe sandbox="allow-scripts" referrerPolicy="no-referrer">`.

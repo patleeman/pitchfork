@@ -648,6 +648,7 @@ export class PitchforkRuntime {
   #shuttingDown = false;
   #mcpUrl: string;
   #extraSkillDirs: string[] = [];
+  #extensionSkillDirsProvider: (() => readonly string[]) | undefined;
   #lastSyncedSkills?: { readonly wikiCommit: string; readonly result: MaterializedSkillsResult };
 
   constructor(deps: {
@@ -662,6 +663,26 @@ export class PitchforkRuntime {
     this.config = deps.config;
     this.#mcpUrl = deps.config.mcpUrl;
     this.#loadPersistedUsageState();
+    this.hooks.setOnCircuitTrip((health) => {
+      try {
+        this.createAttention({
+          kind: "notice",
+          source: "extension-host",
+          threadId: "main",
+          title: `Extension hook circuit breaker tripped: ${health.owner}`,
+          body: `Hook '${health.lastHook ?? "unknown"}' failed ${health.consecutiveFailures} consecutive times (${health.lastError ?? "error"}). Skipping non-policy hooks until reload or re-enable.`,
+          blocking: false,
+          urgent: false,
+          dedupeKey: `ext-cb:${health.owner}`,
+          cooldownHours: 1,
+        });
+      } catch (err) {
+        console.warn(
+          `[runtime] failed to emit hook circuit-breaker notice for '${health.owner}':`,
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+    });
   }
 
   #mainPending = 0;
@@ -1187,6 +1208,15 @@ export class PitchforkRuntime {
     return [...this.#extraSkillDirs];
   }
 
+  setExtensionSkillDirsProvider(provider: (() => readonly string[]) | undefined): void {
+    this.#extensionSkillDirsProvider = provider;
+  }
+
+  #allExtraSkillDirs(): string[] {
+    const extDirs = this.#extensionSkillDirsProvider ? this.#extensionSkillDirsProvider() : [];
+    return [...this.#extraSkillDirs, ...extDirs];
+  }
+
   /**
    * Materializes `/skills/*.md` wiki nodes into `<dataDir>/runtime/skills/<sha256>/<slug>/SKILL.md`.
    * Cached by Wiki HEAD commit so repeat calls during segment startup are O(1).
@@ -1215,7 +1245,7 @@ export class PitchforkRuntime {
       seen.add(managedRoot);
     }
     const extraCandidates: string[] = [];
-    for (const raw of [...this.#extraSkillDirs, ...extraHookDirs]) {
+    for (const raw of [...this.#allExtraSkillDirs(), ...extraHookDirs]) {
       const trimmed = raw.trim();
       if (!trimmed) continue;
       const resolved = path.resolve(trimmed);
@@ -1243,7 +1273,7 @@ export class PitchforkRuntime {
   }
 
   listInstalledSkills(): InstalledSkillSummary[] {
-    return collectInstalledSkills(this.wiki, this.#extraSkillDirs);
+    return collectInstalledSkills(this.wiki, this.#allExtraSkillDirs());
   }
 
   #resolveInvokedSkillPrefix(text: string): string {
@@ -1627,8 +1657,13 @@ export class PitchforkRuntime {
     };
   }
 
-  onHook<K extends HookName>(hook: K, handler: HookHandler<K>, owner = "core"): () => void {
-    return this.hooks.register(hook, handler, owner);
+  onHook<K extends HookName>(
+    hook: K,
+    handler: HookHandler<K>,
+    owner = "core",
+    options?: { readonly failPolicy?: "open" | "closed"; readonly timeoutMs?: number },
+  ): () => void {
+    return this.hooks.register(hook, handler, owner, options);
   }
 
   recheckHook(hook: "turn.before_dispatch"): void {
@@ -2971,31 +3006,29 @@ export class PitchforkRuntime {
 
     // Run `thread.before_fork` lifecycle hooks in deterministic order.
     if (this.hooks.has("thread.before_fork")) {
+      const hookCtx = {
+        threadId,
+        parentId: caller.ownerId,
+        role,
+        ...(input.interactive ? { interactive: true } : {}),
+        title,
+        goal,
+        ...(input.topicId !== undefined ? { topicId: input.topicId } : {}),
+        wikiPaths: effectiveWikiPaths,
+        ...(effectiveCwd !== undefined ? { cwd: effectiveCwd } : {}),
+        ...(effectiveWorkspace !== undefined ? { workspace: effectiveWorkspace } : {}),
+        host,
+        provider: providerId,
+        ...(model !== undefined ? { model } : {}),
+        ...(input.host !== undefined ? { requestedHost: input.host } : {}),
+        ...(input.provider !== undefined ? { requestedProvider: input.provider } : {}),
+        ...(input.model !== undefined ? { requestedModel: input.model } : {}),
+        ...(Object.keys(mergedEnvVars).length > 0 ? { envVars: mergedEnvVars } : {}),
+      };
       for (const entry of this.hooks.entries("thread.before_fork")) {
-        const decision = await runWithTimeout(
-          entry.handler({
-            threadId,
-            parentId: caller.ownerId,
-            role,
-            ...(input.interactive ? { interactive: true } : {}),
-            title,
-            goal,
-            ...(input.topicId !== undefined ? { topicId: input.topicId } : {}),
-            wikiPaths: effectiveWikiPaths,
-            ...(effectiveCwd !== undefined ? { cwd: effectiveCwd } : {}),
-            ...(effectiveWorkspace !== undefined ? { workspace: effectiveWorkspace } : {}),
-            host,
-            provider: providerId,
-            ...(model !== undefined ? { model } : {}),
-            ...(input.host !== undefined ? { requestedHost: input.host } : {}),
-            ...(input.provider !== undefined ? { requestedProvider: input.provider } : {}),
-            ...(input.model !== undefined ? { requestedModel: input.model } : {}),
-            ...(Object.keys(mergedEnvVars).length > 0 ? { envVars: mergedEnvVars } : {}),
-          }),
-          this.hooks.timeoutMs(),
-          `thread.before_fork:${entry.owner}`,
-        );
-        if (!decision) continue;
+        const outcome = await this.hooks.execute(entry, hookCtx);
+        if (!outcome.ok || !outcome.decision) continue;
+        const decision = outcome.decision;
         if (decision.action === "reject") {
           throw new Error(`Fork rejected by ${entry.owner}: ${decision.message}`);
         }
@@ -4136,27 +4169,24 @@ export class PitchforkRuntime {
       }
       let currentArtifacts: readonly ArtifactRef[] = input.artifacts ?? [];
       for (const entry of this.hooks.entries("thread.before_land")) {
-        const decision = await runWithTimeout(
-          entry.handler({
-            thread,
-            summary: input.summary,
-            ...(verification !== undefined ? { verification } : {}),
-            artifacts: currentArtifacts,
-            ...(preHookSnap.snapshot
-              ? {
-                  baseTree: preHookSnap.snapshot.baseTree,
-                  candidateTree: preHookSnap.snapshot.candidateTree,
-                }
-              : {}),
-            ...(diffText !== undefined ? { diffText } : {}),
-            ...(reviewerVerified ? { reviewerVerified: true } : {}),
-            ...(validHumanOverride !== undefined ? { humanOverride: validHumanOverride } : {}),
-            ...(input.merge !== undefined ? { merge: input.merge } : {}),
-          }),
-          this.hooks.timeoutMs(),
-          `thread.before_land:${entry.owner}`,
-        );
-        if (!decision) continue;
+        const outcome = await this.hooks.execute(entry, {
+          thread,
+          summary: input.summary,
+          ...(verification !== undefined ? { verification } : {}),
+          artifacts: currentArtifacts,
+          ...(preHookSnap.snapshot
+            ? {
+                baseTree: preHookSnap.snapshot.baseTree,
+                candidateTree: preHookSnap.snapshot.candidateTree,
+              }
+            : {}),
+          ...(diffText !== undefined ? { diffText } : {}),
+          ...(reviewerVerified ? { reviewerVerified: true } : {}),
+          ...(validHumanOverride !== undefined ? { humanOverride: validHumanOverride } : {}),
+          ...(input.merge !== undefined ? { merge: input.merge } : {}),
+        });
+        if (!outcome.ok || !outcome.decision) continue;
+        const decision = outcome.decision;
         if (decision.action === "reject") {
           throw new Error(`Landing rejected by ${entry.owner}: ${decision.message}`);
         }
@@ -8671,43 +8701,36 @@ export class PitchforkRuntime {
     };
     if (this.hooks.has("hydration.extend")) {
       for (const entry of this.hooks.entries("hydration.extend")) {
-        try {
-          const res = await runWithTimeout(
-            entry.handler({
-              ownerId,
-              role,
-              ...(thread ? { thread } : {}),
-              wikiPaths,
-              ...(cwd !== undefined ? { cwd } : {}),
-            }),
-            this.hooks.timeoutMs(),
-            `hydration.extend:${entry.owner}`,
-          );
-          if (!res) continue;
-          if (res.sections) {
-            for (const s of res.sections) {
-              if (s.trim().length > 0) extraSections.push(s);
-            }
+        const outcome = await this.hooks.execute(
+          entry,
+          {
+            ownerId,
+            role,
+            ...(thread ? { thread } : {}),
+            wikiPaths,
+            ...(cwd !== undefined ? { cwd } : {}),
+          },
+          "open",
+        );
+        if (!outcome.ok || !outcome.decision) continue;
+        const res = outcome.decision;
+        if (res.sections) {
+          for (const s of res.sections) {
+            if (s.trim().length > 0) extraSections.push(s);
           }
-          if (res.hydrationSections) {
-            for (const s of res.hydrationSections) {
-              if (s.trim().length > 0) hydrationSections.push(s);
-            }
+        }
+        if (res.hydrationSections) {
+          for (const s of res.hydrationSections) {
+            if (s.trim().length > 0) hydrationSections.push(s);
           }
-          if (res.skillDirs) {
-            for (const d of res.skillDirs) {
-              if (d.trim().length > 0) hookSkillDirs.push(d);
-            }
+        }
+        if (res.skillDirs) {
+          for (const d of res.skillDirs) {
+            if (d.trim().length > 0) hookSkillDirs.push(d);
           }
-          if (res.envVars) {
-            Object.assign(hookEnv, res.envVars);
-          }
-        } catch (err) {
-          // Isolate faulty hydration.extend hooks so segments still start.
-          console.warn(
-            `[runtime] hydration.extend hook failed (${entry.owner}):`,
-            err instanceof Error ? err.message : String(err),
-          );
+        }
+        if (res.envVars) {
+          Object.assign(hookEnv, res.envVars);
         }
       }
     }
@@ -8827,12 +8850,9 @@ export class PitchforkRuntime {
     let firstWait: { waitingOn: string; reason: string; recheckAt?: number } | undefined;
 
     for (const entry of this.hooks.entries("turn.before_dispatch")) {
-      const decision = await runWithTimeout(
-        entry.handler(ctx),
-        this.hooks.timeoutMs(),
-        `turn.before_dispatch:${entry.owner}`,
-      );
-      if (!decision) continue;
+      const outcome = await this.hooks.execute(entry, ctx);
+      if (!outcome.ok || !outcome.decision) continue;
+      const decision = outcome.decision;
       if (decision.action === "reject") {
         throw new Error(`Turn rejected by ${entry.owner}: ${decision.message}`);
       }
@@ -8991,17 +9011,9 @@ export class PitchforkRuntime {
   ): Promise<TurnAfterFinishDecision | undefined> {
     if (!this.hooks.has("turn.after_finish")) return undefined;
     for (const entry of this.hooks.entries("turn.after_finish")) {
-      try {
-        const decision = await runWithTimeout(
-          entry.handler(ctx),
-          this.hooks.timeoutMs(),
-          `turn.after_finish:${entry.owner}`,
-        );
-        if (decision && decision.action === "retry") {
-          return decision;
-        }
-      } catch {
-        // Isolate faulty post-turn hooks so turns still complete cleanly.
+      const outcome = await this.hooks.execute(entry, ctx, "open");
+      if (outcome.ok && outcome.decision && outcome.decision.action === "retry") {
+        return outcome.decision;
       }
     }
     return undefined;
@@ -9010,15 +9022,7 @@ export class PitchforkRuntime {
   async #runAfterSealHooks(ctx: Parameters<HookHandler<"thread.after_seal">>[0]): Promise<void> {
     if (!this.hooks.has("thread.after_seal")) return;
     for (const entry of this.hooks.entries("thread.after_seal")) {
-      try {
-        await runWithTimeout(
-          entry.handler(ctx),
-          this.hooks.timeoutMs(),
-          `thread.after_seal:${entry.owner}`,
-        );
-      } catch {
-        // Isolate faulty after-seal hooks so sealing always completes.
-      }
+      await this.hooks.execute(entry, ctx, "open");
     }
   }
 

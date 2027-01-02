@@ -9,22 +9,29 @@ Each one loads through the same host path as a real user extension.
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
 | `custom-decision-provider` | A deterministic, keyword-rule decision provider.                                                                    | `decision:register`           |
 | `ops-status-view`          | A declarative Tier-A status view and CLI status command. It creates its own attention notices with `api.attention`. | `ui:slots`, `attention:write` |
-| `metrics-panel`            | A Tier-B sandboxed web panel. It serves a local `panel.html` with no external links and crisp light-mode tokens.    | `ui:web-panel`                |
+| `metrics-panel`            | A Tier-B sandboxed web panel with `window.pitchfork` (`pf-panel-rpc/v1`) live theme/update sync and zero network.   | `ui:web-panel`                |
 
-## How to run them
+## How to install and run them
 
 These three examples are standalone ESM modules. They export a plain
 `ExtensionDefinition` object as the default export and use JSDoc `@type`
 imports for SDK type hints, so they need no build step and no `node_modules`.
-Copy a folder straight into your data directory's `extensions/` folder:
 
 1. Build the host once: `pnpm build`.
-2. Copy `custom-decision-provider`, `ops-status-view`, or `metrics-panel`
-   into `<dataDir>/extensions/`.
-3. Approve it in `<dataDir>/extensions/registry.json` with `approved: true`
-   and the exact capabilities listed above. The host refuses unapproved
-   extensions before it imports them.
-4. Restart the daemon, then check the extension in the UI or CLI.
+2. Install, review, approve, enable, and reload through the CLI:
+
+   ```sh
+   fk ext install examples/extensions/metrics-panel
+   fk ext approve metrics-panel
+   fk ext enable metrics-panel
+   fk ext reload
+   fk ext doctor
+   ```
+
+   The host refuses unapproved extensions and computes a SHA-256 content digest
+   over the staged directory before importing any code. Never pass `--approve`
+   automatically without reviewing the capability card.
+3. Open the view or panel in Desktop Workbench, Library, or via `fk ext view`.
 
 Compiled package extensions that are bundled with their own dependencies can
 instead import the authoring helpers from `"@pitchfork/sdk"`, for example

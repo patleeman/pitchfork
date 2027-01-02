@@ -2,7 +2,8 @@ import fs from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import type { ExtensionWebPanelDescriptor } from "@pitchfork/core";
-import type { ExtensionHost, PitchforkRuntime } from "@pitchfork/runtime";
+import { ICON_ASSET_CSP, PANEL_HTTP_CSP } from "@pitchfork/core";
+import type { ExtensionHost, ExtensionRegisterOptions, PitchforkRuntime } from "@pitchfork/runtime";
 import {
   isValidExtensionId,
   KNOWN_CAPABILITIES,
@@ -23,8 +24,31 @@ import {
 import type { SettingsStore } from "../settings.js";
 import { HttpApiError, readJsonBody, sendJson } from "./context.js";
 
-export const PANEL_CSP =
-  "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+export const PANEL_CSP = PANEL_HTTP_CSP;
+
+export const ICON_SECURITY_HEADERS: Readonly<Record<string, string>> = {
+  "Content-Security-Policy": ICON_ASSET_CSP,
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
+  "Cache-Control": "no-store",
+};
+
+function registerOptionsFromPrepared(
+  prepared: PreparedManifestExtension,
+): ExtensionRegisterOptions {
+  return {
+    source: "user",
+    trusted: false,
+    extensionDir: prepared.extensionDir,
+    capabilities: prepared.capabilities,
+    ...(prepared.manifest.configSchema ? { configSchema: prepared.manifest.configSchema } : {}),
+    ...(prepared.validatedSkillFiles.length > 0
+      ? { bundledSkillFiles: prepared.validatedSkillFiles }
+      : {}),
+    ...(prepared.validatedIcons.size > 0 ? { bundledIcons: prepared.validatedIcons } : {}),
+    ...(prepared.validatedThemes.length > 0 ? { bundledThemes: prepared.validatedThemes } : {}),
+  };
+}
 
 const PANEL_MIME_TYPES: Readonly<Record<string, string>> = {
   ".html": "text/html; charset=utf-8",
@@ -190,6 +214,10 @@ export function buildExtensionsSnapshot(ctx: ExtensionRoutesContext): {
       description: dp.description,
     }));
     const routes = contrib?.routes ?? [];
+    const icons = ctx.extensions.listIcons(m.id);
+    const themes = ctx.extensions.listThemes(m.id);
+    const aiServices = ctx.extensions.listAiServices(m.id);
+    const hookHealth = ctx.extensions.getHookHealth(m.id)[0];
     const loadError = ctx.externalLoadErrors.get(m.id) ?? disc?.error;
     out.push({
       id: m.id,
@@ -202,6 +230,10 @@ export function buildExtensionsSnapshot(ctx: ExtensionRoutesContext): {
       panels,
       decisionProviders,
       routes,
+      ...(icons.length > 0 ? { icons } : {}),
+      ...(themes.length > 0 ? { themes } : {}),
+      ...(aiServices.length > 0 ? { aiServices } : {}),
+      ...(hookHealth ? { hookHealth } : {}),
       source,
       loaded: true,
       enabled: disc ? disc.enabled : true,
@@ -209,7 +241,12 @@ export function buildExtensionsSnapshot(ctx: ExtensionRoutesContext): {
       capabilities: disc?.capabilities ?? [],
       approvedCapabilities: disc?.approvedCapabilities ?? [],
       escalatedCapabilities: disc?.escalatedCapabilities ?? [],
-      status: disc && disc.escalatedCapabilities.length > 0 ? "escalation" : "loaded",
+      status:
+        disc && disc.escalatedCapabilities.length > 0
+          ? "escalation"
+          : hookHealth?.tripped
+            ? "error"
+            : "loaded",
       ...(loadError !== undefined ? { loadError } : {}),
     });
   }
@@ -554,12 +591,7 @@ export async function handleExtensionManagementRoutes(
       const loaded: string[] = [];
       for (const p of prepared) {
         try {
-          await ctx.extensions.register(p.extension, {
-            source: "user",
-            trusted: false,
-            extensionDir: p.extensionDir,
-            capabilities: p.capabilities,
-          });
+          await ctx.extensions.register(p.extension, registerOptionsFromPrepared(p));
           loaded.push(p.id);
           ctx.loadedUserExtensionIds.add(p.id);
         } catch (err) {
@@ -597,6 +629,45 @@ export async function handleExtensionManagementRoutes(
       };
     });
     sendJson(res, outcome.status, outcome.body);
+    return true;
+  }
+
+  // Serve pre-validated extension SVG icons with strict CSP and zero directory traversal.
+  const iconMatch = /^\/api\/v1\/extensions\/([^/]+)\/icons\/([^/]+)\.svg$/.exec(pathname);
+  if (iconMatch) {
+    if (method !== "GET") {
+      sendJson(
+        res,
+        405,
+        { error: "Method not allowed" },
+        { ...ICON_SECURITY_HEADERS, Allow: "GET" },
+      );
+      return true;
+    }
+    let extId: string;
+    let iconName: string;
+    try {
+      extId = decodeURIComponent(iconMatch[1]!);
+      iconName = decodeURIComponent(iconMatch[2]!);
+    } catch {
+      sendJson(res, 400, { error: "Malformed URL encoding" }, ICON_SECURITY_HEADERS);
+      return true;
+    }
+    if (!isValidExtensionId(extId)) {
+      sendJson(res, 400, { error: `Invalid extension id '${extId}'` }, ICON_SECURITY_HEADERS);
+      return true;
+    }
+    const iconBytes = ctx.extensions.getIconAssetBytes(extId, iconName);
+    if (!iconBytes) {
+      sendJson(res, 404, { error: `Icon '${iconName}' not found` }, ICON_SECURITY_HEADERS);
+      return true;
+    }
+    res.writeHead(200, {
+      ...ICON_SECURITY_HEADERS,
+      "Content-Type": "image/svg+xml",
+      "Content-Length": iconBytes.byteLength,
+    });
+    res.end(iconBytes);
     return true;
   }
 
@@ -698,12 +769,7 @@ export async function handleExtensionManagementRoutes(
           await ctx.extensions.unload(extId);
           ctx.loadedUserExtensionIds.delete(extId);
         }
-        await ctx.extensions.register(prepared.extension, {
-          source: "user",
-          trusted: false,
-          extensionDir: prepared.extensionDir,
-          capabilities: prepared.capabilities,
-        });
+        await ctx.extensions.register(prepared.extension, registerOptionsFromPrepared(prepared));
         ctx.loadedUserExtensionIds.add(extId);
         ctx.externalLoadErrors.delete(extId);
         ctx.runtime.emitExtensionUpdated(extId);
@@ -848,12 +914,10 @@ export async function handleExtensionManagementRoutes(
               await ctx.extensions.unload(extId);
               ctx.loadedUserExtensionIds.delete(extId);
             }
-            await ctx.extensions.register(prepared.extension, {
-              source: "user",
-              trusted: false,
-              extensionDir: prepared.extensionDir,
-              capabilities: prepared.capabilities,
-            });
+            await ctx.extensions.register(
+              prepared.extension,
+              registerOptionsFromPrepared(prepared),
+            );
             loaded = true;
             ctx.loadedUserExtensionIds.add(extId);
             ctx.externalLoadErrors.delete(extId);

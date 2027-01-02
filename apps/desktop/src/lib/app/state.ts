@@ -116,6 +116,7 @@ export interface DataState {
   installedSkills: InstalledSkill[];
   extensions: ExtensionManifest[];
   extensionsRegistryError: string;
+  lastExtensionUpdate: { extensionId: string; viewId?: string; seq: number } | null;
   wikiCullBatches: WikiCullBatch[];
   pendingWikiCullBatchId: string | null;
   dismissedNoticeIds: Record<string, boolean>;
@@ -267,6 +268,7 @@ export const data = createStore<DataState>({
   installedSkills: [],
   extensions: [],
   extensionsRegistryError: "",
+  lastExtensionUpdate: null,
   wikiCullBatches: [],
   pendingWikiCullBatchId: null,
   dismissedNoticeIds: {},

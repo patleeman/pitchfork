@@ -188,6 +188,7 @@ export function LibraryView({ initialQuery = "" }: { initialQuery?: string }) {
   const [loading, setLoading] = useState(true);
 
   const [kindFilter, setKindFilter] = useState<LibraryKindFilter>("all");
+  const [showBuiltinTools, setShowBuiltinTools] = useState(false);
   const [projectFilter, setProjectFilter] = useState<string>("all");
   const [query, setQuery] = useState(initialQuery);
   const [viewMode, setViewMode] = useState<LibraryViewMode>("list");
@@ -287,7 +288,9 @@ export function LibraryView({ initialQuery = "" }: { initialQuery?: string }) {
       description: string;
     }[] = [];
     for (const ext of extensions) {
-      if (ext.source !== "user" || ext.loaded === false || ext.enabled === false) continue;
+      const isUser = ext.source === "user";
+      if (!isUser && !showBuiltinTools) continue;
+      if (ext.loaded === false || ext.enabled === false) continue;
       for (const view of ext.views ?? []) {
         out.push({
           key: `view:${ext.id}/${view.id}`,
@@ -318,7 +321,7 @@ export function LibraryView({ initialQuery = "" }: { initialQuery?: string }) {
         i.extName.toLowerCase().includes(q) ||
         i.description.toLowerCase().includes(q),
     );
-  }, [extensions, query]);
+  }, [extensions, query, showBuiltinTools]);
 
   const handleNewPage = async () => {
     setNewOpen(false);
@@ -464,79 +467,95 @@ export function LibraryView({ initialQuery = "" }: { initialQuery?: string }) {
       <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
         <div className="mx-auto max-w-[960px]">
           {kindFilter === "extension" ? (
-            extensionLaunchItems.length === 0 ? (
-              <Text variant="muted" tone="subtle" className="block py-10 text-center">
-                No enabled extension views or panels yet.
-              </Text>
-            ) : (
-              <div className="border-t border-border-seam/70" data-library-extensions="">
-                {extensionLaunchItems.map((item) => (
-                  <ListRow
-                    key={item.key}
-                    role="button"
-                    tabIndex={0}
-                    data-ext-open-panel={
-                      item.kind === "panel" ? `${item.extId}/${item.targetId}` : undefined
-                    }
-                    data-ext-open-view={
-                      item.kind === "view" ? `${item.extId}/${item.targetId}` : undefined
-                    }
-                    onClick={() => {
-                      if (ui.get().bench === "closed") ui.set({ bench: "docked" });
-                      if (item.kind === "panel") {
-                        openExtensionPanel(item.extId, item.targetId, item.title);
-                      } else {
-                        openExtensionView(item.extId, item.targetId, item.title);
+            <Stack gap="sm">
+              <Row justify="between" align="center" gap="sm">
+                <Text variant="micro" tone="subtle">
+                  {showBuiltinTools ? "User and built-in views" : "User extension views and panels"}
+                </Text>
+                <ActionButton
+                  variant={showBuiltinTools ? "secondary" : "ghost"}
+                  size="xs"
+                  data-library-toggle-builtins=""
+                  aria-pressed={showBuiltinTools}
+                  onClick={() => setShowBuiltinTools((v) => !v)}
+                >
+                  <span>Built-in tools</span>
+                </ActionButton>
+              </Row>
+              {extensionLaunchItems.length === 0 ? (
+                <Text variant="muted" tone="subtle" className="block py-10 text-center">
+                  No enabled extension views or panels yet.
+                </Text>
+              ) : (
+                <div className="border-t border-border-seam/70" data-library-extensions="">
+                  {extensionLaunchItems.map((item) => (
+                    <ListRow
+                      key={item.key}
+                      role="button"
+                      tabIndex={0}
+                      data-ext-open-panel={
+                        item.kind === "panel" ? `${item.extId}/${item.targetId}` : undefined
                       }
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
+                      data-ext-open-view={
+                        item.kind === "view" ? `${item.extId}/${item.targetId}` : undefined
+                      }
+                      onClick={() => {
                         if (ui.get().bench === "closed") ui.set({ bench: "docked" });
                         if (item.kind === "panel") {
                           openExtensionPanel(item.extId, item.targetId, item.title);
                         } else {
                           openExtensionView(item.extId, item.targetId, item.title);
                         }
-                      }
-                    }}
-                  >
-                    <Surface
-                      level="recessed"
-                      bordered="all"
-                      radius="sm"
-                      className="flex h-10 w-14 shrink-0 items-center justify-center"
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          if (ui.get().bench === "closed") ui.set({ bench: "docked" });
+                          if (item.kind === "panel") {
+                            openExtensionPanel(item.extId, item.targetId, item.title);
+                          } else {
+                            openExtensionView(item.extId, item.targetId, item.title);
+                          }
+                        }
+                      }}
                     >
-                      {item.kind === "panel" ? (
-                        <PanelRight className="size-4 text-subtle-foreground" strokeWidth={1.6} />
-                      ) : (
-                        <Puzzle className="size-4 text-subtle-foreground" strokeWidth={1.6} />
-                      )}
-                    </Surface>
-                    <Stack gap="none" className="min-w-0 flex-1">
-                      <Text variant="body" tone="heading" truncate className="font-medium">
-                        {item.title}
-                      </Text>
-                      <Text variant="muted" tone="subtle" truncate>
-                        {item.description}
-                      </Text>
-                    </Stack>
-                    <Row gap="lg" className="shrink-0">
-                      <Text
-                        variant="micro"
-                        tone="subtle"
-                        className="hidden w-28 text-right sm:block"
+                      <Surface
+                        level="recessed"
+                        bordered="all"
+                        radius="sm"
+                        className="flex h-10 w-14 shrink-0 items-center justify-center"
                       >
-                        {item.extName}
-                      </Text>
-                      <Text variant="micro" tone="subtle" className="w-16 text-right">
-                        {item.kind === "panel" ? "Web Panel" : "View"}
-                      </Text>
-                    </Row>
-                  </ListRow>
-                ))}
-              </div>
-            )
+                        {item.kind === "panel" ? (
+                          <PanelRight className="size-4 text-subtle-foreground" strokeWidth={1.6} />
+                        ) : (
+                          <Puzzle className="size-4 text-subtle-foreground" strokeWidth={1.6} />
+                        )}
+                      </Surface>
+                      <Stack gap="none" className="min-w-0 flex-1">
+                        <Text variant="body" tone="heading" truncate className="font-medium">
+                          {item.title}
+                        </Text>
+                        <Text variant="muted" tone="subtle" truncate>
+                          {item.description}
+                        </Text>
+                      </Stack>
+                      <Row gap="lg" className="shrink-0">
+                        <Text
+                          variant="micro"
+                          tone="subtle"
+                          className="hidden w-28 text-right sm:block"
+                        >
+                          {item.extName}
+                        </Text>
+                        <Text variant="micro" tone="subtle" className="w-16 text-right">
+                          {item.kind === "panel" ? "Web Panel" : "View"}
+                        </Text>
+                      </Row>
+                    </ListRow>
+                  ))}
+                </div>
+              )}
+            </Stack>
           ) : loading ? (
             <Text variant="muted" tone="subtle" className="block py-10 text-center">
               Loading library…

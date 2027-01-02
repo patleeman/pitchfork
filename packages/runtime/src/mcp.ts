@@ -25,7 +25,6 @@ import {
   parseVerification,
 } from "@pitchfork/core";
 import type { PitchforkRuntime } from "./engine.js";
-import { runWithTimeout } from "./hooks.js";
 import { THREAD_FORK_TOOL_DESCRIPTION, THREAD_FORK_TOOL_INPUT_SCHEMA } from "./hydration.js";
 import type { ThreadTokenClaims } from "./tokens.js";
 import { WorktreeMergeError } from "./worktree-git.js";
@@ -1036,12 +1035,13 @@ export class PitchforkMcpServer {
           let effectiveArgs = args;
           if (this.#runtime.hooks.has("tool.before_call")) {
             for (const entry of this.#runtime.hooks.entries("tool.before_call")) {
-              const decision = await runWithTimeout(
-                entry.handler({ claims, tool: name, args: effectiveArgs }),
-                this.#runtime.hooks.timeoutMs(),
-                `tool.before_call:${entry.owner}`,
-              );
-              if (!decision) continue;
+              const outcome = await this.#runtime.hooks.execute(entry, {
+                claims,
+                tool: name,
+                args: effectiveArgs,
+              });
+              if (!outcome.ok || !outcome.decision) continue;
+              const decision = outcome.decision;
               if (decision.action === "reject") {
                 throw new Error(`Tool '${name}' rejected by ${entry.owner}: ${decision.message}`);
               }

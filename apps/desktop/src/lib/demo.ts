@@ -1946,6 +1946,14 @@ Select any sentence in this document to trigger the **floating selection bubble 
       approvedCapabilities: ["attention:write", "settings:own"],
       escalatedCapabilities: [],
       status: "loaded",
+      hookHealth: {
+        owner: "ops-status-view",
+        failures: 5,
+        consecutiveFailures: 5,
+        tripped: true,
+        lastError: "Hook timed out after 5000ms",
+        lastHook: "turn.before_dispatch",
+      },
       views: [
         {
           id: "status",
@@ -3556,7 +3564,9 @@ Select any sentence in this document to trigger the **floating selection bubble 
 <title>Metrics</title>
 <style>
   body { margin: 0; padding: 20px; background: var(--orbit-bg, #111); color: var(--orbit-text, #eee); font-family: system-ui, -apple-system, sans-serif; }
-  h1 { font-size: 14px; font-weight: 600; margin: 0 0 4px; }
+  .head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
+  h1 { font-size: 14px; font-weight: 600; margin: 0; }
+  .bridge { font-size: 11px; color: var(--orbit-muted, #999); font-variant-numeric: tabular-nums; }
   p { font-size: 12px; color: var(--orbit-muted, #999); margin: 0 0 16px; }
   .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
   .stat { border: 1px solid var(--orbit-border, #2e2e2e); background: var(--orbit-surface, #1a1a1a); border-radius: 8px; padding: 12px; }
@@ -3568,24 +3578,51 @@ Select any sentence in this document to trigger the **floating selection bubble 
   tr:last-child td { border-bottom: 0; }
   th:last-child, td:last-child { text-align: right; }
   td:last-child { font-variant-numeric: tabular-nums; }
+  .actions { display: flex; gap: 8px; margin-top: 14px; }
+  button { font: inherit; font-size: 11.5px; padding: 5px 10px; border-radius: 6px; border: 1px solid var(--orbit-border, #2e2e2e); background: var(--orbit-surface, #1a1a1a); color: var(--orbit-text, #eee); cursor: pointer; }
 </style>
 </head>
 <body>
-  <h1>Local Daemon Metrics</h1>
-  <p>Rendered inside a strict opaque-origin sandbox with zero network access.</p>
+  <div class="head">
+    <h1>Local Daemon Metrics</h1>
+    <span class="bridge" id="bridge-status">Connecting…</span>
+  </div>
+  <p>Live metrics rendered inside a sandboxed panel with no outbound network access.</p>
   <div class="grid">
-    <div class="stat"><div class="label">Loaded Extensions</div><div class="val">6</div></div>
-    <div class="stat"><div class="label">Median Latency</div><div class="val">4ms</div></div>
-    <div class="stat"><div class="label">Queue Depth</div><div class="val">2</div></div>
+    <div class="stat"><div class="label">Loaded Extensions</div><div class="val" id="m-ext">6</div></div>
+    <div class="stat"><div class="label">Median Latency</div><div class="val" id="m-lat">4ms</div></div>
+    <div class="stat"><div class="label">Queue Depth</div><div class="val" id="m-queue">2</div></div>
   </div>
   <table>
     <thead><tr><th>Metric</th><th>Window</th><th>Value</th></tr></thead>
-    <tbody>
+    <tbody id="rows">
       <tr><td>Turn dispatch overhead</td><td>15m p50</td><td>18ms</td></tr>
       <tr><td>Wiki hint lookup</td><td>15m p95</td><td>94ms</td></tr>
       <tr><td>Sandbox CSP violations</td><td>24h</td><td>0</td></tr>
     </tbody>
   </table>
+  <div class="actions">
+    <button type="button" id="btn-refresh">Refresh metrics</button>
+  </div>
+  <script>
+    (function () {
+      var statusEl = document.getElementById('bridge-status');
+      var latEl = document.getElementById('m-lat');
+      var pf = window.pitchfork;
+      if (!pf) { statusEl.textContent = 'Offline'; return; }
+      function sync() {
+        pf.view.get('summary').then(function (v) {
+          var row = v && Array.isArray(v.entries) ? v.entries.find(function (e) { return e.key === 'median latency'; }) : null;
+          if (row && row.value) latEl.textContent = row.value;
+          statusEl.textContent = 'Synced';
+        }).catch(function () { statusEl.textContent = 'Sync unavailable'; });
+      }
+      pf.onEvent('theme', function () { statusEl.textContent = 'Synced'; });
+      pf.onEvent('update', sync);
+      document.getElementById('btn-refresh').addEventListener('click', sync);
+      sync();
+    })();
+  </script>
 </body>
 </html>`;
         return {
@@ -3624,7 +3661,30 @@ Select any sentence in this document to trigger the **floating selection bubble 
             { key: "mode", value: "local" },
             { key: "median latency", value: "4ms" },
           ],
-          globalActions: [{ id: "refresh_notice", label: "Ping check" }],
+          globalActions: [
+            {
+              id: "configure_probe",
+              label: "Configure",
+              fields: [
+                {
+                  name: "region",
+                  label: "Region",
+                  kind: "select",
+                  defaultValue: "local",
+                  options: ["local", "us-east", "eu-west"],
+                  allowCustom: true,
+                  placeholder: "custom-region",
+                },
+              ],
+            },
+            {
+              id: "reset_counters",
+              label: "Reset",
+              style: "danger",
+              confirm: "Reset extension latency and error counters? This cannot be undone.",
+            },
+            { id: "refresh_notice", label: "Ping check" },
+          ],
         });
       }
 

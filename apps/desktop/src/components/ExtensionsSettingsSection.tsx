@@ -351,6 +351,27 @@ export function ExtensionsSettingsSection() {
                 {allCaps.length} {allCaps.length === 1 ? "capability" : "capabilities"}
               </span>
             )}
+            {(ext.themes?.length ?? 0) > 0 && (
+              <span>
+                {ext.themes!.length} {ext.themes!.length === 1 ? "theme" : "themes"}
+              </span>
+            )}
+            {(ext.aiServices?.length ?? 0) > 0 && <span>{ext.aiServices!.length} AI</span>}
+            {ext.hookHealth?.tripped && (
+              <Badge
+                variant="attention"
+                className="whitespace-nowrap"
+                data-ext-circuit-tripped={ext.id}
+              >
+                Hook breaker tripped ({ext.hookHealth.failures})
+              </Badge>
+            )}
+            {!ext.hookHealth?.tripped && (ext.hookHealth?.failures ?? 0) > 0 && (
+              <span className="text-[var(--sem-warning)]">
+                {ext.hookHealth!.failures} hook{" "}
+                {ext.hookHealth!.failures === 1 ? "error" : "errors"}
+              </span>
+            )}
           </div>
 
           {ext.loaded !== false && (views.length > 0 || panels.length > 0) && (

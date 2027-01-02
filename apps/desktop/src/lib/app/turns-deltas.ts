@@ -586,6 +586,13 @@ export function handleEvent(event: ServerEvent): void {
       }));
       break;
     case "extension_updated":
+      data.set((s) => ({
+        lastExtensionUpdate: {
+          extensionId: event.extensionId,
+          ...(event.viewId !== undefined ? { viewId: event.viewId } : {}),
+          seq: (s.lastExtensionUpdate?.seq ?? 0) + 1,
+        },
+      }));
       void refreshExtensions();
       if (event.extensionId === "tasks") {
         void refreshTasks().then(() => scheduleStatusBoardRefresh());

@@ -746,6 +746,13 @@ export interface ExtensionRouteDescriptor {
   public?: boolean;
 }
 
+import type {
+  ExtensionAiServiceDescriptor,
+  ExtensionHookHealth,
+  ExtensionIconDescriptor,
+  ExtensionThemePack,
+} from "@pitchfork/core";
+
 export interface ExtensionManifest {
   id: string;
   name: string;
@@ -757,6 +764,10 @@ export interface ExtensionManifest {
   panels?: ExtensionWebPanelDescriptor[];
   decisionProviders?: ExtensionDecisionProviderDescriptor[];
   routes?: ExtensionRouteDescriptor[];
+  icons?: ExtensionIconDescriptor[];
+  themes?: ExtensionThemePack[];
+  aiServices?: (ExtensionAiServiceDescriptor & { extensionId: string })[];
+  hookHealth?: ExtensionHookHealth;
   source?: "user" | "builtin";
   loaded?: boolean;
   enabled?: boolean;

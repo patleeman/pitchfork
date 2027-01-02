@@ -1,6 +1,9 @@
 import type {
   ArtifactRef,
   ExecutionOptions,
+  ExtensionHookFailPolicy,
+  ExtensionHookHealth,
+  ExtensionHookOptions,
   HumanOverrideRecord,
   OwnerId,
   ThreadId,
@@ -193,9 +196,12 @@ export interface RegisteredHook<K extends HookName = HookName> {
   readonly owner: string;
   readonly hook: K;
   readonly handler: HookHandler<K>;
+  readonly failPolicy: ExtensionHookFailPolicy;
+  readonly timeoutMs?: number;
 }
 
-const DEFAULT_HOOK_TIMEOUT_MS = 5_000;
+export const DEFAULT_HOOK_TIMEOUT_MS = 5_000;
+export const HOOK_CIRCUIT_BREAKER_THRESHOLD = 5;
 
 export function classifyTurnError(message?: string): TurnErrorCategory {
   if (!message) return "unknown";
@@ -249,21 +255,68 @@ export async function runWithTimeout<T>(
   }
 }
 
+interface MutableHookHealth {
+  owner: string;
+  failures: number;
+  consecutiveFailures: number;
+  tripped: boolean;
+  trippedAt?: string;
+  lastError?: string;
+  lastErrorAt?: string;
+  lastHook?: string;
+}
+
+export type HookExecutionOutcome<T> =
+  | { readonly ok: true; readonly skipped: false; readonly decision: T }
+  | {
+      readonly ok: false;
+      readonly skipped: true;
+      readonly decision: undefined;
+      readonly reason: "circuit_open" | "isolated_error";
+      readonly error?: string;
+      readonly trippedNow?: boolean;
+    };
+
 export class HookRegistry {
   readonly #hooks = new Map<HookName, RegisteredHook[]>();
+  readonly #health = new Map<string, MutableHookHealth>();
   readonly #timeoutMs: number;
+  readonly #circuitThreshold: number;
+  #onCircuitTrip: ((health: ExtensionHookHealth) => void) | undefined;
 
-  constructor(timeoutMs = DEFAULT_HOOK_TIMEOUT_MS) {
+  constructor(
+    timeoutMs = DEFAULT_HOOK_TIMEOUT_MS,
+    circuitThreshold = HOOK_CIRCUIT_BREAKER_THRESHOLD,
+  ) {
     this.#timeoutMs = timeoutMs;
+    this.#circuitThreshold = Math.max(1, circuitThreshold);
   }
 
-  register<K extends HookName>(hook: K, handler: HookHandler<K>, owner = "core"): () => void {
+  setOnCircuitTrip(listener: ((health: ExtensionHookHealth) => void) | undefined): void {
+    this.#onCircuitTrip = listener;
+  }
+
+  register<K extends HookName>(
+    hook: K,
+    handler: HookHandler<K>,
+    owner = "core",
+    options?: ExtensionHookOptions,
+  ): () => void {
     let list = this.#hooks.get(hook);
     if (!list) {
       list = [];
       this.#hooks.set(hook, list);
     }
-    const entry: RegisteredHook<K> = { owner, hook, handler };
+    const failPolicy: ExtensionHookFailPolicy = options?.failPolicy ?? "closed";
+    const entry: RegisteredHook<K> = {
+      owner,
+      hook,
+      handler,
+      failPolicy,
+      ...(options?.timeoutMs !== undefined && options.timeoutMs > 0
+        ? { timeoutMs: Math.min(options.timeoutMs, 30_000) }
+        : {}),
+    };
     list.push(entry as unknown as RegisteredHook);
     return () => {
       const current = this.#hooks.get(hook);
@@ -285,5 +338,114 @@ export class HookRegistry {
 
   timeoutMs(): number {
     return this.#timeoutMs;
+  }
+
+  isTripped(owner: string): boolean {
+    return this.#health.get(owner)?.tripped === true;
+  }
+
+  recordSuccess(owner: string): void {
+    const state = this.#health.get(owner);
+    if (!state) return;
+    if (!state.tripped && state.consecutiveFailures > 0) {
+      state.consecutiveFailures = 0;
+    }
+  }
+
+  recordFailure(
+    owner: string,
+    hook: HookName,
+    err: unknown,
+  ): { readonly trippedNow: boolean; readonly health: ExtensionHookHealth } {
+    const now = new Date().toISOString();
+    const message = err instanceof Error ? err.message : String(err);
+    let state = this.#health.get(owner);
+    if (!state) {
+      state = {
+        owner,
+        failures: 0,
+        consecutiveFailures: 0,
+        tripped: false,
+      };
+      this.#health.set(owner, state);
+    }
+    state.failures += 1;
+    state.consecutiveFailures += 1;
+    state.lastError = message;
+    state.lastErrorAt = now;
+    state.lastHook = hook;
+
+    let trippedNow = false;
+    if (!state.tripped && state.consecutiveFailures >= this.#circuitThreshold) {
+      state.tripped = true;
+      state.trippedAt = now;
+      trippedNow = true;
+    }
+    const snapshot: ExtensionHookHealth = Object.freeze({ ...state });
+    if (trippedNow && this.#onCircuitTrip) {
+      try {
+        this.#onCircuitTrip(snapshot);
+      } catch (cbErr) {
+        console.warn(
+          `[hooks] circuit-trip listener failed for '${owner}':`,
+          cbErr instanceof Error ? cbErr.message : String(cbErr),
+        );
+      }
+    }
+    return { trippedNow, health: snapshot };
+  }
+
+  resetHealth(owner: string): void {
+    this.#health.delete(owner);
+  }
+
+  getHealth(owner: string): ExtensionHookHealth | undefined {
+    const state = this.#health.get(owner);
+    return state ? Object.freeze({ ...state }) : undefined;
+  }
+
+  listHealth(): ExtensionHookHealth[] {
+    return Array.from(this.#health.values(), (s) => Object.freeze({ ...s }));
+  }
+
+  /**
+   * Executes a single registered hook with timeout, circuit-breaker gating,
+   * and explicit fail-open vs fail-closed error handling.
+   */
+  async execute<K extends HookName>(
+    entry: RegisteredHook<K>,
+    context: HookSignatures[K]["context"],
+    overridePolicy?: ExtensionHookFailPolicy,
+  ): Promise<HookExecutionOutcome<HookSignatures[K]["decision"]>> {
+    const policy = overridePolicy ?? entry.failPolicy;
+    if (policy === "open" && this.isTripped(entry.owner)) {
+      return { ok: false, skipped: true, decision: undefined, reason: "circuit_open" };
+    }
+    const timeout = entry.timeoutMs ?? this.#timeoutMs;
+    try {
+      const decision = await runWithTimeout(
+        entry.handler(context),
+        timeout,
+        `${entry.hook}:${entry.owner}`,
+      );
+      this.recordSuccess(entry.owner);
+      return { ok: true, skipped: false, decision };
+    } catch (err) {
+      const { trippedNow, health } = this.recordFailure(entry.owner, entry.hook, err);
+      if (policy === "closed") {
+        throw err;
+      }
+      console.warn(
+        `[hooks] isolated ${entry.hook} failure (${entry.owner}, consecutive=${health.consecutiveFailures}${trippedNow ? ", CIRCUIT TRIPPED" : ""}): ${health.lastError}`,
+      );
+      return {
+        ok: false,
+        skipped: true,
+        decision: undefined,
+        reason: "isolated_error",
+        ...(health.lastError !== undefined ? { error: health.lastError } : {}),
+        trippedNow,
+      };
+    }
   }
 }

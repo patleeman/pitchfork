@@ -855,3 +855,107 @@ export interface ExtensionAttentionApi {
   resolve(id: string, input?: ExtensionAttentionResolveInput): Promise<AttentionItem>;
   ack(id: string): Promise<AttentionItem>;
 }
+
+export type ExtensionHookFailPolicy = "open" | "closed";
+
+export interface ExtensionHookOptions {
+  readonly failPolicy?: ExtensionHookFailPolicy;
+  readonly timeoutMs?: number;
+}
+
+export interface ExtensionHookHealth {
+  readonly owner: string;
+  readonly failures: number;
+  readonly consecutiveFailures: number;
+  readonly tripped: boolean;
+  readonly trippedAt?: string;
+  readonly lastError?: string;
+  readonly lastErrorAt?: string;
+  readonly lastHook?: string;
+}
+
+export interface ExtensionAiStatus {
+  readonly ok: boolean;
+  readonly model?: string;
+  readonly error?: string;
+}
+
+export interface ExtensionAiCompleteRequest {
+  readonly prompt: string;
+  readonly system?: string;
+  readonly maxTokens?: number;
+  readonly signal?: AbortSignal;
+}
+
+export interface ExtensionAiCompleteResponse {
+  readonly text: string;
+  readonly model?: string;
+}
+
+export interface ExtensionAiTranscribeRequest {
+  readonly audioBase64: string;
+  readonly mimeType: string;
+  readonly language?: string;
+  readonly signal?: AbortSignal;
+}
+
+export interface ExtensionAiTranscribeResponse {
+  readonly text: string;
+  readonly model?: string;
+}
+
+export interface ExtensionAiService {
+  readonly id: string;
+  readonly displayName: string;
+  readonly description?: string;
+  complete?(req: ExtensionAiCompleteRequest): Promise<ExtensionAiCompleteResponse>;
+  transcribe?(req: ExtensionAiTranscribeRequest): Promise<ExtensionAiTranscribeResponse>;
+  status?(): Promise<ExtensionAiStatus>;
+}
+
+export interface ExtensionNetFetchInit {
+  readonly method?: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly body?: string;
+  readonly timeoutMs?: number;
+  readonly maxBytes?: number;
+}
+
+export interface ExtensionNetFetchResponse {
+  readonly ok: boolean;
+  readonly status: number;
+  readonly statusText: string;
+  readonly url: string;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body: string;
+  readonly truncated: boolean;
+}
+
+export interface ExtensionNetApi {
+  fetch(url: string, init?: ExtensionNetFetchInit): Promise<ExtensionNetFetchResponse>;
+}
+
+export interface ExtensionThemeVariantTokens {
+  readonly canvas: string;
+  readonly surface: string;
+  readonly ink: string;
+  readonly muted: string;
+  readonly border: string;
+  readonly accent: string;
+  readonly accentInk: string;
+  readonly selection?: string;
+  readonly error?: string;
+  readonly warning?: string;
+  readonly success?: string;
+}
+
+export interface ExtensionThemePack {
+  readonly id: string;
+  readonly fullId: string;
+  readonly extensionId: string;
+  readonly name: string;
+  readonly variants: {
+    readonly light?: ExtensionThemeVariantTokens;
+    readonly dark?: ExtensionThemeVariantTokens;
+  };
+}

@@ -2,7 +2,16 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import type { PitchforkExtensionManifest } from "@pitchfork/core";
+import type { ExtensionThemePack, PitchforkExtensionManifest } from "@pitchfork/core";
+import {
+  compareSemver,
+  getHostPitchforkVersion,
+  type ValidatedSkillFile,
+  validateConfigSchemaDefinition,
+  validateExtensionIcons,
+  validateExtensionSkills,
+  validateExtensionThemes,
+} from "./extension-assets.js";
 import type { ExtensionHost, PitchforkExtension } from "./extensions.js";
 
 /** Canonical capabilities plus accepted short aliases (normalized at load time). */
@@ -367,8 +376,16 @@ export function parsePitchforkManifest(input: string | unknown): PitchforkExtens
       }
     }
   }
-  if (raw.configSchema !== undefined && !isRecord(raw.configSchema)) {
-    errors.push("configSchema must be an object");
+  if (raw.configSchema !== undefined) {
+    if (!isRecord(raw.configSchema)) {
+      errors.push("configSchema must be an object");
+    } else {
+      try {
+        validateConfigSchemaDefinition(raw.configSchema);
+      } catch (err) {
+        errors.push(err instanceof Error ? err.message : String(err));
+      }
+    }
   }
   if (raw.marketplace !== undefined && !isRecord(raw.marketplace)) {
     errors.push("marketplace must be an object");
@@ -446,6 +463,7 @@ export function resolveWithinExtensionDir(baseDir: string, rel: string): string 
 export function validateManifestPaths(manifest: PitchforkExtensionManifest, dir: string): void {
   if (manifest.entry) resolveWithinExtensionDir(dir, manifest.entry);
   for (const p of manifest.contributes?.panels ?? []) resolveWithinExtensionDir(dir, p.asset);
+  for (const s of manifest.skills ?? []) resolveWithinExtensionDir(dir, s);
   for (const t of manifest.themes ?? []) resolveWithinExtensionDir(dir, t.tokens);
   for (const iconPath of Object.values(manifest.icons ?? {})) {
     resolveWithinExtensionDir(dir, iconPath);
@@ -761,6 +779,9 @@ export interface PreparedManifestExtension {
   readonly extensionDir: string;
   readonly capabilities: readonly string[];
   readonly contributionIndex: ContributionIndex;
+  readonly validatedSkillFiles: readonly ValidatedSkillFile[];
+  readonly validatedIcons: ReadonlyMap<string, Buffer>;
+  readonly validatedThemes: readonly ExtensionThemePack[];
 }
 
 export async function prepareManifestExtensionDir(
@@ -771,6 +792,7 @@ export async function prepareManifestExtensionDir(
     readonly autoApprove?: boolean;
     readonly contributionIndex?: ContributionIndex;
     readonly replacingId?: string;
+    readonly hostVersion?: string;
   } = {},
 ): Promise<
   | PreparedManifestExtension
@@ -782,6 +804,16 @@ export async function prepareManifestExtensionDir(
     throw new ManifestError(`pitchfork.json must be a regular file in '${manifestFile}'`);
   }
   const manifest = parsePitchforkManifest(fs.readFileSync(realManifest, "utf8"));
+
+  // Enforce minPitchforkVersion strictly BEFORE any import().
+  if (manifest.minPitchforkVersion) {
+    const hostVersion = options.hostVersion ?? getHostPitchforkVersion();
+    if (compareSemver(hostVersion, manifest.minPitchforkVersion) < 0) {
+      throw new ManifestError(
+        `extension '${manifest.id}' requires Pitchfork >= ${manifest.minPitchforkVersion} (current host: ${hostVersion})`,
+      );
+    }
+  }
 
   // Fail closed on registry disabled / unapproved / capability escalation BEFORE any import().
   const reg = registry.find((e) => e.id === manifest.id);
@@ -838,6 +870,27 @@ export async function prepareManifestExtensionDir(
   const idx = options.contributionIndex ?? buildContributionIndex(host, options.replacingId);
   checkManifestContributionConflicts(manifest, idx);
 
+  // Validate bundled skills (vetted + O_NOFOLLOW), icons (SVG reject-only sanitizer),
+  // and themes (OKLCH/Hex + WCAG 4.5:1 contrast floor + `themes:register` capability) BEFORE import().
+  const realDir = fs.realpathSync(dir);
+  const canonicalCaps = new Set(requestedCaps.map(canonicalizeCapability));
+  const validatedSkillFiles =
+    manifest.skills && manifest.skills.length > 0
+      ? validateExtensionSkills(realDir, manifest.skills).skillFiles
+      : [];
+  const validatedIcons = manifest.icons
+    ? validateExtensionIcons(realDir, manifest.icons)
+    : new Map<string, Buffer>();
+  let validatedThemes: ExtensionThemePack[] = [];
+  if (manifest.themes && manifest.themes.length > 0) {
+    if (!canonicalCaps.has("themes:register")) {
+      throw new ManifestError(
+        `extension '${manifest.id}' declares themes without 'themes:register' capability`,
+      );
+    }
+    validatedThemes = validateExtensionThemes(realDir, manifest.id, manifest.themes);
+  }
+
   // Only after every check passes may the module be imported and executed.
   const cacheBust = `?reload=${Date.now()}-${++manifestReloadCounter}`;
   const mod = (await import(`${pathToFileURL(entryFile).href}${cacheBust}`)) as {
@@ -854,9 +907,12 @@ export async function prepareManifestExtensionDir(
     id: manifest.id,
     manifest,
     extension: ext,
-    extensionDir: fs.realpathSync(dir),
+    extensionDir: realDir,
     capabilities: requestedCaps,
     contributionIndex: idx,
+    validatedSkillFiles,
+    validatedIcons,
+    validatedThemes,
   };
 }
 
@@ -864,7 +920,11 @@ export async function loadManifestExtensionDir(
   host: ExtensionHost,
   dir: string,
   registry: readonly ExtensionRegistryEntry[],
-  options: { readonly autoApprove?: boolean; readonly contributionIndex?: ContributionIndex } = {},
+  options: {
+    readonly autoApprove?: boolean;
+    readonly contributionIndex?: ContributionIndex;
+    readonly hostVersion?: string;
+  } = {},
 ): Promise<{
   readonly status: "loaded" | "skipped";
   readonly id: string;
@@ -879,6 +939,12 @@ export async function loadManifestExtensionDir(
     trusted: false,
     extensionDir: prepared.extensionDir,
     capabilities: prepared.capabilities,
+    ...(prepared.manifest.configSchema ? { configSchema: prepared.manifest.configSchema } : {}),
+    ...(prepared.validatedSkillFiles.length > 0
+      ? { bundledSkillFiles: prepared.validatedSkillFiles }
+      : {}),
+    ...(prepared.validatedIcons.size > 0 ? { bundledIcons: prepared.validatedIcons } : {}),
+    ...(prepared.validatedThemes.length > 0 ? { bundledThemes: prepared.validatedThemes } : {}),
   });
   recordManifestContributions(prepared.manifest, prepared.contributionIndex);
   return { status: "loaded", id: prepared.id };

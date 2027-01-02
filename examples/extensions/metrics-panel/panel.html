@@ -23,19 +23,51 @@
     }
   }
   body { margin: 0; padding: 16px; background: var(--bg); color: var(--text); font-family: system-ui, sans-serif; }
-  h1 { font-size: 15px; letter-spacing: 0.01em; margin: 0 0 12px; }
+  .head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+  h1 { font-size: 15px; letter-spacing: 0.01em; margin: 0; }
+  .status { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
   table { border-collapse: collapse; width: 100%; }
   th, td { border: 1px solid var(--border); padding: 8px; text-align: left; }
   th { color: var(--muted); font-weight: 600; }
   td:last-child { color: var(--accent); font-variant-numeric: tabular-nums; }
+  .actions { display: flex; gap: 8px; margin-top: 12px; }
+  button { font: inherit; font-size: 12px; padding: 5px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); cursor: pointer; }
 </style>
 </head>
 <body>
-<h1>Metrics</h1>
+<div class="head">
+  <h1>Metrics</h1>
+  <span class="status" id="bridge-status">Static mode</span>
+</div>
 <table>
   <tr><th>Metric</th><th>Value</th></tr>
-  <tr><td>Extensions loaded</td><td>3</td></tr>
-  <tr><td>Mode</td><td>local</td></tr>
+  <tr><td>Extensions loaded</td><td id="ext-count">3</td></tr>
+  <tr><td>Theme mode</td><td id="theme-mode">local</td></tr>
 </table>
+<div class="actions">
+  <button type="button" id="refresh-btn">Sync via bridge</button>
+</div>
+<script>
+  (function () {
+    var statusEl = document.getElementById("bridge-status");
+    var modeEl = document.getElementById("theme-mode");
+    var pf = window.pitchfork;
+    if (!pf) return;
+    function sync() {
+      statusEl.textContent = pf.protocol;
+      pf.theme.get().then(function (info) {
+        if (info && info.mode) modeEl.textContent = info.mode;
+      }).catch(function () {
+        modeEl.textContent = "unavailable";
+      });
+    }
+    pf.onEvent("theme", function (info) {
+      if (info && info.mode) modeEl.textContent = info.mode;
+    });
+    pf.onEvent("update", sync);
+    document.getElementById("refresh-btn").addEventListener("click", sync);
+    sync();
+  })();
+</script>
 </body>
 </html>
