@@ -23,9 +23,10 @@ import {
   approveInstalledExtension,
   confirmCapabilitiesIfInteractive,
   discoverInstalledExtensions,
+  type ExtensionScaffoldTemplate,
+  formatExtensionReviewCard,
   initExtensionScaffold,
-  installLocalExtension,
-  loadManifestFromInstalledDir,
+  installLocalExtensionWithReview,
   runExtensionDoctor,
   setInstalledExtensionEnabled,
   uninstallExtension,
@@ -387,7 +388,7 @@ function printHelp(): void {
       "  fk --server <name> ...                          Target a saved server profile from servers.json",
       "  fk servers list | add <name> <url> [--token-file <path>] [--token-env <var>] [--use] | use <name-or-id> | remove <name-or-id>",
       "                                                  Manage saved daemon server profiles",
-      "  fk ext|extensions list | install <dir> [--approve] | enable <id> | disable <id> | approve <id> | uninstall <id> | doctor | init <id> [--dir <path>] | view | action | run | reload",
+      "  fk ext|extensions list | new <name> [--dir <path>] [--template tool|view|provider|full] [--force] | init <id> [--dir <path>] | install <dir> [--approve] | enable <id> | disable <id> | approve <id> | uninstall <id> | doctor | view | action | run | reload",
       "  fk accounts | automations | backup | comms | concurrency | git | hosts | keep-awake",
       "  fk mcp-servers | notify | onboard | pact | retries | routing | scheduled | secrets | skills",
       "  fk tailscale | tasks | topics | usage | workspaces       Built-in extension commands",
@@ -1650,32 +1651,67 @@ async function runCli(rawArgv: readonly string[]): Promise<void> {
 
     if (
       flags.server !== undefined &&
-      (sub === "init" || sub === "install" || sub === "uninstall" || sub === "doctor")
+      (sub === "new" ||
+        sub === "init" ||
+        sub === "install" ||
+        sub === "uninstall" ||
+        sub === "doctor")
     ) {
       throw new Error(
         `fk ext ${sub} operates on local files and cannot be used with --server '${flags.server}'`,
       );
     }
 
-    if (sub === "init") {
+    if (sub === "new" || sub === "init") {
       let id: string | undefined;
       let targetDir: string | undefined;
+      let template: ExtensionScaffoldTemplate = sub === "new" ? "tool" : "view";
+      let force = false;
+      const requireValue = (flagName: string, next: string | undefined): string => {
+        if (next === undefined || next.trim() === "" || next.startsWith("-")) {
+          throw new Error(`Missing value for ${flagName}`);
+        }
+        return next;
+      };
       for (let i = 1; i < extArgs.length; i++) {
         const a = extArgs[i]!;
-        if (a === "--dir" && extArgs[i + 1]) targetDir = extArgs[++i]!;
-        else if (a.startsWith("--dir=")) targetDir = a.slice("--dir=".length);
-        else if (!id) id = a;
+        if (a === "--dir") {
+          targetDir = requireValue("--dir", extArgs[++i]);
+        } else if (a.startsWith("--dir=")) {
+          targetDir = requireValue("--dir", a.slice("--dir=".length));
+        } else if (a === "--template") {
+          template = requireValue("--template", extArgs[++i]) as ExtensionScaffoldTemplate;
+        } else if (a.startsWith("--template=")) {
+          template = requireValue(
+            "--template",
+            a.slice("--template=".length),
+          ) as ExtensionScaffoldTemplate;
+        } else if (a === "--force") {
+          force = true;
+        } else if (a.startsWith("-")) {
+          throw new Error(`Unknown flag for fk ext ${sub}: '${a}'`);
+        } else if (!id) {
+          id = a;
+        } else {
+          throw new Error(`Unexpected argument for fk ext ${sub}: '${a}'`);
+        }
       }
-      if (!id) throw new Error("Usage: fk ext init <id> [--dir <path>]");
+      if (!id) {
+        throw new Error(
+          `Usage: fk ext ${sub} <id> [--dir <path>] [--template tool|view|provider|full] [--force]`,
+        );
+      }
       const scaffold = initExtensionScaffold({
         id,
+        template,
+        force,
         ...(targetDir !== undefined ? { targetDir } : {}),
       });
       if (flags.json) {
         process.stdout.write(`${JSON.stringify({ ok: true, ...scaffold }, null, 2)}\n`);
       } else {
         process.stdout.write(
-          `Scaffolded extension '${scaffold.id}' in ${scaffold.dir}\nFiles: ${scaffold.files.map((f) => path.basename(f)).join(", ")}\n`,
+          `Scaffolded ${scaffold.template} extension '${scaffold.id}' in ${scaffold.dir}\nFiles: ${scaffold.files.map((f) => path.relative(scaffold.dir, f)).join(", ")}\nNext: cd ${scaffold.dir} && node --test && fk ext install .\n`,
         );
       }
       return;
@@ -1687,26 +1723,34 @@ async function runCli(rawArgv: readonly string[]): Promise<void> {
       for (let i = 1; i < extArgs.length; i++) {
         const a = extArgs[i]!;
         if (a === "--approve") approveFlag = true;
+        else if (a.startsWith("-")) throw new Error(`Unknown flag for fk ext install: '${a}'`);
         else if (!sourceDir) sourceDir = a;
+        else throw new Error(`Unexpected argument for fk ext install: '${a}'`);
       }
       if (!sourceDir) throw new Error("Usage: fk ext install <local-dir> [--approve] [--json]");
-      let approve = approveFlag;
-      if (!approve && process.stdin.isTTY && process.stdout.isTTY) {
-        const previewManifest = loadManifestFromInstalledDir(sourceDir);
-        approve = await confirmCapabilitiesIfInteractive(
-          previewManifest.id,
-          previewManifest.capabilities ?? [],
-        );
-      }
-      const res = installLocalExtension({ dataDir: cfg.dataDir, sourceDir, approve });
+      const interactive = !approveFlag && Boolean(process.stdin.isTTY && process.stdout.isTTY);
+      const res = await installLocalExtensionWithReview({
+        dataDir: cfg.dataDir,
+        sourceDir,
+        approve: approveFlag,
+        ...(interactive
+          ? { confirmApprove: (review) => confirmCapabilitiesIfInteractive(review) }
+          : {}),
+      });
       const caps = res.manifest.capabilities ?? [];
       if (flags.json) {
         process.stdout.write(
-          `${JSON.stringify({ ok: true, id: res.id, version: res.manifest.version, installedDir: res.installedDir, capabilities: caps, approved: res.entry.approved, enabled: res.entry.enabled }, null, 2)}\n`,
+          `${JSON.stringify({ ok: true, id: res.id, version: res.manifest.version, installedDir: res.installedDir, capabilities: caps, approved: res.entry.approved, enabled: res.entry.enabled, digest: res.digest, review: res.review }, null, 2)}\n`,
         );
       } else {
+        if (!approveFlag && !interactive) {
+          process.stdout.write(`${formatExtensionReviewCard(res.review)}\n\n`);
+        }
+        const statusLine = res.entry.approved
+          ? `approved (${res.review.digestPrefix}...)`
+          : `unapproved (fail-closed; review above, then run 'fk ext approve ${res.id}' and 'fk ext reload')`;
         process.stdout.write(
-          `Installed '${res.id}' (${res.manifest.version}) -> ${res.installedDir}\nCapabilities: ${caps.length > 0 ? caps.join(", ") : "(none)"}\nStatus: ${res.entry.approved ? "approved" : "unapproved (fail-closed; run 'fk ext approve " + res.id + "' to allow loading)"}\n`,
+          `Installed '${res.id}' (${res.manifest.version}) -> ${res.installedDir}\nCapabilities: ${caps.length > 0 ? caps.join(", ") : "(none)"}\nStatus: ${statusLine}\n`,
         );
       }
       return;
@@ -2110,7 +2154,7 @@ async function runCli(rawArgv: readonly string[]): Promise<void> {
         return;
       }
       throw new Error(
-        "Usage: fk ext list | install <local-dir> [--approve] | enable <id> | disable <id> | approve <id> | uninstall <id> | doctor | init <id> [--dir <path>] | view <ext> <view> | action <ext> <action> [json] | run <ext> <cmd> [args...] | reload",
+        "Usage: fk ext list | new <name> [--dir <path>] [--template tool|view|provider|full] [--force] | init <id> [--dir <path>] | install <local-dir> [--approve] | enable <id> | disable <id> | approve <id> | uninstall <id> | doctor | view <ext> <view> | action <ext> <action> [json] | run <ext> <cmd> [args...] | reload",
       );
     }
 

@@ -20,8 +20,8 @@ import {
   buildSystemInstructions,
   buildWikiSkillDescriptors,
   listInstalledSkills,
-  parseSkillSlashInvocation,
   ProviderRegistry,
+  parseSkillSlashInvocation,
   syncWikiSkills,
 } from "@pitchfork/runtime";
 import { MockProviderAdapter } from "@pitchfork/runtime/testing";
@@ -252,7 +252,7 @@ describe("Built-in portable pitchfork skill", () => {
         summary?: string;
         items?: { id: string; badge?: string; label: string; detailMarkdown?: string }[];
       };
-      expect(viewPayload.summary).toBe("3 skill(s) (1 built-in, 1 wiki, 1 external)");
+      expect(viewPayload.summary).toBe("4 skill(s) (2 built-in, 1 wiki, 1 external)");
       expect(viewPayload.items?.find((i) => i.id === "builtin:pitchfork")).toMatchObject({
         badge: "builtin",
       });

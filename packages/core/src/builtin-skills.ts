@@ -146,6 +146,147 @@ export const PITCHFORK_SKILL_CONTENT = [
   "",
 ].join("\n");
 
+export const PITCHFORK_EXTENSION_AUTHORING_SKILL_SLUG = "pitchfork-extension-authoring";
+export const PITCHFORK_EXTENSION_AUTHORING_SKILL_TITLE = "Pitchfork Extension Authoring";
+export const PITCHFORK_EXTENSION_AUTHORING_SKILL_DESCRIPTION =
+  "Create, scaffold, test, install, approve, and reload Pitchfork extensions with @pitchfork/sdk, pitchfork.json manifests, minimal capabilities, and fk ext commands.";
+
+export const PITCHFORK_EXTENSION_AUTHORING_SKILL_BODY = `# Pitchfork Extension Authoring
+
+Build Pitchfork extensions to add MCP tools, CLI commands, HTTP routes, hooks, declarative views, sandboxed web panels, decision providers, or coding provider adapters.
+Always treat the live \`@pitchfork/sdk\` types and manifest parser in the installed Pitchfork version as the contract.
+
+## Quick Start
+
+1. Scaffold a new extension directory:
+   \`\`\`sh
+   fk ext new my-ext --template tool
+   \`\`\`
+   Supported templates: \`tool\`, \`view\`, \`provider\`, and \`full\`.
+   Extension IDs must be lowercase alphanumeric/kebab (\`^[a-z0-9][a-z0-9_-]{0,47}$\`), with no spaces, uppercase letters, or path separators.
+2. Run the generated unit tests:
+   \`\`\`sh
+   node --test
+   \`\`\`
+3. Install locally (stays unapproved and fail-closed on non-TTY shells):
+   \`\`\`sh
+   fk ext install ./my-ext
+   \`\`\`
+4. Review the Permission & Capability Review Card, then explicitly approve and reload:
+   \`\`\`sh
+   fk ext approve my-ext
+   fk ext enable my-ext
+   fk ext reload
+   fk ext doctor
+   \`\`\`
+
+## Project Layout
+
+- \`pitchfork.json\`: Manifest declaring \`id\`, \`name\`, \`version\` (strict semver), \`description\`, \`entry\`, \`capabilities\`, and optional \`contributes\`.
+- \`index.mjs\`: ESM entry exporting a default extension object (\`{ id, name, version, description, setup(api) }\`). Standalone \`.mjs\` extensions use JSDoc \`@type {import("@pitchfork/sdk").ExtensionDefinition}\` with no build step. Compiled TypeScript packages may import \`defineExtension\`, \`defineCommand\`, \`defineDecisionProvider\`, and \`defineRpcContract\` from \`@pitchfork/sdk\`.
+- \`package.json\`: Declares \`"type": "module"\` and a \`test\` script.
+- \`test/extension.test.mjs\`: Runnable \`node:test\` starter suite.
+- \`README.md\`: Local install, approve, reload, and test instructions.
+
+Declare only manifest fields and \`contributes\` entries that your extension implements. Keep every referenced path relative and inside the extension directory (no \`..\`, absolute paths, backslashes, or symlinks).
+
+## Minimal Capabilities
+
+Request only the capabilities your code calls. The host enforces capabilities at runtime and pauses loading with HTTP \`409 Conflict\` if an update escalates beyond the approved set.
+
+| Capability | Allows |
+| :--- | :--- |
+| \`tools:mcp\` | \`api.registerTool\`, \`api.unregisterTool\` |
+| \`hooks:runtime\` | \`api.onHook\`, \`api.recheckHook\`, \`api.onEvent\` |
+| \`attention:write\` | \`api.attention.create/list/resolve/ack\` |
+| \`secrets:request\` | Creating \`kind: "secret"\` attention items (requires \`attention:write\` too) |
+| \`sqlite:local\` | \`api.openSqlite(name)\` WAL database under \`<dataDir>/ext/<id>/<name>.db\` |
+| \`settings:own\` | \`api.settings.define/get/update/onChange\` |
+| \`routes:private\` | \`api.registerRoute\` with \`public: false\` (default) |
+| \`routes:public\` | Unauthenticated routes (\`public: true\`; must be declared explicitly) |
+| \`services:background\` | \`api.registerService({ start, stop })\` |
+| \`providers:register\` | Reserved for coding harness adapters (available on the daemon runtime API; not yet exported on \`@pitchfork/sdk\`) |
+| \`decision:register\` | \`api.registerDecisionProvider(provider)\` |
+| \`ai:register\` | Reserved capability for AI model registrations |
+| \`ui:slots\` | Declarative views, actions, commands, CLI commands, and \`api.emitUpdate\` |
+| \`ui:web-panel\` | Sandboxed Tier-B HTML panels via \`api.registerPanel\` |
+| \`themes:register\` | Theme definitions declared in \`pitchfork.json\` |
+| \`network:outbound\` | Declared intent for outbound network requests |
+
+The short alias \`routes\` maps only to \`routes:private\`, never \`routes:public\`. Prefer canonical colon-separated names in every manifest.
+
+## Extension API in \`setup(api)\`
+
+External extensions receive a sandboxed, capability-scoped \`api\` (never daemon internals, token minting, or global registries):
+
+- **MCP tools (\`tools:mcp\`):**
+  Call \`api.registerTool({ name, description, supervisorOnly, inputSchema }, async (_claims, args) => result)\`.
+  Always set \`supervisorOnly\` explicitly as a boolean. Return bounded JSON-serializable payloads.
+- **Declarative Tier-A views & actions (\`ui:slots\`):**
+  Call \`api.registerView({ id, title, description, kind }, render)\` where \`kind\` is \`kv\`, \`table\`, \`list_detail\`, or \`markdown\`.
+  Register interactive handlers with \`api.registerAction(actionId, async (payload) => ({ ok, message, refresh }))\`.
+  Notify connected clients after state changes with \`api.emitUpdate(viewId?)\`.
+- **Sandboxed Tier-B web panels (\`ui:web-panel\`):**
+  Call \`api.registerPanel({ id, title, asset, fallbackViewId })\`. Panels render in an opaque-origin sandboxed iframe with strict CSP and no network access (\`connect-src 'none'\`).
+- **Commands (\`ui:slots\`):**
+  Call \`api.registerCommand({ name, description, usage }, async (args) => ({ ok, output }))\` or \`api.registerCliCommand({ name, description, usage, run })\`. Invoke via \`fk ext run <ext> <cmd> [args...]\`.
+- **HTTP routes (\`routes:private\` or \`routes:public\`):**
+  Call \`api.registerRoute({ method, path, public, handler })\`. Routes mount at \`/ext/<id>/<path>\`. Validate request input at the boundary and keep routes private unless public access is strictly required.
+- **Settings (\`settings:own\`):**
+  Call \`api.settings.define(fields, description)\`, \`get()\`, \`update(patch)\`, and \`onChange(listener)\`. Keep secret settings out of view payloads and logs.
+- **SQLite (\`sqlite:local\`):**
+  Call \`api.openSqlite("state")\` for an isolated WAL database. Use alphanumeric/underscore/hyphen names (max 64 chars).
+- **Attention (\`attention:write\`):**
+  Call \`api.attention.create/list/resolve/ack\` for extension-owned items. Untrusted extensions cannot create \`approval\` items, set \`injectThreads: true\`, or pass \`approvalId\`, \`legacyRef\`, \`threadId\`, or \`segmentId\`.
+- **Decision providers (\`decision:register\`):**
+  Call the \`ExtensionApi\` method \`api.registerDecisionProvider({ id, displayName, description, capabilities, decide, health })\`. Use the top-level \`defineDecisionProvider\` helper exported from \`@pitchfork/sdk\` in compiled SDK packages.
+- **Coding harness providers (\`providers:register\`):**
+  \`@pitchfork/sdk\`'s \`ExtensionApi\` currently includes \`registerDecisionProvider\` (not \`registerProvider\`), and its top-level helper export is \`defineDecisionProvider\`. Full \`ProviderAdapter\` registration exists only on the daemon host runtime interface (\`@pitchfork/runtime\`). Check the installed \`@pitchfork/sdk\` declarations before authoring a coding harness extension.
+- **Background services (\`services:background\`):**
+  Call \`api.registerService({ start, stop })\`. Dispose every timer, listener, and handle cleanly in \`stop()\`.
+- **Hooks & events (\`hooks:runtime\`):**
+  Register with \`api.onHook(hook, handler)\` (supported hooks: \`turn.before_dispatch\`, \`turn.after_finish\`, \`thread.before_fork\`, \`thread.before_land\`, \`thread.after_seal\`, \`hydration.extend\`, \`tool.before_call\`), call \`api.recheckHook("turn.before_dispatch")\`, or subscribe with \`api.onEvent(listener)\`.
+
+## Testing
+
+- Use the scaffolded \`test/extension.test.mjs\` with \`node --test\` for fast zero-dependency checks.
+- For TypeScript or bundled packages, import \`createFakeExtensionApi\` from \`@pitchfork/sdk/testing\` to assert registrations, settings updates, and attention scoping without starting a daemon.
+- Before claiming an extension works live, install it in an isolated data directory, verify it stays unapproved until approved, approve it, reload, invoke the registered surface, and check \`fk ext doctor\`.
+
+## Security, Approval & Content-Digest Rules
+
+- **Fail-closed installation:** \`fk ext install <dir>\` copies files safely (rejecting symlinks and non-regular files) and leaves the extension unapproved unless a human explicitly confirms \`[y/N]\` on an interactive TTY or explicitly passes \`--approve\`. On non-TTY shells (including agent runs), never bypass approval or pass \`--approve\` without explicit user consent.
+- **Review card:** Read the sanitized Permission & Capability Review Card fields printed before approval: \`ID\`, \`Version\`, \`Entry\`, \`SHA-256\` digest prefix, \`Capabilities\`, non-empty declared manifest sections (\`Commands\`, \`Views\`, \`Panels\`, \`Hooks\`, \`Providers\`, \`Decision\`, \`Tabs\`, \`Slots\`, \`Themes\`), plus capability notes for \`Tools\`, \`Routes\`, and sensitive capabilities. Interactive approval stages files first and binds approval strictly to the reviewed staged digest.
+- **Whole-directory SHA-256 binding:** Approval binds to the extension version and a SHA-256 digest across \`pitchfork.json\`, the entry file, and every local file in the extension directory (skipping only \`.git\` and \`node_modules\`).
+- **Mutation invalidates approval:** Editing any file inside an installed extension directory invalidates its approval. Loading blocks with a content hash mismatch until you re-review and run \`fk ext approve <id>\`.
+- **Capability escalation:** Adding a capability not in the approved set pauses loading with HTTP \`409 Conflict\` until you re-approve.
+- **Boundary validation:** Treat all tool arguments, HTTP bodies, action payloads, and persisted data as untrusted input. Return bounded outputs and never log secret values.
+
+## Reloading & Troubleshooting
+
+- \`fk ext list [--json]\`: Inspect installed extensions, approval state, and errors.
+- \`fk ext doctor [--json]\`: Audit manifests, symlink containment, registry integrity, and approval mismatches.
+- \`fk ext reload\`: Reload external extensions inside the running daemon without restarting it.
+- \`fk ext view <ext> <view>\` / \`fk ext action <ext> <action> [json]\` / \`fk ext run <ext> <cmd> [args...]\`: Smoke-test views, actions, and commands.
+- \`fk ext uninstall <id>\`: Remove an installed extension safely.
+
+## Skill Precedence
+
+1. User wiki override at \`/skills/pitchfork-extension-authoring.md\` (highest precedence).
+2. This built-in \`pitchfork-extension-authoring\` skill.
+3. Extra skill directories configured in \`extensions.skills.extraDirs\`.
+`;
+
+export const PITCHFORK_EXTENSION_AUTHORING_SKILL_CONTENT = [
+  "---",
+  `name: ${PITCHFORK_EXTENSION_AUTHORING_SKILL_SLUG}`,
+  `description: ${JSON.stringify(PITCHFORK_EXTENSION_AUTHORING_SKILL_DESCRIPTION)}`,
+  "---",
+  "",
+  PITCHFORK_EXTENSION_AUTHORING_SKILL_BODY.trim(),
+  "",
+].join("\n");
+
 export const BUILTIN_SKILLS: readonly BuiltinSkillDefinition[] = [
   {
     slug: PITCHFORK_SKILL_SLUG,
@@ -154,5 +295,13 @@ export const BUILTIN_SKILLS: readonly BuiltinSkillDefinition[] = [
     body: PITCHFORK_SKILL_BODY.trim(),
     content: PITCHFORK_SKILL_CONTENT,
     sourcePath: `builtin:${PITCHFORK_SKILL_SLUG}`,
+  },
+  {
+    slug: PITCHFORK_EXTENSION_AUTHORING_SKILL_SLUG,
+    title: PITCHFORK_EXTENSION_AUTHORING_SKILL_TITLE,
+    description: PITCHFORK_EXTENSION_AUTHORING_SKILL_DESCRIPTION,
+    body: PITCHFORK_EXTENSION_AUTHORING_SKILL_BODY.trim(),
+    content: PITCHFORK_EXTENSION_AUTHORING_SKILL_CONTENT,
+    sourcePath: `builtin:${PITCHFORK_EXTENSION_AUTHORING_SKILL_SLUG}`,
   },
 ];

@@ -335,17 +335,255 @@ export function discoverInstalledExtensions(dataDir: string): {
   };
 }
 
+export type ExtensionScaffoldTemplate = "tool" | "view" | "provider" | "full";
+
+export const VALID_SCAFFOLD_TEMPLATES: readonly ExtensionScaffoldTemplate[] = [
+  "tool",
+  "view",
+  "provider",
+  "full",
+];
+
+const SENSITIVE_CAPABILITIES = new Set([
+  "routes:public",
+  "network:outbound",
+  "secrets:request",
+  "hooks:runtime",
+  "providers:register",
+  "tools:mcp",
+]);
+
+const RESERVED_EXTENSION_IDS = new Set([
+  "constructor",
+  "prototype",
+  "__proto__",
+  "con",
+  "prn",
+  "aux",
+  "nul",
+  "com1",
+  "com2",
+  "com3",
+  "com4",
+  "com5",
+  "com6",
+  "com7",
+  "com8",
+  "com9",
+  "lpt1",
+  "lpt2",
+  "lpt3",
+  "lpt4",
+  "lpt5",
+  "lpt6",
+  "lpt7",
+  "lpt8",
+  "lpt9",
+]);
+
+function isForbiddenTerminalCodePoint(code: number): boolean {
+  return (
+    (code >= 0x0000 && code <= 0x001f) ||
+    (code >= 0x007f && code <= 0x009f) ||
+    code === 0x061c ||
+    code === 0x200e ||
+    code === 0x200f ||
+    (code >= 0x202a && code <= 0x202e) ||
+    (code >= 0x2066 && code <= 0x2069)
+  );
+}
+
+/**
+ * Strip ANSI/OSC terminal escapes and visibly escape C0, C1, and Unicode bidi/formatting
+ * controls so untrusted manifest fields cannot spoof terminal output.
+ */
+export function sanitizeTerminalText(raw: string): string {
+  let out = "";
+  let i = 0;
+  while (i < raw.length) {
+    const code = raw.charCodeAt(i);
+    // Strip OSC sequences: ESC ] ... (BEL | ST | ESC \) or C1 OSC (0x9d) ... (BEL | ST | ESC \).
+    if ((code === 0x1b && raw.charCodeAt(i + 1) === 0x5d) || code === 0x9d) {
+      i += code === 0x1b ? 2 : 1;
+      while (i < raw.length) {
+        const c = raw.charCodeAt(i);
+        if (c === 0x07 || c === 0x9c) {
+          i += 1;
+          break;
+        }
+        if (c === 0x1b && raw.charCodeAt(i + 1) === 0x5c) {
+          i += 2;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    // Strip CSI sequences: ESC [ ... final-byte or C1 CSI (0x9b) ... final-byte.
+    if ((code === 0x1b && raw.charCodeAt(i + 1) === 0x5b) || code === 0x9b) {
+      i += code === 0x1b ? 2 : 1;
+      while (i < raw.length) {
+        const c = raw.charCodeAt(i);
+        if (c >= 0x40 && c <= 0x7e) {
+          i += 1;
+          break;
+        }
+        if (c < 0x20 || c > 0x3f) {
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (isForbiddenTerminalCodePoint(code)) {
+      out += `\\u${code.toString(16).padStart(4, "0")}`;
+      i += 1;
+      continue;
+    }
+    out += raw[i]!;
+    i += 1;
+  }
+  return out;
+}
+
+function assertNoSymlinkFileOrDir(filePath: string, expectedKind: "file" | "directory"): void {
+  if (!isPresentOrSymlink(filePath)) return;
+  const st = fs.lstatSync(filePath);
+  if (st.isSymbolicLink()) {
+    throw new ManifestError(`Refusing to follow symlink at '${filePath}'`);
+  }
+  if (expectedKind === "directory" && !st.isDirectory()) {
+    throw new ManifestError(`Target path is not a regular directory: '${filePath}'`);
+  }
+  if (expectedKind === "file" && !st.isFile()) {
+    throw new ManifestError(`Target path is not a regular file: '${filePath}'`);
+  }
+}
+
+function writeFileNoFollow(filePath: string, content: string): void {
+  assertNoSymlinkFileOrDir(filePath, "file");
+  const noFollow = fs.constants.O_NOFOLLOW ?? 0;
+  const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | noFollow;
+  const fd = fs.openSync(filePath, flags, 0o644);
+  try {
+    fs.writeFileSync(fd, content, "utf8");
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+export interface ExtensionReviewSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly version: string;
+  readonly description: string;
+  readonly entry: string;
+  readonly digest: string;
+  readonly digestPrefix: string;
+  readonly capabilities: readonly string[];
+  readonly sensitiveCapabilities: readonly string[];
+  readonly commands: readonly string[];
+  readonly views: readonly string[];
+  readonly panels: readonly string[];
+  readonly hooks: readonly string[];
+  readonly providers: readonly string[];
+  readonly decisionProviders: readonly string[];
+  readonly slots: readonly string[];
+  readonly workbenchTabs: readonly string[];
+  readonly themes: readonly string[];
+}
+
+export function buildExtensionReviewSummary(
+  manifest: PitchforkExtensionManifest,
+  dir: string,
+  precomputedDigest?: string,
+): ExtensionReviewSummary {
+  const digest = precomputedDigest ?? computeExtensionDigest(dir, manifest);
+  const digestPrefix = digest.startsWith("sha256:") ? digest.slice(0, 19) : digest.slice(0, 12);
+  const capabilities = [...(manifest.capabilities ?? [])];
+  const sensitiveCapabilities = capabilities.filter((cap) =>
+    SENSITIVE_CAPABILITIES.has(canonicalizeCapability(cap)),
+  );
+  const contributes = manifest.contributes;
+  return {
+    id: manifest.id,
+    name: manifest.name,
+    version: manifest.version,
+    description: manifest.description,
+    entry: manifest.entry ?? "index.js",
+    digest,
+    digestPrefix,
+    capabilities,
+    sensitiveCapabilities,
+    commands: (contributes?.commands ?? []).map((c) => c.name),
+    views: (contributes?.views ?? []).map((v) => v.id),
+    panels: (contributes?.panels ?? []).map((p) => p.id),
+    hooks: [...(contributes?.hooks ?? [])],
+    providers: [...(contributes?.providers ?? [])],
+    decisionProviders: [...(contributes?.decisionProviders ?? [])],
+    slots: [...(contributes?.slots ?? [])],
+    workbenchTabs: (contributes?.workbenchTabs ?? []).map((t) => t.id),
+    themes: (manifest.themes ?? []).map((t) => t.id),
+  };
+}
+
+export function formatExtensionReviewCard(review: ExtensionReviewSummary): string {
+  const clean = sanitizeTerminalText;
+  const lines: string[] = [
+    "Permission & Capability Review",
+    `  ID:           ${clean(review.id)}`,
+    `  Version:      ${clean(review.version)}`,
+    `  Entry:        ${clean(review.entry)}`,
+    `  SHA-256:      ${clean(review.digestPrefix)}...`,
+    `  Capabilities: ${review.capabilities.length > 0 ? review.capabilities.map(clean).join(", ") : "(none)"}`,
+  ];
+  const addList = (label: string, items: readonly string[]) => {
+    if (items.length > 0) {
+      lines.push(`  ${label.padEnd(13)} ${items.map(clean).join(", ")}`);
+    }
+  };
+  addList("Commands:", review.commands);
+  addList("Views:", review.views);
+  addList("Panels:", review.panels);
+  addList("Hooks:", review.hooks);
+  addList("Providers:", review.providers);
+  addList("Decision:", review.decisionProviders);
+  addList("Tabs:", review.workbenchTabs);
+  addList("Slots:", review.slots);
+  addList("Themes:", review.themes);
+  if (review.capabilities.some((c) => canonicalizeCapability(c) === "tools:mcp")) {
+    lines.push("  Tools:        declared via setup(api) (MCP access enabled when approved)");
+  }
+  if (review.capabilities.some((c) => canonicalizeCapability(c) === "routes:public")) {
+    lines.push("  Routes:       may expose unauthenticated public HTTP routes under /ext/");
+  } else if (review.capabilities.some((c) => canonicalizeCapability(c) === "routes:private")) {
+    lines.push("  Routes:       private authenticated HTTP routes under /ext/");
+  }
+  if (review.sensitiveCapabilities.length > 0) {
+    lines.push(
+      `  Note:         requests sensitive capability(s): ${review.sensitiveCapabilities.map(clean).join(", ")}`,
+    );
+  }
+  return lines.join("\n");
+}
+
 export async function confirmCapabilitiesIfInteractive(
-  id: string,
-  capabilities: readonly string[],
+  idOrReview: string | ExtensionReviewSummary,
+  capabilities: readonly string[] = [],
 ): Promise<boolean> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) return false;
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   try {
-    const capsLabel = capabilities.length > 0 ? capabilities.join(", ") : "(none)";
-    const answer = await rl.question(
-      `Approve extension '${id}' with capabilities [${capsLabel}]? [y/N] `,
-    );
+    let promptText: string;
+    if (typeof idOrReview === "string") {
+      const capsLabel =
+        capabilities.length > 0 ? capabilities.map(sanitizeTerminalText).join(", ") : "(none)";
+      promptText = `Approve and enable extension '${sanitizeTerminalText(idOrReview)}' with capabilities [${capsLabel}]? [y/N] `;
+    } else {
+      process.stdout.write(`${formatExtensionReviewCard(idOrReview)}\n\n`);
+      promptText = "Approve and enable this extension now? [y/N] ";
+    }
+    const answer = await rl.question(promptText);
     const normalized = answer.trim().toLowerCase();
     return normalized === "y" || normalized === "yes";
   } finally {
@@ -353,18 +591,40 @@ export async function confirmCapabilitiesIfInteractive(
   }
 }
 
-export function installLocalExtension(options: {
-  readonly dataDir: string;
-  readonly sourceDir: string;
-  readonly approve: boolean;
-  readonly writeRegistry?: (dataDir: string, entries: readonly ExtensionRegistryEntry[]) => void;
-}): {
+interface StagedExtensionInstall {
+  readonly manifest: PitchforkExtensionManifest;
+  readonly realExtRoot: string;
+  readonly targetDir: string;
+  readonly stagingDir: string;
+  readonly backupDir: string;
+  readonly digest: string;
+  readonly review: ExtensionReviewSummary;
+}
+
+export interface InstallLocalExtensionResult {
   readonly id: string;
   readonly manifest: PitchforkExtensionManifest;
   readonly installedDir: string;
   readonly entry: ExtensionRegistryEntry;
-} {
-  const resolvedSource = path.resolve(options.sourceDir);
+  readonly digest: string;
+  readonly review: ExtensionReviewSummary;
+}
+
+function removeDirBestEffort(dir: string): void {
+  if (!isPresentOrSymlink(dir)) return;
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+  } catch (cleanupErr) {
+    if ((cleanupErr as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") {
+      console.warn(
+        `[extensions] Failed to remove temp dir '${dir}': ${cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr)}`,
+      );
+    }
+  }
+}
+
+function stageExtensionForInstall(dataDir: string, sourceDir: string): StagedExtensionInstall {
+  const resolvedSource = path.resolve(sourceDir);
   if (!fs.existsSync(resolvedSource)) {
     throw new ManifestError(`Extension source directory does not exist: '${resolvedSource}'`);
   }
@@ -382,9 +642,9 @@ export function installLocalExtension(options: {
     throw new ManifestError(`Invalid extension id '${manifest.id}'`);
   }
 
-  const realExtRoot = resolveExtensionsRootStrict(options.dataDir, { create: true });
+  const realExtRoot = resolveExtensionsRootStrict(dataDir, { create: true });
   // Validate registry.json strictly BEFORE mutating anything on disk.
-  const existingRegistry = readRegistry(options.dataDir);
+  readRegistry(dataDir);
   const targetDir = path.join(realExtRoot, manifest.id);
   if (!isInsideRealDir(realExtRoot, targetDir)) {
     throw new ManifestError(`Target extension directory escapes extensions root: '${manifest.id}'`);
@@ -404,65 +664,172 @@ export function installLocalExtension(options: {
   const suffix = `${process.pid}.${Date.now()}.${crypto.randomUUID()}`;
   const stagingDir = path.join(realExtRoot, `.install.tmp.${suffix}`);
   const backupDir = path.join(realExtRoot, `.backup.tmp.${suffix}`);
-  let movedOldToBackup = false;
-  let movedNewToTarget = false;
 
   try {
     copyDirectorySafely(realSourceDir, stagingDir, realSourceDir);
     // Re-validate manifest & every referenced path inside staging directory.
-    loadManifestFromInstalledDir(stagingDir, manifest.id);
+    const stagedManifest = loadManifestFromInstalledDir(stagingDir, manifest.id);
+    const digest = computeExtensionDigest(stagingDir, stagedManifest);
+    const review = buildExtensionReviewSummary(stagedManifest, stagingDir, digest);
+    return {
+      manifest: stagedManifest,
+      realExtRoot,
+      targetDir,
+      stagingDir,
+      backupDir,
+      digest,
+      review,
+    };
+  } catch (err) {
+    removeDirBestEffort(stagingDir);
+    throw err;
+  }
+}
 
-    if (isPresentOrSymlink(targetDir)) {
-      fs.renameSync(targetDir, backupDir);
+function commitStagedExtension(
+  staged: StagedExtensionInstall,
+  options: {
+    readonly dataDir: string;
+    readonly approve: boolean;
+    readonly expectedApprovedHash?: string;
+    readonly writeRegistry?: (dataDir: string, entries: readonly ExtensionRegistryEntry[]) => void;
+  },
+): InstallLocalExtensionResult {
+  let movedOldToBackup = false;
+  let movedNewToTarget = false;
+  try {
+    const verifiedManifest = loadManifestFromInstalledDir(staged.stagingDir, staged.manifest.id);
+    const verifiedDigest = computeExtensionDigest(staged.stagingDir, verifiedManifest);
+    if (verifiedDigest !== staged.digest) {
+      throw new ManifestError(
+        `Approval aborted: staged extension content changed during install (expected ${staged.digest}, got ${verifiedDigest})`,
+      );
+    }
+    if (options.approve && options.expectedApprovedHash !== undefined) {
+      if (verifiedDigest !== options.expectedApprovedHash) {
+        throw new ManifestError(
+          `Approval aborted: extension content digest changed after review (expected ${options.expectedApprovedHash}, got ${verifiedDigest})`,
+        );
+      }
+    }
+
+    // Re-read and re-validate registry.json right before committing so concurrent writes
+    // (approve/disable/install of other extensions) made during confirmation are preserved.
+    resolveExtensionsRootStrict(options.dataDir);
+    const latestRegistry = readRegistry(options.dataDir);
+
+    if (isPresentOrSymlink(staged.targetDir)) {
+      const targetLstat = fs.lstatSync(staged.targetDir);
+      if (targetLstat.isSymbolicLink() || !targetLstat.isDirectory()) {
+        throw new ManifestError(`Refusing to overwrite invalid target at '${staged.targetDir}'`);
+      }
+      fs.renameSync(staged.targetDir, staged.backupDir);
       movedOldToBackup = true;
     }
-    fs.renameSync(stagingDir, targetDir);
+    fs.renameSync(staged.stagingDir, staged.targetDir);
     movedNewToTarget = true;
 
-    const requestedCaps = [...(manifest.capabilities ?? [])];
-    const approvedHash = options.approve ? computeExtensionDigest(targetDir, manifest) : undefined;
+    const requestedCaps = [...(verifiedManifest.capabilities ?? [])];
+    const review = buildExtensionReviewSummary(verifiedManifest, staged.targetDir, verifiedDigest);
     const entry: ExtensionRegistryEntry = {
-      id: manifest.id,
-      version: manifest.version,
+      id: verifiedManifest.id,
+      version: verifiedManifest.version,
       enabled: true,
       approved: options.approve,
       approvedCapabilities: options.approve ? requestedCaps : [],
-      ...(approvedHash !== undefined ? { approvedHash } : {}),
+      ...(options.approve ? { approvedHash: verifiedDigest } : {}),
       source: "local",
     };
-    const nextRegistry = [...existingRegistry.filter((e) => e.id !== manifest.id), entry];
+    const nextRegistry = [...latestRegistry.filter((e) => e.id !== verifiedManifest.id), entry];
     const persist = options.writeRegistry ?? writeExtensionRegistry;
     persist(options.dataDir, nextRegistry);
 
     if (movedOldToBackup) {
-      fs.rmSync(backupDir, { recursive: true, force: true });
+      fs.rmSync(staged.backupDir, { recursive: true, force: true });
       movedOldToBackup = false;
     }
-    return { id: manifest.id, manifest, installedDir: targetDir, entry };
+    return {
+      id: verifiedManifest.id,
+      manifest: verifiedManifest,
+      installedDir: staged.targetDir,
+      entry,
+      digest: verifiedDigest,
+      review,
+    };
   } catch (err) {
-    if (movedNewToTarget && isPresentOrSymlink(targetDir)) {
-      try {
-        fs.rmSync(targetDir, { recursive: true, force: true });
-      } catch {
-        // ignore rollback cleanup errors
-      }
+    if (movedNewToTarget) {
+      removeDirBestEffort(staged.targetDir);
     }
-    if (isPresentOrSymlink(stagingDir)) {
+    removeDirBestEffort(staged.stagingDir);
+    if (
+      movedOldToBackup &&
+      !isPresentOrSymlink(staged.targetDir) &&
+      isPresentOrSymlink(staged.backupDir)
+    ) {
       try {
-        fs.rmSync(stagingDir, { recursive: true, force: true });
-      } catch {
-        // ignore cleanup errors
-      }
-    }
-    if (movedOldToBackup && !isPresentOrSymlink(targetDir) && isPresentOrSymlink(backupDir)) {
-      try {
-        fs.renameSync(backupDir, targetDir);
-      } catch {
-        // ignore rollback errors
+        fs.renameSync(staged.backupDir, staged.targetDir);
+      } catch (rollbackErr) {
+        console.warn(
+          `[extensions] Failed to roll back '${staged.backupDir}' to '${staged.targetDir}': ${rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr)}`,
+        );
       }
     }
     throw err;
   }
+}
+
+export function installLocalExtension(options: {
+  readonly dataDir: string;
+  readonly sourceDir: string;
+  readonly approve: boolean;
+  readonly expectedApprovedHash?: string;
+  readonly writeRegistry?: (dataDir: string, entries: readonly ExtensionRegistryEntry[]) => void;
+}): InstallLocalExtensionResult {
+  const staged = stageExtensionForInstall(options.dataDir, options.sourceDir);
+  return commitStagedExtension(staged, {
+    dataDir: options.dataDir,
+    approve: options.approve,
+    ...(options.expectedApprovedHash !== undefined
+      ? { expectedApprovedHash: options.expectedApprovedHash }
+      : {}),
+    ...(options.writeRegistry !== undefined ? { writeRegistry: options.writeRegistry } : {}),
+  });
+}
+
+/**
+ * Stages and validates the extension into a private temp directory BEFORE calling `confirmApprove`,
+ * binding approval strictly to the immutable staged content digest to prevent source-dir TOCTOU swaps.
+ */
+export async function installLocalExtensionWithReview(options: {
+  readonly dataDir: string;
+  readonly sourceDir: string;
+  readonly approve: boolean;
+  readonly confirmApprove?: (
+    review: ExtensionReviewSummary,
+    stagedDir: string,
+  ) => Promise<boolean> | boolean;
+  readonly writeRegistry?: (dataDir: string, entries: readonly ExtensionRegistryEntry[]) => void;
+}): Promise<InstallLocalExtensionResult> {
+  const staged = stageExtensionForInstall(options.dataDir, options.sourceDir);
+  let approve = options.approve;
+  let expectedApprovedHash: string | undefined;
+  try {
+    if (!approve && options.confirmApprove) {
+      approve = await options.confirmApprove(staged.review, staged.stagingDir);
+      if (approve) {
+        expectedApprovedHash = staged.digest;
+      }
+    }
+  } catch (err) {
+    removeDirBestEffort(staged.stagingDir);
+    throw err;
+  }
+  return commitStagedExtension(staged, {
+    dataDir: options.dataDir,
+    approve,
+    ...(expectedApprovedHash !== undefined ? { expectedApprovedHash } : {}),
+    ...(options.writeRegistry !== undefined ? { writeRegistry: options.writeRegistry } : {}),
+  });
 }
 
 export function setInstalledExtensionEnabled(
@@ -696,31 +1063,475 @@ export function runExtensionDoctor(dataDir: string): ExtensionDoctorReport {
   };
 }
 
-export function initExtensionScaffold(options: {
-  readonly id: string;
-  readonly targetDir?: string;
-}): { readonly id: string; readonly dir: string; readonly files: readonly string[] } {
-  const id = options.id.trim().toLowerCase();
-  if (!isValidExtensionId(id)) {
-    throw new ManifestError(
-      `Invalid extension id '${options.id}' (must be lowercase alphanumeric/kebab, 1-48 chars)`,
-    );
-  }
-  const dir = path.resolve(options.targetDir ?? id);
-  const manifestPath = path.join(dir, "pitchfork.json");
-  const entryPath = path.join(dir, "index.mjs");
-  const pkgPath = path.join(dir, "package.json");
-  if (fs.existsSync(manifestPath) || fs.existsSync(entryPath)) {
-    throw new ManifestError(`Extension files already exist in '${dir}'`);
-  }
-  fs.mkdirSync(dir, { recursive: true });
+function buildScaffoldFiles(
+  id: string,
+  displayName: string,
+  template: ExtensionScaffoldTemplate,
+): {
+  readonly manifest: PitchforkExtensionManifest;
+  readonly entrySource: string;
+  readonly testSource: string;
+  readonly readmeSource: string;
+} {
+  const toolName = `${id.replace(/-/g, "_")}_greet`;
+  const description = `Custom Pitchfork extension (${id}).`;
 
-  const displayName = id.replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  const commonReadme = `# ${displayName}
+
+${description}
+
+Template: \`${template}\`
+
+## Test locally
+
+\`\`\`sh
+node --test
+\`\`\`
+
+For TypeScript or bundled packages, import \`createFakeExtensionApi\` from \`@pitchfork/sdk/testing\` to verify registrations without starting a daemon.
+
+## Install, approve, and reload
+
+\`\`\`sh
+fk ext install .
+fk ext approve ${id}
+fk ext enable ${id}
+fk ext reload
+fk ext doctor
+\`\`\`
+
+Pitchfork keeps newly installed extensions unapproved until you review the Permission & Capability Review Card and run \`fk ext approve ${id}\`. Any file edit inside the installed extension directory invalidates its SHA-256 approval hash until you re-approve it.
+`;
+
+  if (template === "tool") {
+    const manifest: PitchforkExtensionManifest = {
+      id,
+      name: displayName,
+      version: "0.1.0",
+      description,
+      entry: "index.mjs",
+      capabilities: ["tools:mcp"],
+    };
+    const entrySource = `/** @type {import("@pitchfork/sdk").ExtensionDefinition} */
+export default {
+  id: ${JSON.stringify(id)},
+  name: ${JSON.stringify(displayName)},
+  version: "0.1.0",
+  description: ${JSON.stringify(description)},
+
+  setup(api) {
+    api.registerTool(
+      {
+        name: ${JSON.stringify(toolName)},
+        description: "Return a greeting message from ${id}.",
+        supervisorOnly: false,
+        inputSchema: {
+          type: "object",
+          properties: {
+            name: { type: "string", description: "Optional name to greet." },
+          },
+          additionalProperties: false,
+        },
+      },
+      async (_claims, args) => {
+        const raw = typeof args?.name === "string" ? args.name.trim() : "";
+        const target = raw || "world";
+        return { ok: true, message: \`Hello, \${target} from ${id}!\` };
+      },
+    );
+  },
+};
+`;
+    const testSource = `import assert from "node:assert/strict";
+import fs from "node:fs";
+import test from "node:test";
+import ext from "../index.mjs";
+
+test("registers and runs ${toolName}", async () => {
+  const manifest = JSON.parse(fs.readFileSync(new URL("../pitchfork.json", import.meta.url), "utf8"));
+  assert.equal(manifest.id, ${JSON.stringify(id)});
+  assert.deepEqual(manifest.capabilities, ["tools:mcp"]);
+  assert.equal(ext.id, manifest.id);
+
+  const tools = new Map();
+  await ext.setup({
+    extensionId: ext.id,
+    dataDir: "/tmp/${id}",
+    registerTool(def, handler) {
+      assert.equal(typeof def.supervisorOnly, "boolean");
+      tools.set(def.name, { def, handler });
+    },
+  });
+
+  const entry = tools.get(${JSON.stringify(toolName)});
+  assert.ok(entry, "expected tool ${toolName} to be registered");
+  const result = await entry.handler({ role: "worker" }, { name: "Pitchfork" });
+  assert.deepEqual(result, { ok: true, message: "Hello, Pitchfork from ${id}!" });
+});
+`;
+    return { manifest, entrySource, testSource, readmeSource: commonReadme };
+  }
+
+  if (template === "provider") {
+    const manifest: PitchforkExtensionManifest = {
+      id,
+      name: displayName,
+      version: "0.1.0",
+      description,
+      entry: "index.mjs",
+      capabilities: ["decision:register"],
+      contributes: {
+        decisionProviders: [id],
+      },
+    };
+    const entrySource = `/**
+ * Deterministic decision model provider.
+ * @type {import("@pitchfork/sdk").DecisionModelProvider}
+ */
+const decisionProvider = {
+  id: ${JSON.stringify(id)},
+  displayName: ${JSON.stringify(displayName)},
+  description: ${JSON.stringify(`Decision provider for ${id}.`)},
+  capabilities: {
+    nativeSystemOne: false,
+    supportsBatchQuestions: true,
+    supportsJsonSchema: false,
+    supportsLocal: true,
+  },
+  defaultModel: "${id}-1",
+  async decide(request) {
+    const answers = {};
+    for (const [key, question] of Object.entries(request.questions ?? {})) {
+      if (question.type === "noul") {
+        answers[key] = { type: "noul", noul: 1, confidence: 1 };
+      } else if (question.type === "choice") {
+        const keys = Object.keys(question.criteria ?? {});
+        const choice = keys[0] ?? "default";
+        const probabilities = {};
+        for (const k of keys) probabilities[k] = k === choice ? 1 : 0;
+        answers[key] = { type: "choice", choice, confidence: 1, probabilities };
+      } else if (question.type === "score") {
+        const count = (question.criteria ?? []).length;
+        const score = count > 0 ? count - 1 : 0;
+        const probabilities = {};
+        for (let i = 0; i < count; i++) probabilities[String(i)] = i === score ? 1 : 0;
+        answers[key] = { type: "score", score, confidence: 1, probabilities };
+      } else {
+        answers[key] = { type: "json", value: { ok: true, provider: ${JSON.stringify(id)} } };
+      }
+    }
+    return {
+      providerId: ${JSON.stringify(id)},
+      model: "${id}-1",
+      answers,
+      latencyMs: 0,
+      backend: "rule",
+    };
+  },
+  async health() {
+    return { ok: true, latencyMs: 0, model: "${id}-1", backend: "rule" };
+  },
+};
+
+/** @type {import("@pitchfork/sdk").ExtensionDefinition} */
+export default {
+  id: ${JSON.stringify(id)},
+  name: ${JSON.stringify(displayName)},
+  version: "0.1.0",
+  description: ${JSON.stringify(description)},
+
+  setup(api) {
+    api.registerDecisionProvider(decisionProvider);
+  },
+};
+`;
+    const testSource = `import assert from "node:assert/strict";
+import fs from "node:fs";
+import test from "node:test";
+import ext from "../index.mjs";
+
+test("registers and runs decision provider ${id}", async () => {
+  const manifest = JSON.parse(fs.readFileSync(new URL("../pitchfork.json", import.meta.url), "utf8"));
+  assert.equal(manifest.id, ${JSON.stringify(id)});
+  assert.deepEqual(manifest.capabilities, ["decision:register"]);
+
+  const providers = [];
+  await ext.setup({
+    extensionId: ext.id,
+    dataDir: "/tmp/${id}",
+    registerDecisionProvider(provider) {
+      providers.push(provider);
+      return { dispose() {} };
+    },
+  });
+
+  assert.equal(providers.length, 1);
+  assert.equal(providers[0].capabilities.supportsJsonSchema, false);
+  const health = await providers[0].health({});
+  assert.equal(health.ok, true);
+  const response = await providers[0].decide(
+    {
+      purpose: "custom",
+      state: "ok",
+      questions: {
+        allow: { type: "noul", instructions: "Allow request?" },
+        route: {
+          type: "choice",
+          instructions: "Pick route",
+          criteria: { fast: "Low latency", thorough: "Deep check" },
+        },
+        risk: { type: "score", instructions: "Score risk", criteria: ["low", "high"] },
+        meta: { type: "json", instructions: "Return metadata", schema: { type: "object" } },
+      },
+    },
+    {},
+  );
+  assert.equal(response.providerId, ${JSON.stringify(id)});
+  assert.equal(response.answers.allow.type, "noul");
+  assert.equal(response.answers.allow.noul, 1);
+  assert.equal(response.answers.route.type, "choice");
+  assert.equal(response.answers.route.choice, "fast");
+  assert.deepEqual(response.answers.route.probabilities, { fast: 1, thorough: 0 });
+  assert.equal(response.answers.risk.type, "score");
+  assert.equal(response.answers.risk.score, 1);
+  assert.deepEqual(response.answers.risk.probabilities, { 0: 0, 1: 1 });
+  assert.equal(response.answers.meta.type, "json");
+  assert.deepEqual(response.answers.meta.value, { ok: true, provider: ${JSON.stringify(id)} });
+});
+`;
+    return { manifest, entrySource, testSource, readmeSource: commonReadme };
+  }
+
+  if (template === "full") {
+    const manifest: PitchforkExtensionManifest = {
+      id,
+      name: displayName,
+      version: "0.1.0",
+      description,
+      entry: "index.mjs",
+      capabilities: ["tools:mcp", "ui:slots", "decision:register", "settings:own"],
+      contributes: {
+        views: [
+          {
+            id: "main",
+            title: displayName,
+            description: `Status view for ${id}`,
+            kind: "kv",
+          },
+        ],
+        commands: [
+          {
+            name: id,
+            description: `Run ${id} command`,
+          },
+        ],
+        decisionProviders: [id],
+        settings: true,
+      },
+    };
+    const entrySource = `/** @type {import("@pitchfork/sdk").ExtensionDefinition} */
+export default {
+  id: ${JSON.stringify(id)},
+  name: ${JSON.stringify(displayName)},
+  version: "0.1.0",
+  description: ${JSON.stringify(description)},
+
+  setup(api) {
+    api.settings.define(
+      [
+        {
+          key: "greeting",
+          label: "Greeting",
+          type: "string",
+          default: "Hello",
+          description: "Prefix returned by ${toolName}.",
+        },
+      ],
+      ${JSON.stringify(`${displayName} settings`)},
+    );
+
+    api.registerTool(
+      {
+        name: ${JSON.stringify(toolName)},
+        description: "Return a greeting using configured extension settings.",
+        supervisorOnly: false,
+        inputSchema: {
+          type: "object",
+          properties: { name: { type: "string" } },
+          additionalProperties: false,
+        },
+      },
+      async (_claims, args) => {
+        const cfg = api.settings.get();
+        const prefix = typeof cfg.greeting === "string" ? cfg.greeting : "Hello";
+        const target = typeof args?.name === "string" && args.name.trim() ? args.name.trim() : "world";
+        return { ok: true, message: \`\${prefix}, \${target}!\` };
+      },
+    );
+
+    api.registerView(
+      {
+        id: "main",
+        title: ${JSON.stringify(displayName)},
+        description: ${JSON.stringify(`Status view for ${id}`)},
+        kind: "kv",
+      },
+      () => ({
+        kind: "kv",
+        title: ${JSON.stringify(displayName)},
+        entries: [
+          { key: "Extension", value: ${JSON.stringify(id)} },
+          { key: "Greeting", value: String(api.settings.get().greeting ?? "Hello") },
+        ],
+      }),
+    );
+
+    api.registerCommand(
+      { name: ${JSON.stringify(id)}, description: ${JSON.stringify(`Run ${id} command`)} },
+      (args) => ({
+        ok: true,
+        output: args.length > 0 ? \`${id}: \${args.join(" ")}\` : "${id} ready",
+      }),
+    );
+
+    api.registerDecisionProvider({
+      id: ${JSON.stringify(id)},
+      displayName: ${JSON.stringify(displayName)},
+      description: ${JSON.stringify(`Decision provider for ${id}.`)},
+      capabilities: {
+        nativeSystemOne: false,
+        supportsBatchQuestions: true,
+        supportsJsonSchema: false,
+        supportsLocal: true,
+      },
+      defaultModel: "${id}-1",
+      async decide(request) {
+        const answers = {};
+        for (const [key, question] of Object.entries(request.questions ?? {})) {
+          if (question.type === "noul") {
+            answers[key] = { type: "noul", noul: 1, confidence: 1 };
+          } else if (question.type === "choice") {
+            const keys = Object.keys(question.criteria ?? {});
+            const choice = keys[0] ?? "default";
+            const probabilities = {};
+            for (const k of keys) probabilities[k] = k === choice ? 1 : 0;
+            answers[key] = { type: "choice", choice, confidence: 1, probabilities };
+          } else if (question.type === "score") {
+            const count = (question.criteria ?? []).length;
+            const score = count > 0 ? count - 1 : 0;
+            const probabilities = {};
+            for (let i = 0; i < count; i++) probabilities[String(i)] = i === score ? 1 : 0;
+            answers[key] = { type: "score", score, confidence: 1, probabilities };
+          } else {
+            answers[key] = { type: "json", value: { ok: true, provider: ${JSON.stringify(id)} } };
+          }
+        }
+        return {
+          providerId: ${JSON.stringify(id)},
+          model: "${id}-1",
+          answers,
+          latencyMs: 0,
+          backend: "rule",
+        };
+      },
+      async health() {
+        return { ok: true, latencyMs: 0, model: "${id}-1", backend: "rule" };
+      },
+    });
+  },
+};
+`;
+    const testSource = `import assert from "node:assert/strict";
+import fs from "node:fs";
+import test from "node:test";
+import ext from "../index.mjs";
+
+test("registers full template surfaces for ${id}", async () => {
+  const manifest = JSON.parse(fs.readFileSync(new URL("../pitchfork.json", import.meta.url), "utf8"));
+  assert.equal(manifest.id, ${JSON.stringify(id)});
+
+  const tools = new Map();
+  const views = new Map();
+  const commands = new Map();
+  const providers = [];
+  let values = { greeting: "Hello" };
+
+  await ext.setup({
+    extensionId: ext.id,
+    dataDir: "/tmp/${id}",
+    settings: {
+      define() {},
+      get() {
+        return values;
+      },
+      update(patch) {
+        values = { ...values, ...patch };
+        return values;
+      },
+      onChange() {
+        return () => {};
+      },
+    },
+    registerTool(def, handler) {
+      tools.set(def.name, handler);
+    },
+    registerView(def, render) {
+      views.set(def.id, render);
+    },
+    registerCommand(def, handler) {
+      commands.set(def.name, handler);
+    },
+    registerDecisionProvider(provider) {
+      providers.push(provider);
+      return { dispose() {} };
+    },
+  });
+
+  assert.equal(tools.has(${JSON.stringify(toolName)}), true);
+  assert.equal(views.has("main"), true);
+  assert.equal(commands.has(${JSON.stringify(id)}), true);
+  assert.equal(providers.length, 1);
+  assert.equal(providers[0].capabilities.supportsJsonSchema, false);
+  const decision = await providers[0].decide(
+    {
+      purpose: "custom",
+      state: "ok",
+      questions: {
+        allow: { type: "noul", instructions: "Allow?" },
+        route: {
+          type: "choice",
+          instructions: "Pick route",
+          criteria: { a: "First", b: "Second" },
+        },
+        risk: { type: "score", instructions: "Risk", criteria: ["low", "high"] },
+        meta: { type: "json", instructions: "Meta", schema: { type: "object" } },
+      },
+    },
+    {},
+  );
+  assert.equal(decision.answers.allow.type, "noul");
+  assert.equal(decision.answers.route.type, "choice");
+  assert.equal(decision.answers.route.choice, "a");
+  assert.deepEqual(decision.answers.route.probabilities, { a: 1, b: 0 });
+  assert.equal(decision.answers.risk.type, "score");
+  assert.equal(decision.answers.risk.score, 1);
+  assert.deepEqual(decision.answers.risk.probabilities, { 0: 0, 1: 1 });
+  assert.equal(decision.answers.meta.type, "json");
+  assert.deepEqual(await tools.get(${JSON.stringify(toolName)})({ role: "worker" }, { name: "Ada" }), {
+    ok: true,
+    message: "Hello, Ada!",
+  });
+});
+`;
+    return { manifest, entrySource, testSource, readmeSource: commonReadme };
+  }
+
+  // Default "view" template (keeps backwards compatibility with `fk ext init`).
   const manifest: PitchforkExtensionManifest = {
     id,
     name: displayName,
     version: "0.1.0",
-    description: `Custom Pitchfork extension (${id}).`,
+    description,
     entry: "index.mjs",
     capabilities: ["ui:slots"],
     contributes: {
@@ -740,13 +1551,12 @@ export function initExtensionScaffold(options: {
       ],
     },
   };
-
   const entrySource = `/** @type {import("@pitchfork/sdk").ExtensionDefinition} */
 export default {
   id: ${JSON.stringify(id)},
   name: ${JSON.stringify(displayName)},
   version: "0.1.0",
-  description: ${JSON.stringify(manifest.description)},
+  description: ${JSON.stringify(description)},
 
   setup(api) {
     api.registerView(
@@ -773,6 +1583,101 @@ export default {
   },
 };
 `;
+  const testSource = `import assert from "node:assert/strict";
+import fs from "node:fs";
+import test from "node:test";
+import ext from "../index.mjs";
+
+test("registers view and command for ${id}", async () => {
+  const manifest = JSON.parse(fs.readFileSync(new URL("../pitchfork.json", import.meta.url), "utf8"));
+  assert.equal(manifest.id, ${JSON.stringify(id)});
+  assert.deepEqual(manifest.capabilities, ["ui:slots"]);
+
+  const views = new Map();
+  const commands = new Map();
+  await ext.setup({
+    extensionId: ext.id,
+    dataDir: "/tmp/${id}",
+    registerView(def, render) {
+      views.set(def.id, render);
+    },
+    registerCommand(def, handler) {
+      commands.set(def.name, handler);
+    },
+  });
+
+  const payload = await views.get("main")();
+  assert.equal(payload.kind, "kv");
+  const result = await commands.get(${JSON.stringify(id)})(["ping"]);
+  assert.deepEqual(result, { ok: true, output: "${id}: ping" });
+});
+`;
+  return { manifest, entrySource, testSource, readmeSource: commonReadme };
+}
+
+export function initExtensionScaffold(options: {
+  readonly id: string;
+  readonly targetDir?: string;
+  readonly template?: ExtensionScaffoldTemplate;
+  readonly force?: boolean;
+}): {
+  readonly id: string;
+  readonly dir: string;
+  readonly template: ExtensionScaffoldTemplate;
+  readonly files: readonly string[];
+} {
+  if (RESERVED_EXTENSION_IDS.has(options.id)) {
+    throw new ManifestError(
+      `Invalid extension id '${options.id}' (reserved JavaScript or OS device name)`,
+    );
+  }
+  if (!isValidExtensionId(options.id)) {
+    throw new ManifestError(
+      `Invalid extension id '${options.id}' (must be lowercase alphanumeric/kebab, 1-48 chars, no spaces or path separators)`,
+    );
+  }
+  const template: ExtensionScaffoldTemplate = options.template ?? "view";
+  if (!VALID_SCAFFOLD_TEMPLATES.includes(template)) {
+    throw new ManifestError(
+      `Invalid template '${String(options.template)}' (expected one of: ${VALID_SCAFFOLD_TEMPLATES.join(", ")})`,
+    );
+  }
+  const id = options.id;
+  const dir = path.resolve(options.targetDir ?? id);
+  assertNoSymlinkFileOrDir(dir, "directory");
+  if (isPresentOrSymlink(dir)) {
+    if (fs.readdirSync(dir).length > 0 && !options.force) {
+      throw new ManifestError(
+        `Target directory is not empty: '${dir}' (pass --force to overwrite)`,
+      );
+    }
+  }
+  const testDir = path.join(dir, "test");
+  const manifestPath = path.join(dir, "pitchfork.json");
+  const entryPath = path.join(dir, "index.mjs");
+  const pkgPath = path.join(dir, "package.json");
+  const readmePath = path.join(dir, "README.md");
+  const testPath = path.join(testDir, "extension.test.mjs");
+
+  // Validate every destination path before creating directories or writing files (even with --force).
+  assertNoSymlinkFileOrDir(testDir, "directory");
+  for (const dest of [manifestPath, entryPath, pkgPath, readmePath, testPath]) {
+    assertNoSymlinkFileOrDir(dest, "file");
+  }
+
+  fs.mkdirSync(testDir, { recursive: true });
+  const realDir = fs.realpathSync(dir);
+  const realTestDir = fs.realpathSync(testDir);
+  if (!isInsideRealDir(realDir, realTestDir) || path.relative(realDir, realTestDir) !== "test") {
+    throw new ManifestError(`Refusing to write outside scaffold target directory: '${testDir}'`);
+  }
+
+  const displayName = id.replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  const { manifest, entrySource, testSource, readmeSource } = buildScaffoldFiles(
+    id,
+    displayName,
+    template,
+  );
 
   const pkgSource = `${JSON.stringify(
     {
@@ -781,13 +1686,18 @@ export default {
       private: true,
       type: "module",
       main: "./index.mjs",
+      scripts: {
+        test: "node --test",
+      },
     },
     null,
     2,
   )}\n`;
 
-  fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
-  fs.writeFileSync(entryPath, entrySource, "utf8");
-  fs.writeFileSync(pkgPath, pkgSource, "utf8");
-  return { id, dir, files: [manifestPath, entryPath, pkgPath] };
+  writeFileNoFollow(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+  writeFileNoFollow(entryPath, entrySource);
+  writeFileNoFollow(pkgPath, pkgSource);
+  writeFileNoFollow(readmePath, readmeSource);
+  writeFileNoFollow(testPath, testSource);
+  return { id, dir, template, files: [manifestPath, entryPath, pkgPath, readmePath, testPath] };
 }

@@ -5,33 +5,63 @@ Extensions run inside `fkd` with its OS permissions. Install only trusted code. 
 ## Quick start
 
 ```sh
-fk ext init my-ext
-fk ext install ./my-ext --approve
-fk ext list
+fk ext new my-ext --template tool
+cd my-ext && node --test
+fk ext install .
+fk ext approve my-ext
+fk ext enable my-ext
+fk ext reload
 fk ext doctor
 ```
 
-By default, `fk ext install <local-dir>` installs in a fail-closed unapproved state. Review its declared capabilities, then run `fk ext approve <id>` (or pass `--approve` during install).
+`fk ext new` supports four zero-dependency ESM templates:
+
+- `tool` (default for `fk ext new`): registers an MCP tool under `tools:mcp`.
+- `view` (default for `fk ext init`): registers a Tier-A `kv` view and CLI command under `ui:slots`.
+- `provider`: registers a deterministic decision model provider under `decision:register`.
+- `full`: combines tool, view, command, decision provider, and typed settings.
+
+Every scaffold includes `pitchfork.json`, `index.mjs`, `package.json`, `README.md`, and a runnable `test/extension.test.mjs` suite (`node --test`). Use `--force` only when you intentionally want to overwrite a non-empty target directory.
+
+## Built-in authoring skill
+
+Pitchfork ships the built-in `pitchfork-extension-authoring` skill automatically alongside `pitchfork`. Agents can invoke `/pitchfork-extension-authoring` to review manifest rules, minimal capabilities, `@pitchfork/sdk` APIs, `@pitchfork/sdk/testing`, and the safe install/approve/reload workflow. Override it anytime with a wiki node at `/skills/pitchfork-extension-authoring.md`.
+
+## Safe install and content-hash approval
+
+`fk ext install <local-dir>` stages files into a private temporary directory, rejects symlinks and non-regular files, and prints a sanitized **Permission & Capability Review Card** showing:
+
+- `ID`, `Version`, and `Entry` path
+- `SHA-256` content-digest prefix computed on the staged copy
+- `Capabilities` (with a note flagging sensitive capabilities)
+- non-empty declared manifest sections (`Commands`, `Views`, `Panels`, `Hooks`, `Providers`, `Decision`, `Tabs`, `Slots`, `Themes`) and capability notes for `Tools` and `Routes`
+
+Control characters, ANSI escapes, and Unicode bidi overrides are stripped or escaped before printing.
+
+On an interactive TTY, `fk ext install` asks `Approve and enable this extension now? [y/N]` with a fail-closed default of `N`, and binds approval strictly to the staged content digest that was reviewed. If the staged files change before commit, installation aborts without approving. On non-TTY shells (including agent runs and scripts), it stays unapproved and prints the exact `fk ext approve <id>` and `fk ext reload` steps. Never pass `--approve` automatically without explicit user approval.
+
+Approval binds to both the manifest version and a SHA-256 digest of the extension directory (excluding `.git` and `node_modules`). Editing any file inside an installed extension directory invalidates approval and blocks loading until you review the change and run `fk ext approve <id>` again.
 
 ## Lifecycle commands
 
 `fk extensions` is an alias for `fk ext`.
 
-| Command                                  | Purpose                                              |
-| ---------------------------------------- | ---------------------------------------------------- |
-| `fk ext list`                            | List built-in and installed extensions with status   |
-| `fk ext init <id> [--dir <path>]`        | Scaffold a new extension directory                   |
-| `fk ext install <local-dir> [--approve]` | Copy a local extension into `<dataDir>/extensions/`  |
-| `fk ext approve <id>`                    | Approve an extension's current manifest capabilities |
-| `fk ext enable <id>` / `disable <id>`    | Toggle an installed extension                        |
-| `fk ext uninstall <id>`                  | Remove an installed extension from disk              |
-| `fk ext reload`                          | Reload external extensions inside the running daemon |
-| `fk ext doctor`                          | Check manifests, containment, and approval status    |
-| `fk ext view <ext> <view>`               | Render a declarative Tier-A view from the CLI        |
-| `fk ext action <ext> <action> [json]`    | Run a registered extension action                    |
-| `fk ext run <ext> <cmd> [args...]`       | Invoke a registered extension CLI command            |
+| Command                                                                              | Purpose                                              |
+| ------------------------------------------------------------------------------------ | ---------------------------------------------------- |
+| `fk ext list`                                                                        | List built-in and installed extensions with status   |
+| `fk ext new <name> [--dir <path>] [--template tool\|view\|provider\|full] [--force]` | Scaffold a new extension directory with tests        |
+| `fk ext init <id> [--dir <path>] [--template ...] [--force]`                         | Alias for scaffolding (defaults to `view` template)  |
+| `fk ext install <local-dir> [--approve]`                                             | Copy a local extension into `<dataDir>/extensions/`  |
+| `fk ext approve <id>`                                                                | Approve an extension's current manifest and digest   |
+| `fk ext enable <id>` / `disable <id>`                                                | Toggle an installed extension                        |
+| `fk ext uninstall <id>`                                                              | Remove an installed extension from disk              |
+| `fk ext reload`                                                                      | Reload external extensions inside the running daemon |
+| `fk ext doctor`                                                                      | Check manifests, containment, and approval status    |
+| `fk ext view <ext> <view>`                                                           | Render a declarative Tier-A view from the CLI        |
+| `fk ext action <ext> <action> [json]`                                                | Run a registered extension action                    |
+| `fk ext run <ext> <cmd> [args...]`                                                   | Invoke a registered extension CLI command            |
 
-`install`, `uninstall`, `init`, and `doctor` operate on local files and cannot target a remote `--server`.
+`new`, `init`, `install`, `uninstall`, and `doctor` operate on local files and cannot target a remote `--server`.
 
 ## Manifest and capabilities
 
