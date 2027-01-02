@@ -36,17 +36,17 @@ export default defineConfig({
       head: [
         {
           tag: "meta",
-          attrs: { name: "color-scheme", content: "dark" },
+          attrs: { name: "color-scheme", content: "light" },
         },
         {
           tag: "meta",
-          attrs: { name: "theme-color", content: "#091813" },
+          attrs: { name: "theme-color", content: "#F8F9FA" },
         },
       ],
       components: {
         SiteTitle: "./src/components/SiteTitle.astro",
         SkipLink: "./src/components/SkipLink.astro",
-        ThemeProvider: "./src/components/SpruceThemeProvider.astro",
+        ThemeProvider: "./src/components/DaylightThemeProvider.astro",
         ThemeSelect: "./src/components/EmptyThemeSelect.astro",
       },
       social: [{ icon: "github", label: "GitHub", href: "https://github.com/patleeman/pitchfork" }],

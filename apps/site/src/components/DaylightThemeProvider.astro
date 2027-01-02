@@ -1,0 +1,11 @@
+---
+// Lock Starlight docs to the committed Morning-Daylight paper theme before first paint.
+---
+
+<script is:inline>
+  document.documentElement.dataset.theme = "light";
+  document.documentElement.style.colorScheme = "light";
+  window.StarlightThemeProvider = {
+    updatePickers() {},
+  };
+</script>

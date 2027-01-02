@@ -2,451 +2,844 @@
 import TridentMark from "../components/TridentMark.astro";
 import "../styles/orbit.css";
 
-const INSTALL_CMD =
-  "curl -fsSL https://github.com/patleeman/pitchfork/releases/latest/download/install.sh | sh";
-const DEMO_URL = "/demo-app/index.html?embed=1&theme=spruce";
+const INSTALL_CMD = "curl -fsSL https://pitchfork.work/install.sh | sh";
+const RELEASE_URL = "https://github.com/patleeman/pitchfork/releases/latest";
+const REPO_URL = "https://github.com/patleeman/pitchfork";
+const DEMO_BASE = "/demo-app/index.html";
+const DEMO_URL = `${DEMO_BASE}?embed=1&tour=1&theme=mineral`;
 
-const MOBILE_SCENARIOS = [
+const TOUR_STEPS = [
   {
-    id: "main",
-    label: "Main view",
-    src: "/screenshots/spruce-main.png",
-    alt: "Pitchfork Desktop Main view showing queued notices, an urgent approval card in the Attention Dock, and the composer bar",
-    caption:
-      "Your single Main conversation with queued notices, an urgent approval card, and the composer.",
-  },
-  {
-    id: "fork-worker",
-    label: "Fork a worker",
-    src: "/screenshots/spruce-fork-worker.png",
-    alt: "Pitchfork Desktop active worker tab named Live worker audit showing status, tool calls, thinking trace, and passing test output",
-    caption: "Background work forked off Main, running tools and tests in its own thread.",
+    id: "fork",
+    num: "01",
+    label: "Always ready",
+    scenario: "tour-fork",
+    watchTitle: "Send multiple messages — never wait in a queue",
+    watchDesc:
+      "Send three requests back-to-back in one conversation. Each forks a background worker and returns when done while your main agent stays ready to answer you.",
+    screenshot: "/screenshots/tour-fork.png",
+    alt: "Pitchfork Desktop showing a forked background worker running beside the main conversation while chat stays open",
   },
   {
     id: "wiki",
-    label: "Wiki proposal",
-    src: "/screenshots/spruce-wiki.png",
-    alt: "Pitchfork Desktop Wiki view showing the page tree, weekly cull banner, and a pending proposal diff with Approve and Reject buttons",
-    caption: "A built-in Git wiki edit diff waiting for Approve or Reject before updating rules.",
+    num: "02",
+    label: "Self-improving Wiki",
+    scenario: "tour-wiki",
+    watchTitle: "Self-improving structured Wiki",
+    watchDesc:
+      'After finishing a project, your agent tells you "I\'ll update the wiki with the new doctrine after working on this project" and organizes the rule into its own knowledge base.',
+    screenshot: "/screenshots/tour-wiki.png",
+    alt: "Pitchfork Desktop Wiki view showing the organized page tree and a proposed doctrine update ready to review",
   },
   {
-    id: "attention",
-    label: "Review flow",
-    src: "/screenshots/spruce-attention.png",
-    alt: "Pitchfork Desktop Review flow showing the expanded Attention Dock queue with Approval, Secret, Notice, and Decision items, Drain GPUs decision actions, and a Discussing chip inside the composer",
-    caption:
-      "Expanded Attention Dock with decisions, approvals, and a Discuss chip in the composer.",
+    id: "monologue",
+    num: "03",
+    label: "Background Monologue",
+    scenario: "tour-monologue",
+    watchTitle: "Proactive Background Monologue",
+    watchDesc:
+      "A single agent wakes up in the background to audit open work, handle upkeep on its own, and inform you concisely what it did.",
+    screenshot: "/screenshots/tour-monologue.png",
+    alt: "Pitchfork Desktop main conversation with concise background notices and the Attention Dock",
   },
 ] as const;
+
+const PROBLEM_BEATS = [
+  {
+    tag: "01 · Waiting",
+    peers: "Single-chat bots (Grok bot, Dots, Muse)",
+    problemTitle: "Blocked chat threads",
+    problemBody:
+      "Single-chat bots often queue follow-up messages while busy working on an earlier request.",
+    fixTitle: "Always ready (Fork & Merge)",
+    fixBody:
+      "Pitchfork forks heavy work into the background and merges results back when done so chat stays open.",
+  },
+  {
+    tag: "02 · Babysitting",
+    peers: "Claude Code, Codex, T3 Code",
+    problemTitle: "Session soup",
+    problemBody:
+      "Juggling parallel subagents and project tasks still spreads context across separate tabs and threads.",
+    fixTitle: "One Agent, full context",
+    fixBody:
+      "Keep one permanent non-blocking trunk across every project so you focus on the goal, not tab switching.",
+  },
+  {
+    tag: "03 · Stale context",
+    peers: "Claude Code, Codex",
+    problemTitle: "Scattered notes & files",
+    problemBody:
+      "Auto-memory and layered repo files help per project, yet stay bound to one provider or repo instead of one cross-project knowledge base across harnesses.",
+    fixTitle: "Structured Wiki",
+    fixBody:
+      "A real knowledge base your agent updates as you work together, then trims and prunes on scheduled maintenance.",
+  },
+  {
+    tag: "04 · Drift",
+    peers: "Per-task tools & schedules",
+    problemTitle: "No shared watchtower",
+    problemBody:
+      "Scheduled jobs can run isolated prompts, but rarely watch every open project and shared rule together.",
+    fixTitle: "Background Monologue",
+    fixBody:
+      "One loop checking all projects together to catch drift, tidy its wiki, and tell you concisely what it handled.",
+  },
+] as const;
+
+const HARNESSES = [
+  "Claude Code",
+  "Codex",
+  "Antigravity",
+  "Pi",
+  "OpenCode",
+  "Local Models",
+] as const;
+
+type CellStatus = "yes" | "partial" | "no";
+
+interface CompareCell {
+  status: CellStatus;
+  text: string;
+}
+
+const COMPARE_TOOLS = [
+  { key: "pitchfork", name: "Pitchfork", featured: true },
+  { key: "claude", name: "Claude Code", featured: false },
+  { key: "codex", name: "Codex", featured: false },
+  { key: "t3", name: "T3 Code", featured: false },
+  { key: "hermes", name: "Hermes", featured: false },
+  { key: "grok", name: "Grok bot", featured: false },
+] as const;
+
+const COMPARE_ROWS: {
+  label: string;
+  values: Record<(typeof COMPARE_TOOLS)[number]["key"], CompareCell>;
+}[] = [
+  {
+    label: "Always ready (no message queue)",
+    values: {
+      pitchfork: { status: "yes", text: "Yes · Permanent trunk" },
+      claude: { status: "partial", text: "Partial · Subagents" },
+      codex: { status: "partial", text: "Partial · Subagents" },
+      t3: { status: "partial", text: "Partial · Delegation" },
+      hermes: { status: "partial", text: "Partial · Subagents" },
+      grok: { status: "no", text: "No · Often queues" },
+    },
+  },
+  {
+    label: "Zero session or tab management",
+    values: {
+      pitchfork: { status: "yes", text: "Yes · One trunk" },
+      claude: { status: "no", text: "No · Per-task tabs" },
+      codex: { status: "no", text: "No · Separate tasks" },
+      t3: { status: "no", text: "No · Task sessions" },
+      hermes: { status: "partial", text: "Partial · Channels" },
+      grok: { status: "yes", text: "Yes · Single chat" },
+    },
+  },
+  {
+    label: "Meta-harness (runs real harnesses underneath)",
+    values: {
+      pitchfork: { status: "yes", text: "Yes · 6+ runners" },
+      claude: { status: "no", text: "No · Own loop" },
+      codex: { status: "no", text: "No · Own loop" },
+      t3: { status: "partial", text: "Partial · Multi-UI" },
+      hermes: { status: "no", text: "No · Own harness" },
+      grok: { status: "no", text: "No · Closed bot" },
+    },
+  },
+  {
+    label: "Structured inherited Wiki maintained over time",
+    values: {
+      pitchfork: { status: "yes", text: "Yes · Inherited tree" },
+      claude: { status: "partial", text: "Partial · Auto-memory" },
+      codex: { status: "partial", text: "Partial · Project files" },
+      t3: { status: "no", text: "No · Not built in" },
+      hermes: { status: "partial", text: "Partial · Skill notes" },
+      grok: { status: "no", text: "No · Flat memory" },
+    },
+  },
+  {
+    label: "Proactive Background Monologue across projects",
+    values: {
+      pitchfork: { status: "yes", text: "Yes · All projects" },
+      claude: { status: "partial", text: "Partial · Scheduled tasks" },
+      codex: { status: "partial", text: "Partial · Automations" },
+      t3: { status: "no", text: "No · Per-task" },
+      hermes: { status: "partial", text: "Partial · Schedules" },
+      grok: { status: "no", text: "No · Reactive" },
+    },
+  },
+  {
+    label: "Extension system + Desktop, terminal & iPhone",
+    values: {
+      pitchfork: { status: "yes", text: "Yes · All three" },
+      claude: { status: "partial", text: "Partial · CLI & ext" },
+      codex: { status: "partial", text: "Partial · App & CLI" },
+      t3: { status: "partial", text: "Partial · UI & phone" },
+      hermes: { status: "partial", text: "Partial · Plugins" },
+      grok: { status: "no", text: "No · Closed app" },
+    },
+  },
+];
+
+const glyphFor = (status: CellStatus) =>
+  status === "yes" ? "✓" : status === "partial" ? "◐" : "—";
 ---
 
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="light">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="dark" />
-    <meta name="theme-color" content="#091813" />
+    <meta name="color-scheme" content="light" />
+    <meta name="theme-color" content="#F8F9FA" />
     <meta
       name="description"
-      content="One agent with all your context. Keep one continuous conversation that tracks projects automatically, switches context cleanly, forks and merges background work, and learns in a built-in Git wiki."
+      content="A simple, dependable tool you just talk to. Pitchfork runs the coding harnesses you already trust underneath, forks work into the background so chat never stalls, and learns your rules as you work together."
     />
-    <title>Pitchfork: One person, one agent</title>
+    <title>Pitchfork — One Agent. The only one you need</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="canonical" href="https://pitchfork.work/" />
   </head>
-  <body class="orbit-shell">
-    <div class="orbit-nav-wrap">
-      <header class="orbit-nav">
-        <a class="orbit-nav__brand" href="/" aria-label="Pitchfork home">
+  <body class="pf-shell">
+    <header class="pf-header">
+      <div class="pf-nav">
+        <a class="pf-brand" href="/" aria-label="Pitchfork home">
           <TridentMark size={26} idSuffix="nav" />
           <span>Pitchfork</span>
         </a>
-        <nav class="orbit-nav__links" aria-label="Primary">
+
+        <nav class="pf-nav__links" aria-label="Primary">
+          <a href="#walkthrough">Walkthrough</a>
+          <a href="#why-pitchfork">Why Pitchfork</a>
+          <a href="#compare">Compare</a>
           <a href="/docs/">Docs</a>
-          <a href="https://github.com/patleeman/pitchfork">GitHub</a>
+          <a href={REPO_URL}>GitHub</a>
+          <a class="pf-btn pf-btn--primary pf-btn--nav pf-nav__cta" href="#install">
+            Install
+          </a>
         </nav>
-      </header>
-    </div>
+
+        <details class="pf-mobile-nav">
+          <summary aria-label="Open navigation menu">Menu</summary>
+          <nav class="pf-mobile-nav__panel" aria-label="Mobile navigation">
+            <a href="#walkthrough">Walkthrough</a>
+            <a href="#why-pitchfork">Why Pitchfork</a>
+            <a href="#compare">Compare</a>
+            <a href="/docs/">Docs</a>
+            <a href={REPO_URL}>GitHub</a>
+            <a href="#install">Install</a>
+          </nav>
+        </details>
+      </div>
+    </header>
 
     <main>
-      <section class="orbit-hero" aria-label="Overview">
-        <div class="orbit-hero__top">
-          <div class="orbit-hero__copy">
-            <h1>One person, one agent. Just&nbsp;talk&nbsp;to&nbsp;it.</h1>
-            <p class="orbit-hero__lede">
-              One agent with all your context. Talk in one thread while it
-              tracks projects, forks and merges work, and learns in a built-in
-              Git wiki.
+      <!-- Hero: Sunlit Morning Field + Framed 3-Beat Walkthrough Stage -->
+      <section class="pf-hero-band" aria-label="Overview">
+        <div class="pf-hero-art" aria-hidden="true">
+          <img
+            src="/art/hero-field.webp"
+            alt=""
+            width="1344"
+            height="756"
+            loading="eager"
+            decoding="sync"
+            fetchpriority="high"
+          />
+        </div>
+
+        <div class="pf-container pf-hero-inner">
+          <div class="pf-hero-copy">
+            <h1>
+              One Agent.<br />
+              The only one you need
+            </h1>
+            <p class="pf-hero-lede">
+              A simple, dependable tool you just talk to. Pitchfork runs the
+              coding harnesses you already trust underneath, forks work into the
+              background so chat never stalls, and learns your rules as you work
+              together.
             </p>
-          </div>
-          <dl class="orbit-spec-strip" aria-label="Platform summary">
-            <div>
-              <dt>OS</dt>
-              <dd>macOS · Linux x86_64</dd>
-            </div>
-            <div>
-              <dt>Runtime</dt>
-              <dd>Node 24+ · MIT</dd>
-            </div>
-          </dl>
-        </div>
 
-        <div class="orbit-hero__actions">
-          <a class="orbit-btn-primary" href="/docs/">Read the docs</a>
-          <div class="orbit-install" role="region" aria-label="Install command">
-            <span class="orbit-install__prompt" aria-hidden="true">$</span>
-            <code>curl -fsSL https://github.com/<wbr />patleeman/<wbr />pitchfork/<wbr />releases/<wbr />latest/<wbr />download/<wbr />install.sh | sh</code>
-            <button
-              class="orbit-install__copy"
-              type="button"
-              data-copy={INSTALL_CMD}
+            <div class="pf-hero-actions">
+              <a class="pf-btn pf-btn--primary" href={RELEASE_URL}>
+                Download for macOS
+              </a>
+              <a class="pf-btn pf-btn--secondary" href="#walkthrough">
+                Take the walkthrough
+              </a>
+            </div>
+
+            <div class="pf-install-box" role="region" aria-label="Install command">
+              <code class="pf-install-box__code">
+                <span class="pf-install-box__prompt" aria-hidden="true">$</span>
+                <span>{INSTALL_CMD}</span>
+              </code>
+              <button
+                class="pf-install-box__copy"
+                type="button"
+                data-copy={INSTALL_CMD}
+              >
+                Copy
+              </button>
+            </div>
+          </div>
+
+          <!-- Interactive 3-Beat Instructional Walkthrough -->
+          <div
+            class="pf-tour"
+            id="walkthrough"
+            data-tour-root
+            role="region"
+            aria-label="Interactive walkthrough"
+          >
+            <div class="pf-tour__topbar">
+              <div class="pf-tour__status" aria-live="polite">
+                <strong>Guided walkthrough</strong>
+                <span aria-hidden="true">·</span>
+                <span data-tour-counter>Step 1 of 3</span>
+              </div>
+              <div class="pf-tour__controls">
+                <button
+                  class="pf-tour__nav-btn"
+                  type="button"
+                  data-tour-prev
+                  disabled
+                >
+                  Previous
+                </button>
+                <button
+                  class="pf-tour__nav-btn pf-tour__nav-btn--next"
+                  type="button"
+                  data-tour-next
+                >
+                  Next step →
+                </button>
+              </div>
+            </div>
+
+            <div
+              class="pf-tour__chapters"
+              role="tablist"
+              aria-label="Walkthrough chapters"
             >
-              Copy
-            </button>
-          </div>
-        </div>
-      </section>
-
-      <section class="orbit-stage-wrap" aria-label="Pitchfork Desktop preview">
-        <div class="orbit-stage-frame">
-          <div class="orbit-stage-bar">
-            <div class="orbit-scenarios" role="group" aria-label="Demo views">
-              <button type="button" data-scenario="main" aria-pressed="true">
-                Main view
-              </button>
-              <button type="button" data-scenario="fork-worker" aria-pressed="false">
-                Fork a worker
-              </button>
-              <button type="button" data-scenario="wiki" aria-pressed="false">
-                Wiki proposal
-              </button>
-              <button type="button" data-scenario="attention" aria-pressed="false">
-                Review flow
-              </button>
-            </div>
-            <a class="orbit-stage-bar__full" href={DEMO_URL}>
-              Open full screen
-              <span aria-hidden="true">↗</span>
-            </a>
-          </div>
-
-          <div class="orbit-stage">
-            <iframe
-              data-embed-frame
-              data-embed-base="/demo-app/index.html"
-              title="Interactive Pitchfork Desktop demo"
-              loading="eager"
-              allow="clipboard-write"
-            ></iframe>
-          </div>
-        </div>
-
-        <div class="orbit-stage-mobile" data-mobile-showcase>
-          <div class="orbit-stage-bar">
-            <div class="orbit-scenarios" role="tablist" aria-label="Screenshot views">
-              {MOBILE_SCENARIOS.map((item, idx) => (
+              {TOUR_STEPS.map((step, idx) => (
                 <button
                   type="button"
                   role="tab"
-                  id={`mobile-tab-${item.id}`}
-                  aria-controls={`mobile-panel-${item.id}`}
+                  class="pf-tour__chapter"
+                  id={`tour-tab-${step.id}`}
+                  aria-controls={`tour-panel-${step.id}`}
                   aria-selected={idx === 0 ? "true" : "false"}
                   tabindex={idx === 0 ? 0 : -1}
-                  data-mobile-tab={item.id}
+                  data-tour-step={idx}
+                  data-tour-scenario={step.scenario}
+                  data-watch-title={step.watchTitle}
+                  data-watch-desc={step.watchDesc}
                 >
-                  {item.label}
+                  <span class="pf-tour__num">{step.num}</span>
+                  <span class="pf-tour__label">{step.label}</span>
                 </button>
               ))}
             </div>
-          </div>
 
-          {MOBILE_SCENARIOS.map((item, idx) => (
-            <figure
-              class="orbit-stage-mobile__panel"
+            <div class="pf-tour__watch">
+              <div class="pf-tour__watch-copy">
+                <span class="pf-tour__watch-kicker">Watch this</span>
+                <p class="pf-tour__watch-title" data-tour-watch-title>
+                  {TOUR_STEPS[0].watchTitle}
+                </p>
+                <p class="pf-tour__watch-desc" data-tour-watch-desc>
+                  {TOUR_STEPS[0].watchDesc}
+                </p>
+              </div>
+              <a class="pf-tour__full-link" href={DEMO_URL}>
+                Open full screen
+                <span aria-hidden="true">↗</span>
+              </a>
+            </div>
+
+            <div
+              class="pf-tour__iframe-wrap"
+              id="pf-tour-desktop-panel"
               role="tabpanel"
-              id={`mobile-panel-${item.id}`}
-              aria-labelledby={`mobile-tab-${item.id}`}
-              data-mobile-panel={item.id}
-              hidden={idx !== 0}
+              aria-labelledby="tour-tab-fork"
+              data-tour-desktop-panel
             >
-              <img
-                src={item.src}
-                alt={item.alt}
-                width="760"
-                height="600"
-                loading={idx === 0 ? "eager" : "lazy"}
-                decoding={idx === 0 ? "sync" : "async"}
-              />
-              <figcaption class="orbit-stage-mobile__caption">{item.caption}</figcaption>
-            </figure>
-          ))}
+              <iframe
+                data-embed-frame
+                data-embed-base={DEMO_BASE}
+                title="Interactive Pitchfork Desktop walkthrough"
+                loading="eager"
+                allow="clipboard-write"
+              ></iframe>
+            </div>
+
+            <div class="pf-tour__mobile-shots">
+              {TOUR_STEPS.map((step, idx) => (
+                <figure
+                  id={`tour-panel-${step.id}`}
+                  role="tabpanel"
+                  aria-labelledby={`tour-tab-${step.id}`}
+                  data-tour-mobile-panel={idx}
+                  hidden={idx !== 0}
+                >
+                  <img
+                    src={step.screenshot}
+                    alt={step.alt}
+                    width="1120"
+                    height="700"
+                    loading={idx === 0 ? "eager" : "lazy"}
+                    decoding={idx === 0 ? "sync" : "async"}
+                  />
+                  <figcaption class="pf-tour__mobile-caption">
+                    {step.watchDesc}
+                  </figcaption>
+                </figure>
+              ))}
+            </div>
+          </div>
         </div>
       </section>
 
-      <section class="orbit-band-section" aria-labelledby="arch-heading">
-        <div class="orbit-inner">
-          <div class="orbit-section__head">
-            <h2 id="arch-heading">How Pitchfork works</h2>
+      <!-- Section 2: The Problem (Crisp Daylight Paper Band) -->
+      <section
+        class="pf-band pf-band--paper"
+        id="why-pitchfork"
+        aria-labelledby="problem-heading"
+      >
+        <div class="pf-container">
+          <div class="pf-section-head">
+            <span class="pf-eyebrow">The problem</span>
+            <h2 id="problem-heading">
+              Right now, you orchestrate your agents.<br />
+              Let one agent handle it instead
+            </h2>
+          </div>
+
+          <div class="pf-problem-grid">
+            {PROBLEM_BEATS.map((item) => (
+              <article class="pf-problem-card">
+                <div class="pf-problem-card__top">
+                  <div class="pf-problem-card__meta">
+                    <span class="pf-problem-card__tag">{item.tag}</span>
+                    <span class="pf-problem-card__peers">{item.peers}</span>
+                  </div>
+                  <h3>{item.problemTitle}</h3>
+                  <p class="pf-problem-card__pain">{item.problemBody}</p>
+                </div>
+
+                <div class="pf-problem-card__fix">
+                  <span class="pf-problem-card__fix-kicker">Pitchfork</span>
+                  <strong class="pf-problem-card__fix-title">
+                    {item.fixTitle}
+                  </strong>
+                  <p>{item.fixBody}</p>
+                </div>
+              </article>
+            ))}
+          </div>
+
+          <div class="pf-pullout">
+            <div class="pf-pullout__left">
+              <TridentMark size={38} idSuffix="pullout" />
+              <div>
+                <p class="pf-pullout__title">Just talk to it.</p>
+                <p class="pf-pullout__sub">
+                  One dependable implement for your whole workflow.
+                </p>
+              </div>
+            </div>
+            <a class="pf-btn pf-btn--primary" href="#compare">
+              Compare harnesses
+            </a>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 3: Meta-Harness Architecture Showcase (Deep Charcoal Band) -->
+      <section
+        class="pf-band pf-band--obsidian"
+        aria-labelledby="meta-harness-heading"
+      >
+        <div class="pf-container">
+          <div class="pf-section-head pf-section-head--dark">
+            <span class="pf-eyebrow pf-eyebrow--dark">Meta-harness</span>
+            <h2 id="meta-harness-heading">
+              Runs the harnesses you already trust underneath
+            </h2>
             <p>
-              One local daemon (<code>fkd</code>) holds your projects, history,
-              pages, and rules behind one conversation. Talk to Main; it handles
-              the rest.
+              Keep the models and coding runners you prefer while Pitchfork
+              manages one conversation, shared memory, and calm approvals across
+              every screen.
             </p>
           </div>
 
-          <div class="orbit-arch-grid">
-            <article class="orbit-arch-item">
-              <div class="orbit-arch-item__head">
-                <span class="orbit-arch-num" aria-hidden="true">01</span>
-                <h3>One agent with all your context</h3>
+          <div class="pf-arch-stage">
+            <div class="pf-arch-flow">
+              <div>
+                <span class="pf-arch-col__label">Underneath</span>
+                <div class="pf-arch-chips">
+                  {HARNESSES.map((name) => (
+                    <div class="pf-arch-chip">{name}</div>
+                  ))}
+                </div>
               </div>
-              <p>
-                Skip blank chat tabs and stop re-explaining your setup. Main
-                carries your Projects, Pages, Designs, and searchable local
-                history across repos and machines in one thread.
-              </p>
-            </article>
 
-            <article class="orbit-arch-item">
-              <div class="orbit-arch-item__head">
-                <span class="orbit-arch-num" aria-hidden="true">02</span>
-                <h3>Automatic project management</h3>
+              <div class="pf-arch-arrow" aria-hidden="true">→</div>
+
+              <div class="pf-arch-hub">
+                <div class="pf-arch-hub__title">
+                  <TridentMark size={28} idSuffix="hub" />
+                  <span>Pitchfork Meta-Harness</span>
+                </div>
+                <ul class="pf-arch-hub__list">
+                  <li>
+                    <strong>One Trunk</strong>
+                    <span>Single conversation that forks work without blocking</span>
+                  </li>
+                  <li>
+                    <strong>Structured Wiki</strong>
+                    <span>Updated as you work; trimmed on scheduled maintenance</span>
+                  </li>
+                  <li>
+                    <strong>Extension System</strong>
+                    <span>Custom tools, native views, and calm approvals</span>
+                  </li>
+                </ul>
               </div>
-              <p>
-                Main groups ongoing workstreams into canonical Projects
-                automatically, linking threads, Pages, Designs, and Wiki paths.
-                Run each in pairing or delegated mode with a standing bar and
-                quiet-update dots.
-              </p>
-            </article>
 
-            <article class="orbit-arch-item">
-              <div class="orbit-arch-item__head">
-                <span class="orbit-arch-num" aria-hidden="true">03</span>
-                <h3>Clean context switching</h3>
-              </div>
-              <p>
-                Filter Main by Project in the left rail without resetting
-                history, spin off a <code>/fork</code> Branch and return with{" "}
-                <code>/back</code>, or click Discuss in the Attention Dock to
-                reply in context.
-              </p>
-            </article>
+              <div class="pf-arch-arrow" aria-hidden="true">→</div>
 
-            <article class="orbit-arch-item">
-              <div class="orbit-arch-item__head">
-                <span class="orbit-arch-num" aria-hidden="true">04</span>
-                <h3>Fork and merge background work</h3>
-              </div>
-              <p>
-                Keep talking on Main while background Workers run in separate
-                Git worktrees (alongside shared or private workspaces).{" "}
-                <code>validateWorktreeMerge</code> and a per-repo FIFO merge
-                lock land verified results cleanly.
-              </p>
-            </article>
-
-            <article class="orbit-arch-item">
-              <div class="orbit-arch-item__head">
-                <span class="orbit-arch-num" aria-hidden="true">05</span>
-                <h3>Learns through a built-in Git wiki</h3>
-              </div>
-              <p>
-                State a preference or correct a habit and your assistant updates
-                a Markdown Tree Wiki in Git. Rules inherit down every project
-                and branch, and proposed edits are linted before they land.
-              </p>
-            </article>
-
-            <article class="orbit-arch-item">
-              <div class="orbit-arch-item__head">
-                <span class="orbit-arch-num" aria-hidden="true">06</span>
-                <h3>Interrupts only when you decide</h3>
-              </div>
-              <p>
-                Routine work stays quiet while decisions, approvals, secrets,
-                and notices surface in one Attention Dock across Desktop,{" "}
-                <code>fk-rex</code>, and iPhone. Masked secrets save to a{" "}
-                <code>0600</code> vault.
-              </p>
-            </article>
-
-            <article class="orbit-arch-item">
-              <div class="orbit-arch-item__head">
-                <span class="orbit-arch-num" aria-hidden="true">07</span>
-                <h3>Local ledger and extensible SDK</h3>
-              </div>
-              <p>
-                Ledger entries write to append-only SQLite WAL tables alongside
-                per-thread JSONL logs, and search indexes rebuild from both. Add
-                tools or sandboxed panels with <code>@pitchfork/sdk</code>;
-                capability changes require approval before loading.
-              </p>
-            </article>
-
-            <article class="orbit-arch-item">
-              <div class="orbit-arch-item__head">
-                <span class="orbit-arch-num" aria-hidden="true">08</span>
-                <h3>Verified core invariants</h3>
-              </div>
-              <p>
-                Core merge, turn-lifecycle, and queue contracts are checked with
-                TLA+/TLC and three Quint specs whose recorded ITF traces replay
-                against real SQLite, runtime, and Git code.
-              </p>
-            </article>
-          </div>
-        </div>
-      </section>
-
-      <section class="orbit-band-section orbit-band-section--surface" aria-labelledby="clients-heading">
-        <div class="orbit-inner">
-          <div class="orbit-split">
-            <div class="orbit-split__intro">
-              <h2 id="clients-heading">Desktop, terminal and iPhone</h2>
-              <p>
-                Start talking on Desktop, check in from a terminal over SSH, or
-                answer a pending decision on your iPhone. Every client shares
-                the same single conversation on your local <code>fkd</code>{" "}
-                daemon.
-              </p>
-            </div>
-            <ul class="orbit-split__list">
-              <li>
-                <a href="/docs/desktop/">
-                  <strong>Desktop</strong>
-                  <span>macOS Tauri shell with React workbench</span>
-                  <span class="orbit-split__arrow" aria-hidden="true">→</span>
-                </a>
-              </li>
-              <li>
-                <a href="/docs/cli-and-tui/">
-                  <strong>fk-rex TUI</strong>
-                  <span>Rust terminal client tested down to 46×24</span>
-                  <span class="orbit-split__arrow" aria-hidden="true">→</span>
-                </a>
-              </li>
-              <li>
-                <a href="/docs/mobile/">
-                  <strong>Mobile</strong>
-                  <span>SwiftUI iOS app with QR code pairing</span>
-                  <span class="orbit-split__arrow" aria-hidden="true">→</span>
-                </a>
-              </li>
-            </ul>
-          </div>
-        </div>
-      </section>
-
-      <section class="orbit-band-section" aria-labelledby="docs-heading">
-        <div class="orbit-inner">
-          <div class="orbit-section__head">
-            <h2 id="docs-heading">Documentation</h2>
-            <p>
-              Generated directly from <code>docs/</code> in the repository.
-            </p>
-          </div>
-
-          <div class="orbit-docs-grid">
-            <div class="orbit-docs-group">
-              <h3>Core</h3>
-              <ul>
-                <li>
-                  <a href="/docs/concepts/">
-                    <strong>Concepts</strong>
-                    <span>How Main, Branches, Workers, and Projects relate.</span>
-                  </a>
-                </li>
-                <li>
-                  <a href="/docs/architecture/">
-                    <strong>Architecture</strong>
-                    <span>Package DAG, SQLite WAL storage, and TLC checks.</span>
-                  </a>
-                </li>
-                <li>
-                  <a href="/docs/communication/">
-                    <strong>Communication</strong>
-                    <span>Four-tier message routing and the Attention Dock.</span>
-                  </a>
-                </li>
-                <li>
-                  <a href="/docs/wiki-and-monologue/">
-                    <strong>Wiki and Monologue</strong>
-                    <span>Inherited Markdown rules and opt-in background sweeps.</span>
-                  </a>
-                </li>
-                <li>
-                  <a href="/docs/providers/">
-                    <strong>Providers</strong>
-                    <span>Native agent adapters and decision model backends.</span>
-                  </a>
-                </li>
-              </ul>
-            </div>
-
-            <div class="orbit-docs-group">
-              <h3>Clients</h3>
-              <ul>
-                <li>
-                  <a href="/docs/desktop/">
+              <div>
+                <span class="pf-arch-col__label">Every device</span>
+                <div class="pf-arch-clients">
+                  <div class="pf-arch-client">
                     <strong>Desktop</strong>
-                    <span>Workbench tabs, themes, and hot-reloadable bundles.</span>
-                  </a>
-                </li>
-                <li>
-                  <a href="/docs/cli-and-tui/">
-                    <strong>CLI and fk-rex</strong>
-                    <span>Commands, server profiles, and terminal key bindings.</span>
-                  </a>
-                </li>
-                <li>
-                  <a href="/docs/mobile/">
-                    <strong>Mobile</strong>
-                    <span>Folded and split layouts with Keychain pairing.</span>
-                  </a>
-                </li>
-              </ul>
+                    <span>macOS app</span>
+                  </div>
+                  <div class="pf-arch-client">
+                    <strong>Terminal</strong>
+                    <span>
+                      <code>fk-rex</code> over SSH
+                    </span>
+                  </div>
+                  <div class="pf-arch-client">
+                    <strong>iPhone</strong>
+                    <span>Native mobile app</span>
+                  </div>
+                </div>
+              </div>
             </div>
 
-            <div class="orbit-docs-group">
-              <h3>Extending &amp; Running</h3>
-              <ul>
-                <li>
-                  <a href="/docs/extensions/">
-                    <strong>Extensions</strong>
-                    <span>SDK helpers, capability manifests, and sandboxed panels.</span>
-                  </a>
-                </li>
-                <li>
-                  <a href="/docs/operations/">
-                    <strong>Operations</strong>
-                    <span>Release installer, auth fail-safes, and recovery steps.</span>
-                  </a>
-                </li>
-              </ul>
+            <div class="pf-arch-notes">
+              <div class="pf-arch-note">
+                <span class="pf-arch-note__num">01</span>
+                <h3>Keep your provider harnesses</h3>
+                <p>
+                  Switch between Claude Code, Codex, Antigravity, Pi, OpenCode,
+                  or local models without starting over or splitting threads.
+                </p>
+              </div>
+              <div class="pf-arch-note">
+                <span class="pf-arch-note__num">02</span>
+                <h3>Shared memory that compounds</h3>
+                <p>
+                  Corrections and project doctrines flow into one structured
+                  Wiki that every runner reads on future work.
+                </p>
+              </div>
+              <div class="pf-arch-note">
+                <span class="pf-arch-note__num">03</span>
+                <h3>One live workspace on every device</h3>
+                <p>
+                  Start talking on Desktop, check progress over SSH, and answer
+                  a real decision from your iPhone.
+                </p>
+              </div>
             </div>
           </div>
+        </div>
+      </section>
+
+      <!-- Section 4: Editorial Bento Showcase (Featuring /art/bento-sky.webp) -->
+      <section class="pf-band pf-band--paper" aria-labelledby="bento-heading">
+        <div class="pf-container">
+          <div class="pf-section-head">
+            <span class="pf-eyebrow">Built for calm work</span>
+            <h2 id="bento-heading">
+              One clear surface for everything you hand off
+            </h2>
+          </div>
+
+          <div class="pf-bento-top">
+            <article class="pf-bento-sky">
+              <div class="pf-bento-sky__scrim">
+                <h3>Just talk to it</h3>
+                <p>
+                  Say what you need in plain language. No tab juggling, manual
+                  queues, or prompt rituals to remember between sessions.
+                </p>
+              </div>
+            </article>
+
+            <article class="pf-bento-card pf-bento-card--stone">
+              <div>
+                <span class="pf-bento-index">01</span>
+                <h3>Use any harness underneath</h3>
+                <p>
+                  Pick the right runner for each job without losing context or
+                  migrating your rules.
+                </p>
+              </div>
+              <ul class="pf-runner-list">
+                <li>
+                  <strong>Claude Code &amp; Codex</strong>
+                  <span>Native CLI</span>
+                </li>
+                <li>
+                  <strong>Antigravity &amp; Pi</strong>
+                  <span>MCP / IDE</span>
+                </li>
+                <li>
+                  <strong>OpenCode &amp; Local Models</strong>
+                  <span>Local / API</span>
+                </li>
+              </ul>
+            </article>
+          </div>
+
+          <div class="pf-bento-bottom">
+            <article class="pf-bento-card">
+              <div>
+                <span class="pf-bento-index">02</span>
+                <h3>Extracts new doctrines automatically</h3>
+                <p>
+                  Your agent proposes Wiki updates as you work together, then
+                  trims and prunes stale entries during scheduled maintenance.
+                </p>
+              </div>
+            </article>
+
+            <article class="pf-bento-card">
+              <div>
+                <span class="pf-bento-index">03</span>
+                <h3>Proactive Background Monologue</h3>
+                <p>
+                  Checks open projects in the background, handles routine wiki
+                  upkeep on its own, and tells you concisely what changed.
+                </p>
+              </div>
+            </article>
+
+            <article class="pf-bento-card">
+              <div>
+                <span class="pf-bento-index">04</span>
+                <h3>Extension system &amp; calm Attention Dock</h3>
+                <p>
+                  Add custom tools, native views, and sandboxed panels. Routine
+                  updates stay quiet; only real decisions interrupt your day.
+                </p>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 5: Honest 6-Way Comparison -->
+      <section
+        class="pf-band pf-band--stone"
+        id="compare"
+        aria-labelledby="compare-heading"
+      >
+        <div class="pf-container">
+          <div class="pf-section-head">
+            <span class="pf-eyebrow">Compare</span>
+            <h2 id="compare-heading">How Pitchfork compares</h2>
+            <p>
+              A fair look at how six tools handle active chats, sessions,
+              underlying harnesses, memory, and background upkeep.
+            </p>
+          </div>
+
+          <!-- Desktop 6-way table -->
+          <div class="pf-compare-table-wrap">
+            <table class="pf-compare-table">
+              <thead>
+                <tr>
+                  <th scope="col">Capability</th>
+                  {COMPARE_TOOLS.map((tool) => (
+                    <th
+                      scope="col"
+                      class={tool.featured ? "is-pitchfork" : undefined}
+                    >
+                      {tool.name}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {COMPARE_ROWS.map((row) => (
+                  <tr>
+                    <th scope="row">{row.label}</th>
+                    {COMPARE_TOOLS.map((tool) => {
+                      const cell = row.values[tool.key];
+                      return (
+                        <td class={tool.featured ? "is-pitchfork" : undefined}>
+                          <span class={`pf-status pf-status--${cell.status}`}>
+                            <span class="pf-status__mark" aria-hidden="true">
+                              {glyphFor(cell.status)}
+                            </span>
+                            <span>{cell.text}</span>
+                          </span>
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Mobile / tablet stacked cards (0px horizontal overflow) -->
+          <div class="pf-compare-cards" aria-label="Comparison cards">
+            {COMPARE_TOOLS.map((tool) => (
+              <article
+                class={`pf-compare-card${tool.featured ? " pf-compare-card--pitchfork" : ""}`}
+              >
+                <div class="pf-compare-card__head">{tool.name}</div>
+                <dl>
+                  {COMPARE_ROWS.map((row) => {
+                    const cell = row.values[tool.key];
+                    return (
+                      <div class="pf-compare-card__row">
+                        <dt>{row.label}</dt>
+                        <dd>
+                          <span class={`pf-status pf-status--${cell.status}`}>
+                            <span class="pf-status__mark" aria-hidden="true">
+                              {glyphFor(cell.status)}
+                            </span>
+                            <span>{cell.text}</span>
+                          </span>
+                        </dd>
+                      </div>
+                    );
+                  })}
+                </dl>
+              </article>
+            ))}
+          </div>
+
+          <p class="pf-compare-note">
+            Claude Code offers parallel subagents and auto-memory, Codex supports
+            parallel subagents and scheduled automations, T3 Code adds in-thread
+            delegation and mobile approvals, and Hermes combines isolated
+            subagents with scheduling. Single-chat bots like Grok bot often
+            queue follow-ups while busy. Pitchfork is built around one permanent
+            non-blocking trunk across all your projects, running real provider
+            harnesses underneath with a structured inherited Wiki and an
+            always-on Background Monologue.
+          </p>
+        </div>
+      </section>
+
+      <!-- Section 6: Calm Morning Horizon Closing Install Band -->
+      <section
+        class="pf-closing-band"
+        id="install"
+        aria-labelledby="install-heading"
+      >
+        <div class="pf-closing-art" aria-hidden="true">
+          <img
+            src="/art/footer-field.webp"
+            alt=""
+            width="1344"
+            height="756"
+            loading="lazy"
+            decoding="async"
+          />
+        </div>
+
+        <div class="pf-container pf-closing-inner">
+          <h2 id="install-heading">One Agent. Start talking</h2>
+          <div class="pf-closing-actions">
+            <a class="pf-btn pf-btn--primary" href={RELEASE_URL}>
+              Download for macOS
+            </a>
+            <div class="pf-install-box" role="region" aria-label="Install command">
+              <code class="pf-install-box__code">
+                <span class="pf-install-box__prompt" aria-hidden="true">$</span>
+                <span>{INSTALL_CMD}</span>
+              </code>
+              <button
+                class="pf-install-box__copy"
+                type="button"
+                data-copy={INSTALL_CMD}
+              >
+                Copy
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="pf-footer-bar">
+          <footer class="pf-footer">
+            <div class="pf-footer__left">
+              <TridentMark size={22} idSuffix="footer" />
+              <span>Pitchfork · MIT licensed</span>
+            </div>
+            <nav class="pf-footer__links" aria-label="Footer">
+              <a href="/docs/">Docs</a>
+              <a href={RELEASE_URL}>Releases</a>
+              <a href={REPO_URL}>GitHub</a>
+            </nav>
+          </footer>
         </div>
       </section>
     </main>
-
-    <div class="orbit-footer-wrap">
-      <footer class="orbit-footer">
-        <span>MIT licensed. Source on <a href="https://github.com/patleeman/pitchfork">GitHub</a>.</span>
-        <span>Docs built from <code>docs/</code>.</span>
-      </footer>
-    </div>
 
     <script>
       const frame = document.querySelector("[data-embed-frame]");
       const mobileOrTouch = window.matchMedia("(max-width: 1023px), (pointer: coarse)");
 
-      // Assign the iframe src only on desktop fine-pointer viewports (>= 1024px).
-      // Phones, foldables, tablets, and coarse-pointer devices never load /demo-app/.
+      // Close mobile nav menu after clicking any anchor inside it.
+      const mobileNav = document.querySelector(".pf-mobile-nav");
+      mobileNav?.querySelectorAll("a").forEach((link) => {
+        link.addEventListener("click", () => {
+          mobileNav.removeAttribute("open");
+        });
+      });
+
+      // Walkthrough step state
+      const tabs = [...document.querySelectorAll("[data-tour-step]")];
+      const desktopPanel = document.querySelector("[data-tour-desktop-panel]");
+      const mobilePanels = [...document.querySelectorAll("[data-tour-mobile-panel]")];
+      const counter = document.querySelector("[data-tour-counter]");
+      const watchTitle = document.querySelector("[data-tour-watch-title]");
+      const watchDesc = document.querySelector("[data-tour-watch-desc]");
+      const prevBtn = document.querySelector("[data-tour-prev]");
+      const nextBtn = document.querySelector("[data-tour-next]");
+
+      let currentIndex = 0;
       let booted = false;
       let ready = false;
-      let activeScenario = "main";
       let pendingScenario = null;
+
+      const activeScenarioFor = (idx) => tabs[idx]?.dataset.tourScenario || "tour-fork";
+
+      const syncTabPanelsAria = () => {
+        const isMobile = mobileOrTouch.matches;
+        tabs.forEach((btn, i) => {
+          const mobilePanelId = mobilePanels[i]?.id || "";
+          btn.setAttribute("aria-controls", isMobile ? mobilePanelId : "pf-tour-desktop-panel");
+        });
+        const activeTab = tabs[currentIndex];
+        if (desktopPanel && activeTab?.id) {
+          desktopPanel.setAttribute("aria-labelledby", activeTab.id);
+        }
+      };
 
       const dispatchScenario = (scenario) => {
         frame?.contentWindow?.postMessage(
@@ -462,8 +855,6 @@ const MOBILE_SCENARIOS = [
         ready = false;
         pendingScenario = null;
         if (hadSrc) {
-          // Navigate to about:blank before clearing src so the loaded /demo-app/
-          // document and its runtime are released while hidden on mobile/touch.
           try {
             frame.contentWindow?.location.replace("about:blank");
           } catch {
@@ -478,71 +869,69 @@ const MOBILE_SCENARIOS = [
         if (booted || !frame || mobileOrTouch.matches) return;
         booted = true;
         ready = false;
-        pendingScenario = activeScenario !== "main" ? activeScenario : null;
+        pendingScenario = activeScenarioFor(currentIndex);
         const base = frame.dataset.embedBase || "/demo-app/index.html";
-        frame.src = `${base}?embed=1&theme=spruce`;
+        frame.src = `${base}?embed=1&tour=1&theme=mineral`;
       };
 
       const syncFrame = () => {
+        syncTabPanelsAria();
         if (mobileOrTouch.matches) unloadFrame();
         else bootFrame();
       };
 
-      syncFrame();
-      mobileOrTouch.addEventListener("change", syncFrame);
+      const setStep = (index) => {
+        const clamped = Math.max(0, Math.min(tabs.length - 1, index));
+        currentIndex = clamped;
+        const tab = tabs[clamped];
+        if (!tab) return;
 
-      // Mobile / touch static screenshot tab switcher (instantaneous swap, zero network iframe cost).
-      const mobileTabs = [...document.querySelectorAll("[data-mobile-tab]")];
-      const mobilePanels = [...document.querySelectorAll("[data-mobile-panel]")];
-      const activateMobileTab = (id) => {
-        mobileTabs.forEach((tab) => {
-          const active = tab.dataset.mobileTab === id;
-          tab.setAttribute("aria-selected", String(active));
-          tab.setAttribute("tabindex", active ? "0" : "-1");
+        tabs.forEach((btn, i) => {
+          const active = i === clamped;
+          btn.setAttribute("aria-selected", String(active));
+          btn.setAttribute("tabindex", active ? "0" : "-1");
         });
-        mobilePanels.forEach((panel) => {
-          const active = panel.dataset.mobilePanel === id;
-          panel.hidden = !active;
+
+        mobilePanels.forEach((panel, i) => {
+          panel.hidden = i !== clamped;
         });
+
+        syncTabPanelsAria();
+
+        if (counter) counter.textContent = `Step ${clamped + 1} of ${tabs.length}`;
+        if (watchTitle) watchTitle.textContent = tab.dataset.watchTitle || "";
+        if (watchDesc) watchDesc.textContent = tab.dataset.watchDesc || "";
+        if (prevBtn) prevBtn.disabled = clamped === 0;
+        if (nextBtn) {
+          nextBtn.disabled = clamped === tabs.length - 1;
+          nextBtn.textContent = clamped === tabs.length - 1 ? "Done" : "Next step →";
+        }
+
+        const scenario = activeScenarioFor(clamped);
+        if (!mobileOrTouch.matches) {
+          if (!booted) bootFrame();
+          else if (ready) dispatchScenario(scenario);
+          else pendingScenario = scenario;
+        }
       };
-      mobileTabs.forEach((tab, index) => {
-        tab.addEventListener("click", () => {
-          activateMobileTab(tab.dataset.mobileTab);
-        });
+
+      tabs.forEach((tab, idx) => {
+        tab.addEventListener("click", () => setStep(idx));
         tab.addEventListener("keydown", (event) => {
-          let nextIndex = -1;
-          if (event.key === "ArrowRight") nextIndex = (index + 1) % mobileTabs.length;
-          else if (event.key === "ArrowLeft")
-            nextIndex = (index - 1 + mobileTabs.length) % mobileTabs.length;
-          else if (event.key === "Home") nextIndex = 0;
-          else if (event.key === "End") nextIndex = mobileTabs.length - 1;
-          if (nextIndex < 0) return;
+          let targetIdx = -1;
+          if (event.key === "ArrowRight") targetIdx = (idx + 1) % tabs.length;
+          else if (event.key === "ArrowLeft") targetIdx = (idx - 1 + tabs.length) % tabs.length;
+          else if (event.key === "Home") targetIdx = 0;
+          else if (event.key === "End") targetIdx = tabs.length - 1;
+          if (targetIdx < 0) return;
           event.preventDefault();
-          const nextTab = mobileTabs[nextIndex];
-          activateMobileTab(nextTab.dataset.mobileTab);
-          nextTab.focus();
+          setStep(targetIdx);
+          tabs[targetIdx]?.focus();
         });
       });
 
-      // Scenarios queue until the embedded app signals embed-ready.
-      const markScenario = (clicked) => {
-        document.querySelectorAll("[data-scenario]").forEach((btn) => {
-          btn.setAttribute("aria-pressed", String(btn === clicked));
-        });
-      };
-
-      document.querySelectorAll("[data-scenario]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          activeScenario = btn.dataset.scenario || "main";
-          markScenario(btn);
-          if (!booted) {
-            bootFrame();
-            if (!booted) return;
-          }
-          if (ready) dispatchScenario(activeScenario);
-          else pendingScenario = activeScenario;
-        });
-      });
+      prevBtn?.addEventListener("click", () => setStep(currentIndex - 1));
+      nextBtn?.addEventListener("click", () => setStep(currentIndex + 1));
 
       window.addEventListener("message", (event) => {
         if (!booted || mobileOrTouch.matches) return;
@@ -550,16 +939,18 @@ const MOBILE_SCENARIOS = [
         if (event.data?.type !== "pitchfork:embed-ready") return;
         ready = true;
         frame?.contentWindow?.postMessage(
-          { type: "pitchfork:embed-theme", theme: "spruce" },
+          { type: "pitchfork:embed-theme", theme: "mineral" },
           window.location.origin,
         );
-        if (pendingScenario) {
-          const queued = pendingScenario;
-          pendingScenario = null;
-          dispatchScenario(queued);
-        }
+        const target = pendingScenario || activeScenarioFor(currentIndex);
+        pendingScenario = null;
+        dispatchScenario(target);
       });
 
+      syncFrame();
+      mobileOrTouch.addEventListener("change", syncFrame);
+
+      // Copy buttons for installer commands
       document.querySelectorAll("[data-copy]").forEach((button) => {
         let timer = null;
         button.addEventListener("click", async () => {

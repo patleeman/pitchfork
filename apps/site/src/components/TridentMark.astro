@@ -1,9 +1,8 @@
 ---
 /*
- * Trident mark, faithful to apps/desktop/src-tauri/icons/source.svg:
- * deep forest spruce squircle tile with a forged brass three-tine trident.
- * Geometry is copied verbatim from that source; only palette stops and
- * namespaced gradient ids are customized for the pitchfork.work spruce theme.
+ * Pitchfork trident mark: faithful to apps/desktop/src-tauri/icons/source.svg,
+ * tuned for the Morning-Daylight palette (obsidian charcoal tile + warm
+ * terracotta-coral trident) with namespaced gradient IDs.
  */
 interface Props {
   size?: number;
@@ -23,20 +22,21 @@ const sheenId = `${idSuffix}-sheen`;
   viewBox="0 0 1024 1024"
   role="img"
   aria-label="Pitchfork"
+  style="flex-shrink: 0; display: block;"
 >
   <defs>
     <linearGradient id={bgId} x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#17382c" />
-      <stop offset="1" stop-color="#091813" />
+      <stop offset="0" stop-color="#24272E" />
+      <stop offset="1" stop-color="#111215" />
     </linearGradient>
     <linearGradient id={metalId} x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#f4cb74" />
-      <stop offset="0.55" stop-color="#e8ae42" />
-      <stop offset="1" stop-color="#b47d1d" />
+      <stop offset="0" stop-color="#F6A67F" />
+      <stop offset="0.52" stop-color="#DF633B" />
+      <stop offset="1" stop-color="#B43B19" />
     </linearGradient>
     <linearGradient id={sheenId} x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#ffffff" stop-opacity="0.09" />
-      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0" />
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.11" />
+      <stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0" />
     </linearGradient>
   </defs>
   <rect x="100" y="100" width="824" height="824" rx="186" fill={`url(#${bgId})`} />
@@ -48,8 +48,8 @@ const sheenId = `${idSuffix}-sheen`;
     height="821"
     rx="184.5"
     fill="none"
-    stroke="#ffffff"
-    stroke-opacity="0.08"
+    stroke="#FFFFFF"
+    stroke-opacity="0.1"
     stroke-width="3"
   />
   <g fill={`url(#${metalId})`}>

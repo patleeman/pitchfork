@@ -1,3 +1,5 @@
+@import "@fontsource-variable/newsreader/opsz.css";
+@import "@fontsource-variable/newsreader/opsz-italic.css";
 @import "@fontsource/ibm-plex-sans/latin-400.css";
 @import "@fontsource/ibm-plex-sans/latin-500.css";
 @import "@fontsource/ibm-plex-sans/latin-600.css";
@@ -7,86 +9,86 @@
 @import "@fontsource/jetbrains-mono/latin-600.css";
 
 /*
- * Deep Forest Spruce & Forged Brass tokens for pitchfork.work
- * (landing page + Starlight documentation).
- * One committed polarity: rich botanical pine surfaces, spruce-jade hairlines,
- * warm birch ink, forged brass primary accents, and mint-chalk inline code.
+ * Morning-Daylight palette for pitchfork.work (landing page + Starlight docs).
+ * One committed theme: calm daylight paper alternating with high-contrast
+ * obsidian charcoal showcase stages and warm terracotta-coral accents.
  */
 
 :root,
-[data-theme="dark"],
-[data-theme="light"] {
-  color-scheme: dark;
+[data-theme="light"],
+[data-theme="dark"] {
+  color-scheme: light;
 
-  --orbit-canvas: #091813;
-  --orbit-code-well: #06110d;
-  --orbit-surface: #0e241c;
-  --orbit-raised: #153429;
-  --orbit-hover: #1c4234;
-  --orbit-border: rgba(116, 198, 162, 0.21);
-  --orbit-border-strong: rgba(134, 214, 179, 0.36);
-  --orbit-ink: #eff5ef;
-  --orbit-body: #d7e6dd;
-  --orbit-muted: #b7d4c6;
-  --orbit-subtle: #95bdac;
-  --orbit-code: #8fe3bd;
-  --orbit-accent: #e8ae42;
-  --orbit-accent-hover: #f2c062;
-  --orbit-accent-soft: #f5d697;
-  --orbit-accent-ink: #081712;
-  --orbit-accent-line: rgba(232, 174, 66, 0.42);
-  --orbit-accent-tint: rgba(232, 174, 66, 0.12);
+  /* 4-stop daylight paper ladder (cohesive subtle warm-stone tint). */
+  --pf-paper: #f8f9fa;
+  --pf-card: #ffffff;
+  --pf-stone: #f1f2ee;
+  --pf-border: #e2e4e0;
+  --pf-border-strong: #cfd3cc;
 
-  --orbit-font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --orbit-font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  /* Daylight ink ladder (WCAG verified >= 5.8:1 muted on stone). */
+  --pf-ink: #141518;
+  --pf-body: #2e3136;
+  --pf-muted: #595e66;
 
-  /* Starlight palette overrides (locked to Deep Forest Spruce & Forged Brass). */
-  --sl-font: var(--orbit-font-sans);
-  --sl-font-mono: var(--orbit-font-mono);
-  --sl-color-accent: var(--orbit-accent);
-  --sl-color-accent-high: var(--orbit-accent-soft);
-  --sl-color-accent-low: #2b2614;
-  --sl-color-white: var(--orbit-ink);
-  --sl-color-gray-1: var(--orbit-body);
-  --sl-color-gray-2: var(--orbit-muted);
-  --sl-color-gray-3: var(--orbit-subtle);
-  --sl-color-gray-4: #3d6b59;
-  --sl-color-gray-5: #1f4336;
-  --sl-color-gray-6: var(--orbit-surface);
-  --sl-color-gray-7: var(--orbit-canvas);
-  --sl-color-black: var(--orbit-code-well);
-  --sl-color-bg: var(--orbit-canvas);
-  --sl-color-bg-nav: #0c1f18;
-  --sl-color-bg-sidebar: #0b1c16;
-  --sl-color-bg-inline-code: var(--orbit-code-well);
-  --sl-color-border: var(--orbit-border);
-  --sl-color-hairline: var(--orbit-border);
-  --sl-color-hairline-shade: var(--orbit-border);
-  --sl-color-hairline-light: var(--orbit-border-strong);
-  --sl-color-text: var(--orbit-body);
-  --sl-color-text-accent: var(--orbit-accent);
-  --sl-color-text-inactive: var(--orbit-muted);
-  --sl-color-bg-accent: var(--orbit-raised);
-}
+  /* High-contrast obsidian showcase stages. */
+  --pf-obsidian: #111215;
+  --pf-obsidian-surface: #181a1f;
+  --pf-obsidian-raised: #21242b;
+  --pf-obsidian-border: rgba(255, 255, 255, 0.11);
+  --pf-obsidian-border-strong: rgba(255, 255, 255, 0.18);
+  --pf-obsidian-ink: #f5f5f7;
+  --pf-obsidian-body: #d4d6dc;
+  --pf-obsidian-muted: #a5aab4;
 
-@supports (color: oklch(0.5 0 0)) {
-  :root,
-  [data-theme="dark"],
-  [data-theme="light"] {
-    --orbit-canvas: oklch(0.19 0.036 164);
-    --orbit-code-well: oklch(0.155 0.032 164);
-    --orbit-surface: oklch(0.242 0.044 162);
-    --orbit-raised: oklch(0.302 0.048 160);
-    --orbit-hover: oklch(0.352 0.052 159);
-    --orbit-ink: oklch(0.962 0.012 145);
-    --orbit-body: oklch(0.906 0.02 156);
-    --orbit-muted: oklch(0.84 0.036 162);
-    --orbit-subtle: oklch(0.752 0.044 162);
-    --orbit-code: oklch(0.848 0.098 160);
-    --orbit-accent: oklch(0.785 0.145 78);
-    --orbit-accent-hover: oklch(0.835 0.142 80);
-    --orbit-accent-soft: oklch(0.885 0.105 84);
-  }
+  /* Warm terracotta-coral accent (WCAG AA verified across both surfaces). */
+  --pf-accent: #cc4824;
+  --pf-accent-hover: #b43b19;
+  --pf-accent-ink: #ffffff;
+  --pf-accent-text: #b43b19;
+  --pf-accent-text-dark: #f27955;
+  --pf-accent-tint: rgba(204, 72, 36, 0.08);
+  --pf-accent-tint-dark: rgba(242, 121, 85, 0.13);
+  --pf-accent-line: rgba(204, 72, 36, 0.34);
+  --pf-accent-line-dark: rgba(242, 121, 85, 0.38);
+
+  /* Typography */
+  --pf-font-serif: "Newsreader Variable", Georgia, "Times New Roman", serif;
+  --pf-font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --pf-font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  /* Starlight light-theme overrides. */
+  --sl-font: var(--pf-font-sans);
+  --sl-font-mono: var(--pf-font-mono);
+  --sl-color-accent: var(--pf-accent-text);
+  --sl-color-accent-high: #7c240d;
+  --sl-color-accent-low: #faeae5;
+  --sl-color-white: var(--pf-ink);
+  --sl-color-gray-1: var(--pf-body);
+  --sl-color-gray-2: var(--pf-muted);
+  --sl-color-gray-3: #686d76;
+  --sl-color-gray-4: #8d929b;
+  --sl-color-gray-5: var(--pf-border-strong);
+  --sl-color-gray-6: var(--pf-stone);
+  --sl-color-gray-7: var(--pf-paper);
+  --sl-color-black: var(--pf-card);
+  --sl-color-bg: var(--pf-paper);
+  --sl-color-bg-nav: var(--pf-card);
+  --sl-color-bg-sidebar: var(--pf-stone);
+  --sl-color-bg-inline-code: var(--pf-stone);
+  --sl-color-border: var(--pf-border);
+  --sl-color-hairline: var(--pf-border);
+  --sl-color-hairline-shade: var(--pf-border);
+  --sl-color-hairline-light: var(--pf-border-strong);
+  --sl-color-text: var(--pf-body);
+  --sl-color-text-accent: var(--pf-accent-text);
+  --sl-color-text-inactive: var(--pf-muted);
+  --sl-color-bg-accent: #faeae5;
+
+  /* Compatibility aliases for SkipLink / shared Starlight partials. */
+  --orbit-accent: var(--pf-accent);
+  --orbit-accent-ink: var(--pf-accent-ink);
+  --orbit-ink: var(--pf-ink);
 }
 
 [hidden] {
@@ -105,8 +107,21 @@
 }
 
 /* ============================================================================
- * Starlight documentation refinements
+ * Starlight documentation refinements (Morning-Daylight theme)
  * ========================================================================= */
+
+.site-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  color: var(--pf-ink);
+  font-family: var(--pf-font-sans);
+  font-weight: 600;
+  font-size: 0.96rem;
+  letter-spacing: -0.015em;
+  text-decoration: none;
+  white-space: nowrap;
+}
 
 .sl-markdown-content {
   max-width: 72ch;
@@ -116,14 +131,37 @@
 .sl-markdown-content li {
   max-width: 70ch;
   line-height: 1.65;
+  color: var(--pf-body);
 }
 
+.content-panel h1,
 .sl-markdown-content h1,
-.sl-markdown-content h2,
+.sl-markdown-content h2 {
+  font-family: var(--pf-font-serif);
+  font-optical-sizing: auto;
+  font-weight: 500;
+  letter-spacing: -0.024em;
+  line-height: 1.12;
+  color: var(--pf-ink);
+}
+
 .sl-markdown-content h3,
-.content-panel h1 {
-  letter-spacing: -0.025em;
-  color: var(--orbit-ink);
+.sl-markdown-content h4 {
+  font-family: var(--pf-font-sans);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--pf-ink);
+}
+
+.sl-markdown-content a {
+  color: var(--pf-accent-text);
+  text-decoration-color: var(--pf-accent-line);
+  text-underline-offset: 2px;
+}
+
+.sl-markdown-content a:hover {
+  color: var(--pf-ink);
+  text-decoration-color: var(--pf-ink);
 }
 
 .sl-markdown-content table {
@@ -131,94 +169,112 @@
 }
 
 .sl-markdown-content code {
-  font-family: var(--orbit-font-mono);
+  font-family: var(--pf-font-mono);
   font-size: 0.875em;
 }
 
 .sl-markdown-content :not(pre) > code {
-  color: var(--orbit-code);
-  background: var(--orbit-code-well);
-  border: 1px solid var(--orbit-border);
+  color: #1f2328;
+  background: var(--pf-stone);
+  border: 1px solid var(--pf-border);
   border-radius: 4px;
   padding: 0.1em 0.34em;
 }
 
 .sl-markdown-content pre {
-  border-radius: 6px;
-  border-color: var(--orbit-border-strong);
-  background: var(--orbit-code-well) !important;
+  border-radius: 8px;
+  border: 1px solid var(--pf-border-strong);
 }
 
 .expressive-code .frame {
   --ec-frm-frameBoxShdCssVal: none;
-  border-radius: 6px;
-  border-color: var(--orbit-border-strong);
+  border-radius: 8px;
+  border: 1px solid var(--pf-border-strong);
+  background: var(--pf-card);
 }
 
-/* Keep Expressive Code's copy button clear of code lines on long commands. */
+.expressive-code pre {
+  background: var(--pf-card) !important;
+  border: 0 !important;
+}
+
 .expressive-code pre > code {
-  padding-inline-end: 3.75rem !important;
+  padding-inline-end: 1.25rem !important;
 }
 
 .expressive-code .copy {
   position: static !important;
+  inset: auto !important;
   display: flex;
+  align-items: center;
   justify-content: flex-end;
-  padding: 0.35rem 0.5rem;
-  border-top: 1px solid var(--orbit-border);
-  background: var(--orbit-surface);
+  gap: 0.45rem;
+  min-height: 0 !important;
+  height: auto !important;
+  padding: 0.28rem 0.5rem !important;
+  border-top: 1px solid var(--pf-border);
+  background: var(--pf-stone);
 }
 
 .expressive-code .copy button {
   position: relative !important;
   opacity: 1 !important;
   inset: auto !important;
+  width: 1.9rem !important;
+  height: 1.9rem !important;
   margin: 0 !important;
-  background: var(--orbit-raised) !important;
-  border-color: var(--orbit-border-strong) !important;
-  color: var(--orbit-ink) !important;
+  background: var(--pf-card) !important;
+  border: 1px solid var(--pf-border-strong) !important;
+  border-radius: 5px !important;
+  color: var(--pf-ink) !important;
 }
 
-.site-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.55rem;
-  color: var(--orbit-ink);
-  font-weight: 600;
-  font-size: 0.95rem;
-  letter-spacing: -0.015em;
-  text-decoration: none;
-  white-space: nowrap;
-}
-
-/* Search button + header chrome aligned to pine surface ladder. */
 site-search button[data-open-modal] {
-  border-radius: 5px;
-  border-color: var(--orbit-border-strong);
-  background: var(--orbit-code-well);
-  color: var(--orbit-muted);
+  border-radius: 6px;
+  border-color: var(--pf-border-strong);
+  background: var(--pf-paper);
+  color: var(--pf-muted);
 }
 
 site-search button[data-open-modal]:hover {
-  border-color: var(--orbit-accent-line);
-  color: var(--orbit-ink);
-}
-
-/* Calm active sidebar row in raised spruce with forged-brass text. */
-.sidebar a[aria-current="page"],
-.sidebar a[aria-current="page"]:hover {
-  background: var(--orbit-raised);
-  color: var(--orbit-accent);
-  font-weight: 500;
+  border-color: var(--pf-accent-line);
+  color: var(--pf-ink);
 }
 
 .sidebar a {
-  border-radius: 5px;
+  border-radius: 6px;
+  color: var(--pf-body);
+}
+
+.sidebar a:hover {
+  background: rgba(20, 21, 24, 0.05);
+  color: var(--pf-ink);
+}
+
+.sidebar a[aria-current="page"],
+.sidebar a[aria-current="page"]:hover {
+  background: var(--pf-card);
+  color: var(--pf-accent-text);
+  border: 1px solid var(--pf-border);
+  font-weight: 600;
 }
 
 .sidebar nav ul ul li,
 nav[aria-label="Main"] ul ul li {
   border-inline-start: none;
+}
+
+/* Ensure closed Starlight sidebar groups never leave phantom bounding boxes in DOM audits. */
+.sidebar details:not([open]) > :not(summary) {
+  display: none;
+}
+
+/* Keep Starlight UI controls on IBM Plex Sans instead of browser default Arial. */
+site-search button,
+site-search input,
+starlight-menu-button button,
+.sl-markdown-content button {
+  font-family: var(--pf-font-sans);
 }
 
 starlight-theme-select {
@@ -230,20 +286,15 @@ starlight-theme-select {
 }
 
 .right-sidebar a[aria-current="true"] {
-  color: var(--orbit-accent);
+  color: var(--pf-accent-text);
+  font-weight: 500;
 }
 
-/* Harmonize Starlight mobile controls with spruce palette and >=44px tap floor. */
 starlight-menu-button button {
-  background: var(--orbit-raised) !important;
-  color: var(--orbit-ink) !important;
-  border: 1px solid var(--orbit-border-strong) !important;
+  background: var(--pf-card) !important;
+  color: var(--pf-ink) !important;
+  border: 1px solid var(--pf-border-strong) !important;
   box-shadow: none !important;
-}
-
-starlight-menu-button button:hover {
-  border-color: var(--orbit-accent-line) !important;
-  color: var(--orbit-accent) !important;
 }
 
 @media (max-width: 768px) {
@@ -261,7 +312,7 @@ starlight-menu-button button:hover {
     display: inline-flex !important;
     align-items: center !important;
     justify-content: center !important;
-    border-radius: 5px !important;
+    border-radius: 6px !important;
     inset-inline-end: 0.75rem !important;
   }
 
@@ -277,129 +328,231 @@ starlight-menu-button button:hover {
 
   .sidebar a,
   mobile-starlight-toc a,
-  a[href="#_top"] {
-    display: flex;
-    align-items: center;
-    min-height: 44px;
-  }
-
+  mobile-starlight-toc summary,
+  a[href="#_top"],
   .sl-skip-link {
     min-height: 44px;
   }
 
-  mobile-starlight-toc summary {
-    min-height: 44px;
+  .sidebar a,
+  mobile-starlight-toc a,
+  a[href="#_top"] {
+    display: flex;
+    align-items: center;
   }
 }
 
 /* ============================================================================
- * Landing shell (index.astro)
+ * Morning-Daylight Landing Page (index.astro)
  * ========================================================================= */
 
-.orbit-shell,
-.orbit-shell *,
-.orbit-shell *::before,
-.orbit-shell *::after {
+.pf-shell,
+.pf-shell *,
+.pf-shell *::before,
+.pf-shell *::after {
   box-sizing: border-box;
 }
 
-.orbit-shell {
+html {
+  scroll-behavior: smooth;
+}
+
+body.pf-shell {
   margin: 0;
-  background: var(--orbit-canvas);
-  color: var(--orbit-body);
-  font-family: var(--orbit-font-sans);
+  background: var(--pf-paper);
+  color: var(--pf-body);
+  font-family: var(--pf-font-sans);
   font-size: 16px;
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
-.orbit-shell a:focus-visible,
-.orbit-shell button:focus-visible {
-  outline: 2px solid var(--orbit-accent);
+.pf-shell a:focus-visible,
+.pf-shell button:focus-visible,
+.pf-shell summary:focus-visible {
+  outline: 2px solid var(--pf-accent);
   outline-offset: 2px;
 }
 
-.orbit-shell h1,
-.orbit-shell h2,
-.orbit-shell h3 {
+:where(.pf-shell) :is(h1, h2, h3, p) {
   margin: 0;
-  color: var(--orbit-ink);
+}
+
+.pf-shell h1,
+.pf-shell h2 {
+  font-family: var(--pf-font-serif);
+  font-optical-sizing: auto;
+  font-weight: 450;
+  color: var(--pf-ink);
+  letter-spacing: -0.028em;
+}
+
+.pf-shell h3 {
+  font-family: var(--pf-font-sans);
   font-weight: 600;
-}
-
-.orbit-shell h1 {
-  letter-spacing: -0.032em;
-  line-height: 1.05;
-}
-
-.orbit-shell h2 {
-  letter-spacing: -0.024em;
-  line-height: 1.15;
-}
-
-.orbit-shell h3 {
+  color: var(--pf-ink);
   letter-spacing: -0.015em;
   line-height: 1.3;
 }
 
-.orbit-shell p {
-  margin: 0;
-}
-
-.orbit-shell code {
-  font-family: var(--orbit-font-mono);
+.pf-shell code {
+  font-family: var(--pf-font-mono);
   font-variant-numeric: tabular-nums;
 }
 
-/* Top navigation */
-.orbit-nav-wrap {
-  border-bottom: 1px solid var(--orbit-border);
-  background: var(--orbit-canvas);
+.pf-container {
+  width: 100%;
+  max-width: 78rem;
+  margin: 0 auto;
+  padding-inline: 1.5rem;
 }
 
-.orbit-nav {
+/* Shared eyebrows & headings */
+.pf-eyebrow {
+  display: inline-block;
+  margin-bottom: 0.75rem;
+  color: var(--pf-accent-text);
+  font-family: var(--pf-font-mono);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.pf-eyebrow--dark {
+  color: var(--pf-accent-text-dark);
+}
+
+.pf-section-head {
+  max-width: 52rem;
+  margin: 0 auto 3rem;
+  text-align: center;
+}
+
+.pf-section-head h2 {
+  font-size: clamp(2rem, 3.6vw, 2.9rem);
+  line-height: 1.08;
+  margin-bottom: 0.85rem;
+  text-wrap: balance;
+}
+
+.pf-section-head p {
+  color: var(--pf-muted);
+  font-size: 1.02rem;
+  line-height: 1.58;
+  max-width: 58ch;
+  margin-inline: auto;
+}
+
+.pf-section-head--dark h2 {
+  color: var(--pf-obsidian-ink);
+}
+
+.pf-section-head--dark p {
+  color: var(--pf-obsidian-muted);
+}
+
+/* Buttons */
+.pf-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  min-height: 44px;
+  padding: 0 1.35rem;
+  border-radius: 7px;
+  font-family: inherit;
+  font-size: 0.92rem;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    transform 140ms ease;
+}
+
+.pf-btn--primary {
+  border: 1px solid var(--pf-accent);
+  background: var(--pf-accent);
+  color: var(--pf-accent-ink);
+}
+
+.pf-btn--primary:hover {
+  border-color: var(--pf-accent-hover);
+  background: var(--pf-accent-hover);
+  color: var(--pf-accent-ink);
+}
+
+.pf-btn--secondary {
+  border: 1px solid var(--pf-border-strong);
+  background: rgba(255, 255, 255, 0.92);
+  color: var(--pf-ink);
+}
+
+.pf-btn--secondary:hover {
+  border-color: var(--pf-ink);
+  background: var(--pf-card);
+  color: var(--pf-ink);
+}
+
+.pf-btn--nav {
+  min-height: 44px;
+  padding: 0 1.05rem;
+  font-size: 0.875rem;
+}
+
+/* Top Daylight Header */
+.pf-header {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  background: rgba(248, 249, 250, 0.9);
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid rgba(226, 228, 224, 0.85);
+}
+
+.pf-nav {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
-  max-width: 80rem;
-  height: 58px;
+  max-width: 78rem;
+  min-height: 62px;
   margin: 0 auto;
-  padding: 0 1.5rem;
+  padding: 0.35rem 1.5rem;
 }
 
-.orbit-nav__brand {
+.pf-brand {
   display: inline-flex;
   align-items: center;
-  gap: 0.6rem;
+  gap: 0.58rem;
   min-height: 44px;
-  color: var(--orbit-ink);
-  font-size: 0.96rem;
+  color: var(--pf-ink);
+  font-size: 0.98rem;
   font-weight: 600;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.02em;
   text-decoration: none;
   white-space: nowrap;
 }
 
-.orbit-nav__brand:hover {
-  color: var(--orbit-ink);
-}
-
-.orbit-nav__links {
-  display: inline-flex;
+.pf-nav__links {
+  display: flex;
   align-items: center;
   gap: 0.25rem;
 }
 
-.orbit-nav__links a {
+.pf-nav__links a:not(.pf-btn) {
   display: inline-flex;
   align-items: center;
   min-height: 44px;
-  padding: 0 0.8rem;
-  border-radius: 5px;
-  color: var(--orbit-muted);
-  font-size: 0.875rem;
+  padding: 0 0.78rem;
+  border-radius: 6px;
+  color: var(--pf-muted);
+  font-size: 0.88rem;
   font-weight: 500;
   text-decoration: none;
   white-space: nowrap;
@@ -408,191 +561,203 @@ starlight-menu-button button:hover {
     background-color 140ms ease;
 }
 
-.orbit-nav__links a:hover {
-  color: var(--orbit-ink);
-  background: var(--orbit-surface);
+.pf-nav__links a:not(.pf-btn):hover {
+  color: var(--pf-ink);
+  background: rgba(20, 21, 24, 0.045);
 }
 
-/* Hero band */
-.orbit-hero {
-  max-width: 80rem;
-  margin: 0 auto;
-  padding: 1.5rem 1.5rem 1.15rem;
+.pf-nav__cta {
+  margin-left: 0.5rem;
 }
 
-.orbit-hero__top {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 2rem;
+/* Mobile menu (<details>) */
+.pf-mobile-nav {
+  display: none;
+  position: relative;
 }
 
-.orbit-hero__copy {
-  max-width: 50rem;
+.pf-mobile-nav summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 0.85rem;
+  border: 1px solid var(--pf-border-strong);
+  border-radius: 7px;
+  background: var(--pf-card);
+  color: var(--pf-ink);
+  font-size: 0.875rem;
+  font-weight: 500;
+  list-style: none;
+  cursor: pointer;
 }
 
-.orbit-spec-strip {
-  display: grid;
-  grid-template-columns: repeat(2, auto);
-  gap: 0 1.75rem;
-  flex-shrink: 0;
-  margin: 0;
-  padding-top: 0.55rem;
-  border-top: 1px solid var(--orbit-border);
+.pf-mobile-nav summary::-webkit-details-marker {
+  display: none;
 }
 
-.orbit-spec-strip > div {
+.pf-mobile-nav__panel {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 0.5rem);
   display: flex;
   flex-direction: column;
-  gap: 0.1rem;
+  min-width: 12.5rem;
+  padding: 0.45rem;
+  border: 1px solid var(--pf-border-strong);
+  border-radius: 10px;
+  background: var(--pf-card);
+  box-shadow: 0 18px 36px -14px rgba(20, 21, 24, 0.18);
+  z-index: 60;
 }
 
-.orbit-spec-strip dt {
-  color: var(--orbit-accent);
-  font-family: var(--orbit-font-mono);
-  font-size: 0.68rem;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+.pf-mobile-nav__panel a {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 0.85rem;
+  border-radius: 6px;
+  color: var(--pf-body);
+  font-size: 0.92rem;
+  font-weight: 500;
+  text-decoration: none;
 }
 
-.orbit-spec-strip dd {
-  margin: 0;
-  color: var(--orbit-muted);
-  font-family: var(--orbit-font-mono);
-  font-size: 0.74rem;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+.pf-mobile-nav__panel a:hover {
+  background: var(--pf-stone);
+  color: var(--pf-ink);
 }
 
-.orbit-hero h1 {
-  font-size: clamp(2rem, 3.45vw, 2.75rem);
-  font-weight: 600;
-  margin-bottom: 0.5rem;
+/* Hero + Sunlit Morning Field */
+.pf-hero-band {
+  position: relative;
+  overflow-x: clip;
+  background-color: var(--pf-paper);
+  padding-top: 2.35rem;
+  padding-bottom: 4.25rem;
 }
 
-.orbit-hero__lede {
-  max-width: 62ch;
-  color: var(--orbit-muted);
-  font-size: 0.99rem;
-  line-height: 1.55;
+.pf-hero-art {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
 }
 
-.orbit-hero__actions {
+.pf-hero-art img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 62%;
+}
+
+/* Soft morning-sky veil keeps headline & CTAs crisp while revealing the sunlit meadow above the fold at 1440x900. */
+.pf-hero-art::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    to bottom,
+    #f8f9fa 0%,
+    rgba(248, 249, 250, 0.82) 12%,
+    rgba(248, 249, 250, 0.36) 26%,
+    rgba(248, 249, 250, 0) 42%,
+    rgba(248, 249, 250, 0) 88%,
+    rgba(248, 249, 250, 0.86) 97%,
+    #f8f9fa 100%
+  );
+  z-index: 1;
+}
+
+.pf-hero-inner {
+  position: relative;
+  z-index: 2;
+}
+
+.pf-hero-copy {
+  max-width: 48rem;
+  margin: 0 auto 1.65rem;
+  text-align: center;
+}
+
+.pf-hero-copy h1 {
+  font-size: clamp(2.2rem, 5.2vw, 4.15rem);
+  font-weight: 450;
+  line-height: 1.03;
+  letter-spacing: -0.032em;
+  margin-bottom: 0.85rem;
+  text-wrap: balance;
+}
+
+.pf-hero-lede {
+  max-width: 58ch;
+  margin: 0 auto;
+  color: var(--pf-body);
+  font-size: clamp(1rem, 1.3vw, 1.1rem);
+  line-height: 1.54;
+}
+
+.pf-hero-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: center;
+  gap: 0.7rem;
+  margin-top: 1.3rem;
+}
+
+/* Single-line copyable installer command */
+.pf-install-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 0.75rem;
-  margin-top: 1rem;
+  max-width: 100%;
+  min-height: 46px;
+  margin-top: 0.9rem;
+  padding: 0.25rem 0.3rem 0.25rem 0.95rem;
+  border: 1px solid var(--pf-border-strong);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 6px 20px -14px rgba(20, 21, 24, 0.25);
 }
 
-.orbit-btn-primary {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.45rem;
-  min-height: 44px;
-  padding: 0 1.2rem;
-  border: 1px solid var(--orbit-accent);
-  border-radius: 5px;
-  background: var(--orbit-accent);
-  color: var(--orbit-accent-ink);
-  font-family: inherit;
-  font-size: 0.875rem;
-  font-weight: 600;
-  text-decoration: none;
-  white-space: nowrap;
-  cursor: pointer;
-  transition:
-    background-color 140ms ease,
-    border-color 140ms ease;
-}
-
-.orbit-btn-primary:hover {
-  background: var(--orbit-accent-hover);
-  border-color: var(--orbit-accent-hover);
-  color: var(--orbit-accent-ink);
-}
-
-.orbit-btn-secondary {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.45rem;
-  min-height: 44px;
-  padding: 0 1.2rem;
-  border: 1px solid var(--orbit-border-strong);
-  border-radius: 5px;
-  background: var(--orbit-raised);
-  color: var(--orbit-ink);
-  font-family: inherit;
-  font-size: 0.875rem;
-  font-weight: 500;
-  text-decoration: none;
-  white-space: nowrap;
-  cursor: pointer;
-  transition:
-    background-color 140ms ease,
-    border-color 140ms ease;
-}
-
-.orbit-btn-secondary:hover {
-  background: var(--orbit-hover);
-  border-color: var(--orbit-accent-line);
-  color: var(--orbit-ink);
-}
-
-.orbit-install {
+.pf-install-box__code {
   display: flex;
   align-items: center;
-  gap: 0.65rem;
+  gap: 0.5rem;
   min-width: 0;
-  max-width: 100%;
-  min-height: 44px;
-  padding: 0.2rem 0.2rem 0.2rem 0.85rem;
-  border: 1px solid var(--orbit-border-strong);
-  border-radius: 5px;
-  background: var(--orbit-code-well);
+  color: var(--pf-ink);
+  font-family: var(--pf-font-mono);
+  font-size: 0.81rem;
+  line-height: 1.3;
+  white-space: nowrap;
 }
 
-.orbit-install__prompt {
-  flex-shrink: 0;
-  color: var(--orbit-accent);
-  font-family: var(--orbit-font-mono);
-  font-size: 0.8rem;
+.pf-install-box__prompt {
+  color: var(--pf-accent-text);
   font-weight: 600;
   user-select: none;
 }
 
-.orbit-install code {
-  min-width: 0;
-  overflow-x: auto;
-  color: var(--orbit-code);
-  font-size: 0.78rem;
-  line-height: 1.4;
-  white-space: nowrap;
-  scrollbar-width: none;
-}
-
-.orbit-install code::-webkit-scrollbar {
-  display: none;
-}
-
-.orbit-install__copy {
+.pf-install-box__copy {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  min-width: 66px;
-  min-height: 36px;
-  padding: 0 0.8rem;
-  border: 1px solid var(--orbit-border-strong);
-  border-radius: 4px;
-  background: var(--orbit-raised);
-  color: var(--orbit-ink);
+  min-width: 68px;
+  min-height: 40px;
+  padding: 0 0.85rem;
+  border: 1px solid var(--pf-border-strong);
+  border-radius: 6px;
+  background: var(--pf-paper);
+  color: var(--pf-ink);
   font-family: inherit;
-  font-size: 0.78rem;
-  font-weight: 500;
+  font-size: 0.82rem;
+  font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
   transition:
@@ -601,677 +766,1195 @@ starlight-menu-button button:hover {
     color 140ms ease;
 }
 
-.orbit-install__copy:hover {
-  background: var(--orbit-hover);
-  border-color: var(--orbit-accent-line);
+.pf-install-box__copy:hover {
+  border-color: var(--pf-ink);
+  background: var(--pf-card);
 }
 
-.orbit-install__copy[data-copied="true"] {
-  border-color: var(--orbit-accent);
-  color: var(--orbit-accent);
+.pf-install-box__copy[data-copied="true"] {
+  border-color: var(--pf-accent);
+  background: var(--pf-accent-tint);
+  color: var(--pf-accent-text);
 }
 
-/* Interactive Workbench stage chassis */
-.orbit-stage-wrap {
-  max-width: 80rem;
-  margin: 0 auto;
-  padding: 0 1.5rem 3rem;
-}
-
-.orbit-stage-frame {
+/* Framed 3-Beat Walkthrough Stage (obsidian charcoal rising over sunlit field) */
+.pf-tour {
+  scroll-margin-top: 78px;
   overflow: hidden;
-  border: 1px solid var(--orbit-border-strong);
-  border-radius: 6px;
-  background: var(--orbit-surface);
+  border: 1px solid rgba(20, 21, 24, 0.26);
+  border-radius: 14px;
+  background: var(--pf-obsidian);
+  color: var(--pf-obsidian-ink);
   box-shadow:
-    0 18px 46px -22px rgba(2, 10, 7, 0.85),
-    0 1px 0 rgba(143, 227, 189, 0.14) inset;
+    0 28px 64px -26px rgba(17, 18, 21, 0.52),
+    0 1px 0 rgba(255, 255, 255, 0.08) inset;
 }
 
-/* Flat hairline scenario rail with forged-brass active underline */
-.orbit-stage-bar {
+.pf-tour__topbar {
   display: flex;
-  align-items: stretch;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
-  gap: 1rem;
-  min-height: 44px;
-  padding: 0 0.85rem 0 0.45rem;
-  border-bottom: 1px solid var(--orbit-border);
-  background: var(--orbit-surface);
+  gap: 0.6rem 1rem;
+  padding: 0.5rem 1rem;
+  border-bottom: 1px solid var(--pf-obsidian-border);
+  background: var(--pf-obsidian-surface);
 }
 
-.orbit-scenarios {
+.pf-tour__status {
   display: flex;
-  align-items: stretch;
-  gap: 0.25rem;
-  overflow-x: auto;
-  scrollbar-width: none;
+  align-items: center;
+  gap: 0.65rem;
+  font-family: var(--pf-font-mono);
+  font-size: 0.76rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--pf-obsidian-body);
+  white-space: nowrap;
 }
 
-.orbit-scenarios::-webkit-scrollbar {
-  display: none;
+.pf-tour__status strong {
+  color: var(--pf-obsidian-ink);
+  font-weight: 600;
 }
 
-.orbit-scenarios button {
-  position: relative;
+.pf-tour__controls {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.pf-tour__nav-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
   min-height: 44px;
-  padding: 0 0.85rem;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  background: transparent;
-  color: var(--orbit-muted);
+  padding: 0 0.9rem;
+  border: 1px solid var(--pf-obsidian-border-strong);
+  border-radius: 6px;
+  background: var(--pf-obsidian-raised);
+  color: var(--pf-obsidian-ink);
   font-family: inherit;
-  font-size: 0.81rem;
+  font-size: 0.82rem;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
   transition:
-    color 140ms ease,
-    border-color 140ms ease,
-    background-color 140ms ease;
+    background-color 140ms ease,
+    border-color 140ms ease;
 }
 
-.orbit-scenarios button:hover {
-  color: var(--orbit-ink);
-  background: rgba(143, 227, 189, 0.05);
+.pf-tour__nav-btn:hover:not(:disabled) {
+  border-color: rgba(255, 255, 255, 0.34);
+  background: #2b2f38;
 }
 
-.orbit-scenarios button[aria-pressed="true"],
-.orbit-scenarios button[aria-selected="true"] {
-  border-bottom-color: var(--orbit-accent);
-  color: var(--orbit-ink);
+.pf-tour__nav-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.pf-tour__nav-btn--next {
+  border-color: var(--pf-accent);
+  background: var(--pf-accent);
+  color: var(--pf-accent-ink);
   font-weight: 600;
 }
 
-.orbit-stage-bar__full {
-  display: inline-flex;
+.pf-tour__nav-btn--next:hover:not(:disabled) {
+  border-color: var(--pf-accent-hover);
+  background: var(--pf-accent-hover);
+}
+
+/* 3 chapter buttons */
+.pf-tour__chapters {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-bottom: 1px solid var(--pf-obsidian-border);
+  background: #14161a;
+}
+
+.pf-tour__chapter {
+  display: flex;
   align-items: center;
-  flex-shrink: 0;
-  gap: 0.35rem;
-  align-self: center;
-  min-height: 32px;
-  padding: 0 0.65rem;
-  border: 1px solid var(--orbit-border);
-  border-radius: 4px;
-  background: var(--orbit-canvas);
-  color: var(--orbit-body);
-  font-size: 0.78rem;
+  gap: 0.6rem;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0.45rem 1rem;
+  border: 0;
+  border-right: 1px solid var(--pf-obsidian-border);
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--pf-obsidian-muted);
+  font-family: inherit;
+  font-size: 0.86rem;
   font-weight: 500;
-  text-decoration: none;
-  white-space: nowrap;
+  text-align: left;
+  cursor: pointer;
   transition:
     color 140ms ease,
     background-color 140ms ease,
     border-color 140ms ease;
 }
 
-.orbit-stage-bar__full:hover {
-  border-color: var(--orbit-accent-line);
-  background: var(--orbit-raised);
-  color: var(--orbit-accent);
+.pf-tour__chapter:last-child {
+  border-right: 0;
 }
 
-.orbit-stage iframe {
+.pf-tour__chapter:hover {
+  color: var(--pf-obsidian-ink);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.pf-tour__chapter[aria-selected="true"] {
+  border-bottom-color: var(--pf-accent-text-dark);
+  background: rgba(242, 121, 85, 0.07);
+  color: var(--pf-obsidian-ink);
+  font-weight: 600;
+}
+
+.pf-tour__num {
+  flex-shrink: 0;
+  font-family: var(--pf-font-mono);
+  font-size: 0.75rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--pf-accent-text-dark);
+}
+
+.pf-tour__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Highlighted "Watch this" teaching strip */
+.pf-tour__watch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1.25rem;
+  padding: 0.65rem 1rem;
+  border-bottom: 1px solid var(--pf-obsidian-border);
+  background: #1c1f25;
+}
+
+.pf-tour__watch-copy {
+  min-width: 0;
+  flex: 1 1 24rem;
+}
+
+.pf-tour__watch-kicker {
+  display: inline-block;
+  margin-bottom: 0.15rem;
+  color: var(--pf-accent-text-dark);
+  font-family: var(--pf-font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.pf-tour__watch-title {
+  color: var(--pf-obsidian-ink);
+  font-size: 0.96rem;
+  font-weight: 600;
+  margin-bottom: 0.18rem;
+}
+
+.pf-tour__watch-desc {
+  color: var(--pf-obsidian-body);
+  font-size: 0.88rem;
+  line-height: 1.46;
+  max-width: 72ch;
+}
+
+.pf-tour__full-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  align-self: center;
+  min-height: 44px;
+  padding: 0 0.85rem;
+  border: 1px solid var(--pf-obsidian-border-strong);
+  border-radius: 6px;
+  background: var(--pf-obsidian-surface);
+  color: var(--pf-obsidian-body);
+  font-size: 0.82rem;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    color 140ms ease,
+    border-color 140ms ease;
+}
+
+.pf-tour__full-link:hover {
+  border-color: var(--pf-accent-line-dark);
+  color: var(--pf-obsidian-ink);
+}
+
+/* Desktop live iframe vs. Mobile screenshot viewport */
+.pf-tour__iframe-wrap {
+  background: var(--pf-obsidian);
+}
+
+.pf-tour__iframe-wrap iframe {
   display: block;
   width: 100%;
-  height: clamp(456px, calc(100vh - 324px), 572px);
+  height: clamp(468px, 60vh, 588px);
   border: 0;
-  background: var(--orbit-code-well);
+  background: var(--pf-obsidian);
 }
 
-/* Static screenshot showcase (shown on <=1023px or coarse-pointer touch devices) */
-.orbit-stage-mobile {
+.pf-tour__mobile-shots {
   display: none;
-  overflow: hidden;
-  border: 1px solid var(--orbit-border-strong);
-  border-radius: 6px;
-  background: var(--orbit-surface);
-  box-shadow:
-    0 18px 46px -22px rgba(2, 10, 7, 0.85),
-    0 1px 0 rgba(143, 227, 189, 0.14) inset;
+  background: var(--pf-obsidian);
 }
 
-.orbit-stage-mobile .orbit-stage-bar {
-  padding-right: 0.45rem;
-}
-
-.orbit-stage-mobile__panel {
+.pf-tour__mobile-shots figure {
   margin: 0;
-  background: var(--orbit-code-well);
 }
 
-.orbit-stage-mobile__panel img {
+.pf-tour__mobile-shots img {
   display: block;
   width: 100%;
   height: auto;
 }
 
-.orbit-stage-mobile__caption {
-  padding: 0.72rem 0.95rem;
-  border-top: 1px solid var(--orbit-border);
-  background: var(--orbit-surface);
-  color: var(--orbit-muted);
-  font-size: 0.84rem;
+.pf-tour__mobile-caption {
+  padding: 0.78rem 1rem;
+  border-top: 1px solid var(--pf-obsidian-border);
+  background: var(--pf-obsidian-surface);
+  color: var(--pf-obsidian-body);
+  font-size: 0.86rem;
+  line-height: 1.48;
+}
+
+/* ============================================================================
+ * Section 2: The Problem (Daylight Paper Band + Dark Pullout Bar)
+ * ========================================================================= */
+
+.pf-band {
+  padding: 5.5rem 0;
+  border-top: 1px solid var(--pf-border);
+}
+
+.pf-band--paper {
+  background: var(--pf-paper);
+}
+
+.pf-band--stone {
+  background: var(--pf-stone);
+}
+
+.pf-band--obsidian {
+  background: var(--pf-obsidian);
+  border-top-color: var(--pf-obsidian);
+  color: var(--pf-obsidian-body);
+}
+
+.pf-problem-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.25rem;
+}
+
+.pf-problem-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 1.35rem;
+  min-width: 0;
+  padding: 1.75rem;
+  border: 1px solid var(--pf-border);
+  border-radius: 12px;
+  background: var(--pf-card);
+}
+
+.pf-problem-card__top {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.pf-problem-card__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.pf-problem-card__tag {
+  font-family: var(--pf-font-mono);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--pf-muted);
+}
+
+.pf-problem-card__peers {
+  font-size: 0.82rem;
+  color: var(--pf-muted);
+}
+
+.pf-problem-card h3 {
+  font-size: 1.18rem;
+  color: var(--pf-ink);
+}
+
+.pf-problem-card__pain {
+  color: var(--pf-muted);
+  font-size: 0.95rem;
+  line-height: 1.56;
+}
+
+.pf-problem-card__fix {
+  padding-top: 1.15rem;
+  border-top: 1px solid var(--pf-border);
+}
+
+.pf-problem-card__fix-kicker {
+  display: inline-block;
+  margin-bottom: 0.3rem;
+  color: var(--pf-accent-text);
+  font-family: var(--pf-font-mono);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.pf-problem-card__fix-title {
+  display: block;
+  color: var(--pf-ink);
+  font-size: 1rem;
+  font-weight: 600;
+  margin-bottom: 0.28rem;
+}
+
+.pf-problem-card__fix p {
+  color: var(--pf-body);
+  font-size: 0.94rem;
+  line-height: 1.55;
+}
+
+/* Dark obsidian pullout bar (echoing Cirrus bottom bar) */
+.pf-pullout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem 2rem;
+  margin-top: 2rem;
+  padding: 1.35rem 1.75rem;
+  border: 1px solid rgba(20, 21, 24, 0.2);
+  border-radius: 12px;
+  background: var(--pf-obsidian);
+  color: var(--pf-obsidian-ink);
+}
+
+.pf-pullout__left {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  min-width: 0;
+}
+
+.pf-pullout__title {
+  color: var(--pf-obsidian-ink);
+  font-family: var(--pf-font-serif);
+  font-size: 1.35rem;
+  font-weight: 450;
+  line-height: 1.2;
+}
+
+.pf-pullout__sub {
+  color: var(--pf-obsidian-muted);
+  font-size: 0.92rem;
   line-height: 1.45;
 }
 
-/* Full-bleed ruled architectural bands (semantic sections directly under main). */
-.orbit-band-section {
-  border-top: 1px solid var(--orbit-border);
-  background: var(--orbit-canvas);
+/* ============================================================================
+ * Section 3: Meta-Harness Architecture Showcase (Calm Obsidian Charcoal)
+ * ========================================================================= */
+
+.pf-arch-stage {
+  padding: 2.25rem;
+  border: 1px solid var(--pf-obsidian-border-strong);
+  border-radius: 14px;
+  background: var(--pf-obsidian-surface);
 }
 
-.orbit-band-section--surface {
-  background: var(--orbit-surface);
+.pf-arch-flow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1.15fr) auto minmax(0, 0.85fr);
+  gap: 1.1rem;
+  align-items: center;
 }
 
-.orbit-inner {
-  max-width: 80rem;
-  margin: 0 auto;
-  padding: 3.75rem 1.5rem;
+.pf-arch-col__label {
+  display: block;
+  margin-bottom: 0.75rem;
+  font-family: var(--pf-font-mono);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--pf-obsidian-muted);
 }
 
-.orbit-section__head {
+.pf-arch-chips {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.55rem;
+}
+
+.pf-arch-chip {
+  padding: 0.68rem 0.85rem;
+  border: 1px solid var(--pf-obsidian-border);
+  border-radius: 8px;
+  background: var(--pf-obsidian-raised);
+  color: var(--pf-obsidian-ink);
+  font-size: 0.88rem;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.pf-arch-arrow {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0.75rem 2rem;
-  margin-bottom: 2.25rem;
+  align-items: center;
+  justify-content: center;
+  color: var(--pf-accent-text-dark);
+  font-family: var(--pf-font-mono);
+  font-size: 1.15rem;
+  user-select: none;
 }
 
-.orbit-section__head h2 {
-  font-size: clamp(1.5rem, 2.5vw, 1.95rem);
+.pf-arch-hub {
+  padding: 1.35rem;
+  border: 1px solid var(--pf-accent-line-dark);
+  border-radius: 10px;
+  background: #14161b;
 }
 
-.orbit-section__head p {
-  max-width: 58ch;
-  color: var(--orbit-muted);
-  font-size: 0.95rem;
+.pf-arch-hub__title {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin-bottom: 1rem;
+  color: var(--pf-obsidian-ink);
+  font-family: var(--pf-font-serif);
+  font-size: 1.35rem;
+  font-weight: 450;
 }
 
-.orbit-section__head code,
-.orbit-split__intro code {
-  padding: 0.1rem 0.34rem;
-  border: 1px solid var(--orbit-border);
-  border-radius: 4px;
-  background: var(--orbit-code-well);
-  color: var(--orbit-code);
+.pf-arch-hub__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.pf-arch-hub__list li {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  padding: 0.65rem 0.8rem;
+  border: 1px solid var(--pf-obsidian-border);
+  border-radius: 7px;
+  background: var(--pf-obsidian-raised);
+}
+
+.pf-arch-hub__list strong {
+  color: var(--pf-obsidian-ink);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.pf-arch-hub__list span {
+  color: var(--pf-obsidian-muted);
+  font-size: 0.82rem;
+  line-height: 1.4;
+}
+
+.pf-arch-clients {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.pf-arch-client {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  padding: 0.72rem 0.9rem;
+  border: 1px solid var(--pf-obsidian-border);
+  border-radius: 8px;
+  background: var(--pf-obsidian-raised);
+}
+
+.pf-arch-client strong {
+  color: var(--pf-obsidian-ink);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.pf-arch-client span {
+  color: var(--pf-obsidian-muted);
+  font-size: 0.82rem;
+}
+
+.pf-arch-client code {
+  color: var(--pf-accent-text-dark);
   font-size: 0.84em;
 }
 
-/* Hairline-divided 2x3 technical plate with forged-brass indices. */
-.orbit-arch-grid {
+.pf-arch-notes {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  border-top: 1px solid var(--orbit-border-strong);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2rem;
+  margin-top: 2rem;
+  padding-top: 1.75rem;
+  border-top: 1px solid var(--pf-obsidian-border);
 }
 
-.orbit-arch-item {
-  min-width: 0;
-  padding: 1.6rem 0;
-  border-bottom: 1px solid var(--orbit-border);
-}
-
-.orbit-arch-item:nth-child(odd) {
-  padding-right: 2.75rem;
-  border-right: 1px solid var(--orbit-border);
-}
-
-.orbit-arch-item:nth-child(even) {
-  padding-left: 2.75rem;
-}
-
-.orbit-arch-item__head {
-  display: flex;
-  align-items: baseline;
-  gap: 0.75rem;
-  margin-bottom: 0.45rem;
-}
-
-.orbit-arch-num {
-  flex-shrink: 0;
-  color: var(--orbit-accent);
-  font-family: var(--orbit-font-mono);
-  font-size: 0.78rem;
+.pf-arch-note__num {
+  display: inline-block;
+  margin-bottom: 0.35rem;
+  color: var(--pf-accent-text-dark);
+  font-family: var(--pf-font-mono);
+  font-size: 0.75rem;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.06em;
 }
 
-.orbit-arch-item h3 {
+.pf-arch-note h3 {
+  color: var(--pf-obsidian-ink);
   font-size: 1rem;
+  margin-bottom: 0.3rem;
 }
 
-.orbit-arch-item p {
-  color: var(--orbit-muted);
-  font-size: 0.91rem;
-  line-height: 1.62;
-  max-width: 54ch;
+.pf-arch-note p {
+  color: var(--pf-obsidian-muted);
+  font-size: 0.92rem;
+  line-height: 1.54;
 }
 
-.orbit-arch-item code {
-  padding: 0.1rem 0.32rem;
-  border: 1px solid var(--orbit-border);
-  border-radius: 4px;
-  background: var(--orbit-code-well);
-  color: var(--orbit-code);
-  font-size: 0.82em;
-}
+/* ============================================================================
+ * Section 4: Editorial Bento Showcase (60/40 + 3-up)
+ * ========================================================================= */
 
-/* Alternating 55/45 split band for clients */
-.orbit-split {
+.pf-bento-top {
   display: grid;
-  grid-template-columns: minmax(0, 55fr) minmax(0, 45fr);
-  gap: 3rem;
-  align-items: start;
+  grid-template-columns: minmax(0, 60fr) minmax(0, 40fr);
+  gap: 1.25rem;
+  margin-bottom: 1.25rem;
 }
 
-.orbit-split__intro h2 {
-  font-size: clamp(1.5rem, 2.5vw, 1.95rem);
-  margin-bottom: 0.75rem;
+.pf-bento-sky {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-height: 21rem;
+  overflow: hidden;
+  border: 1px solid var(--pf-border);
+  border-radius: 12px;
+  background-color: #1c222a;
+  background-image: url("/art/bento-sky.webp");
+  background-size: cover;
+  background-position: center 42%;
 }
 
-.orbit-split__intro p {
-  color: var(--orbit-muted);
+.pf-bento-sky__scrim {
+  position: relative;
+  z-index: 1;
+  padding: 5.5rem 1.85rem 1.75rem;
+  background: linear-gradient(
+    to top,
+    rgba(17, 18, 21, 0.94) 0%,
+    rgba(17, 18, 21, 0.78) 54%,
+    rgba(17, 18, 21, 0) 100%
+  );
+  color: #f5f5f7;
+}
+
+.pf-bento-sky__scrim h3 {
+  color: #f5f5f7;
+  font-family: var(--pf-font-serif);
+  font-size: 1.7rem;
+  font-weight: 450;
+  letter-spacing: -0.02em;
+  margin-bottom: 0.35rem;
+}
+
+.pf-bento-sky__scrim p {
+  color: #e4e6ec;
   font-size: 0.96rem;
-  line-height: 1.65;
-  max-width: 48ch;
+  line-height: 1.54;
+  max-width: 50ch;
 }
 
-.orbit-split__list {
+.pf-bento-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 1.25rem;
+  min-width: 0;
+  padding: 1.65rem;
+  border: 1px solid var(--pf-border);
+  border-radius: 12px;
+  background: var(--pf-card);
+}
+
+.pf-bento-card--stone {
+  background: var(--pf-stone);
+}
+
+.pf-bento-card h3 {
+  font-size: 1.12rem;
+  margin-bottom: 0.4rem;
+}
+
+.pf-bento-card p {
+  color: var(--pf-muted);
+  font-size: 0.94rem;
+  line-height: 1.56;
+}
+
+.pf-runner-list {
   list-style: none;
   margin: 0;
   padding: 0;
-  border-top: 1px solid var(--orbit-border-strong);
+  border-top: 1px solid var(--pf-border);
 }
 
-.orbit-split__list li {
-  border-bottom: 1px solid var(--orbit-border);
-}
-
-.orbit-split__list a {
+.pf-runner-list li {
   display: flex;
-  align-items: baseline;
-  gap: 1rem;
-  min-height: 44px;
-  padding: 1.05rem 0;
-  text-decoration: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.62rem 0;
+  border-bottom: 1px solid var(--pf-border);
+  font-size: 0.9rem;
 }
 
-.orbit-split__list strong {
-  flex: 0 0 8.5rem;
-  color: var(--orbit-ink);
-  font-size: 0.96rem;
+.pf-runner-list strong {
+  color: var(--pf-ink);
   font-weight: 600;
+}
+
+.pf-runner-list span {
+  color: var(--pf-muted);
+  font-size: 0.84rem;
   white-space: nowrap;
-  transition: color 140ms ease;
 }
 
-.orbit-split__list span:not(.orbit-split__arrow) {
-  flex: 1 1 auto;
-  min-width: 0;
-  color: var(--orbit-muted);
-  font-size: 0.88rem;
-}
-
-.orbit-split__list .orbit-split__arrow {
-  color: var(--orbit-accent);
-  font-family: var(--orbit-font-mono);
-  font-size: 0.88rem;
-  transition: transform 140ms ease;
-}
-
-.orbit-split__list a:hover strong {
-  color: var(--orbit-accent);
-}
-
-.orbit-split__list a:hover .orbit-split__arrow {
-  transform: translateX(4px);
-}
-
-/* Grouped documentation index */
-.orbit-docs-grid {
+.pf-bento-bottom {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 2.5rem;
+  gap: 1.25rem;
 }
 
-.orbit-docs-group h3 {
-  margin-bottom: 0.85rem;
-  color: var(--orbit-accent);
-  font-family: var(--orbit-font-mono);
-  font-size: 0.72rem;
+.pf-bento-index {
+  display: inline-block;
+  margin-bottom: 0.6rem;
+  color: var(--pf-accent-text);
+  font-family: var(--pf-font-mono);
+  font-size: 0.75rem;
   font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.06em;
 }
 
-.orbit-docs-group ul {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  border-top: 1px solid var(--orbit-border-strong);
+/* ============================================================================
+ * Section 5: 6-Way Comparison (Desktop Table + Mobile Stacked Cards)
+ * ========================================================================= */
+
+.pf-compare-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--pf-border-strong);
+  border-radius: 12px;
+  background: var(--pf-card);
 }
 
-.orbit-docs-group li {
-  border-bottom: 1px solid var(--orbit-border);
+.pf-compare-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
 }
 
-.orbit-docs-group a {
-  display: block;
-  min-height: 44px;
-  padding: 0.85rem 0;
-  text-decoration: none;
+.pf-compare-table th,
+.pf-compare-table td {
+  padding: 0.95rem 0.95rem;
+  border-bottom: 1px solid var(--pf-border);
+  text-align: left;
+  vertical-align: top;
+  line-height: 1.4;
 }
 
-.orbit-docs-group strong {
-  display: block;
-  color: var(--orbit-ink);
-  font-size: 0.92rem;
-  font-weight: 500;
-  margin-bottom: 0.15rem;
-  transition: color 140ms ease;
+.pf-compare-table tbody tr:last-child th,
+.pf-compare-table tbody tr:last-child td {
+  border-bottom: 0;
 }
 
-.orbit-docs-group span {
-  display: block;
-  color: var(--orbit-muted);
+.pf-compare-table thead th {
+  background: var(--pf-paper);
+  color: var(--pf-ink);
   font-size: 0.84rem;
-  line-height: 1.48;
+  font-weight: 600;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--pf-border-strong);
 }
 
-.orbit-docs-group a:hover strong {
-  color: var(--orbit-accent);
+.pf-compare-table thead th.is-pitchfork {
+  background: #fdf6f3;
+  color: var(--pf-accent-text);
+  border-top: 2px solid var(--pf-accent);
 }
 
-/* Footer */
-.orbit-footer-wrap {
-  border-top: 1px solid var(--orbit-border);
-  background: var(--orbit-code-well);
+.pf-compare-table tbody th {
+  color: var(--pf-ink);
+  font-weight: 600;
+  width: 24%;
 }
 
-.orbit-footer {
-  max-width: 80rem;
-  margin: 0 auto;
-  padding: 1.65rem 1.5rem 2.25rem;
+.pf-compare-table td.is-pitchfork {
+  background: #fdf6f3;
+  color: var(--pf-ink);
+  font-weight: 600;
+}
+
+.pf-status {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.35rem;
+}
+
+.pf-status__mark {
+  flex-shrink: 0;
+  font-family: var(--pf-font-mono);
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.pf-status--yes .pf-status__mark {
+  color: var(--pf-accent-text);
+}
+
+.pf-status--partial .pf-status__mark {
+  color: #595e66;
+}
+
+.pf-status--no {
+  color: var(--pf-muted);
+}
+
+.pf-status--no .pf-status__mark {
+  color: #70757e;
+}
+
+.pf-compare-cards {
+  display: none;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.pf-compare-card {
+  border: 1px solid var(--pf-border-strong);
+  border-radius: 10px;
+  background: var(--pf-card);
+  overflow: hidden;
+}
+
+.pf-compare-card--pitchfork {
+  border-top: 3px solid var(--pf-accent);
+}
+
+.pf-compare-card__head {
+  padding: 0.85rem 1.05rem;
+  border-bottom: 1px solid var(--pf-border);
+  background: var(--pf-paper);
+  color: var(--pf-ink);
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.pf-compare-card--pitchfork .pf-compare-card__head {
+  background: #fdf6f3;
+  color: var(--pf-accent-text);
+}
+
+.pf-compare-card dl {
+  margin: 0;
+  padding: 0 1.05rem;
+}
+
+.pf-compare-card__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.75rem;
+  padding: 0.7rem 0;
+  border-bottom: 1px solid var(--pf-border);
+  font-size: 0.88rem;
+  align-items: baseline;
+}
+
+.pf-compare-card__row:last-child {
+  border-bottom: 0;
+}
+
+.pf-compare-card dt {
+  color: var(--pf-body);
+}
+
+.pf-compare-card dd {
+  margin: 0;
+  text-align: right;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.pf-compare-note {
+  max-width: 72ch;
+  margin: 1.5rem auto 0;
+  color: var(--pf-muted);
+  font-size: 0.88rem;
+  line-height: 1.58;
+  text-align: center;
+}
+
+/* ============================================================================
+ * Section 6: Closing Morning Horizon Band + Quiet Footer
+ * ========================================================================= */
+
+.pf-closing-band {
+  position: relative;
+  overflow: hidden;
+  border-top: 1px solid var(--pf-border);
+  background-color: var(--pf-paper);
+  padding-top: 5.25rem;
+}
+
+.pf-closing-art {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+}
+
+.pf-closing-art img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center bottom;
+}
+
+.pf-closing-art::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    to bottom,
+    #f1f2ee 0%,
+    rgba(248, 249, 250, 0.78) 22%,
+    rgba(248, 249, 250, 0.28) 52%,
+    rgba(248, 249, 250, 0) 78%,
+    rgba(248, 249, 250, 0.35) 100%
+  );
+  z-index: 1;
+}
+
+.pf-closing-inner {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding-bottom: 4.5rem;
+}
+
+.pf-closing-inner h2 {
+  font-size: clamp(2.15rem, 4.2vw, 3.3rem);
+  line-height: 1.06;
+  margin-bottom: 1.35rem;
+  text-wrap: balance;
+}
+
+.pf-closing-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.9rem;
+  width: 100%;
+}
+
+.pf-footer-bar {
+  position: relative;
+  z-index: 2;
+  border-top: 1px solid rgba(20, 21, 24, 0.12);
+  background: rgba(248, 249, 250, 0.86);
+  backdrop-filter: blur(8px);
+}
+
+.pf-footer {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem 1.5rem;
-  color: var(--orbit-subtle);
-  font-size: 0.84rem;
+  max-width: 78rem;
+  margin: 0 auto;
+  padding: 1.15rem 1.5rem;
+  color: var(--pf-body);
+  font-size: 0.88rem;
 }
 
-.orbit-footer a {
-  color: var(--orbit-accent);
+.pf-footer__left {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.pf-footer__links {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.pf-footer__links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 0.75rem;
+  border-radius: 6px;
+  color: var(--pf-body);
+  font-weight: 500;
   text-decoration: none;
 }
 
-.orbit-footer a:hover {
-  color: var(--orbit-accent-hover);
-  text-decoration: underline;
-  text-underline-offset: 3px;
+.pf-footer__links a:hover {
+  color: var(--pf-ink);
+  background: rgba(20, 21, 24, 0.05);
 }
 
-.orbit-footer code {
-  color: var(--orbit-code);
-  font-size: 0.85em;
-}
+/* ============================================================================
+ * Responsive Breakpoints (verified across 360/390/768/844x390/1024/1440/1920)
+ * ========================================================================= */
 
-/* Responsive */
-@media (max-width: 1080px) {
-  .orbit-hero {
-    padding: 1.15rem 1.5rem 0.9rem;
-  }
-
-  .orbit-hero__top {
-    gap: 1.25rem;
-  }
-
-  .orbit-spec-strip {
-    grid-template-columns: 1fr;
-    gap: 0.45rem;
-    padding-top: 0.45rem;
-  }
-
-  .orbit-stage-wrap {
-    padding-bottom: 2.5rem;
-  }
-
-  .orbit-stage iframe {
-    height: clamp(440px, calc(100vh - 294px), 552px);
-  }
-}
-
-/* Swap interactive desktop iframe for crisp static screenshots on phones, foldables, tablets, and touch devices */
 @media (max-width: 1023px), (pointer: coarse) {
-  .orbit-install__copy {
-    min-width: 72px;
-    min-height: 44px;
-  }
-
-  .orbit-stage-frame {
+  .pf-tour__iframe-wrap,
+  .pf-tour__full-link {
     display: none;
   }
 
-  .orbit-stage-mobile {
+  .pf-tour__mobile-shots {
     display: block;
   }
 }
 
-@media (max-width: 900px) {
-  .orbit-hero__top {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 0.85rem;
+@media (max-width: 1023px) {
+  .pf-arch-flow {
+    grid-template-columns: 1fr;
+    gap: 1rem;
   }
 
-  .orbit-spec-strip {
-    display: flex;
-    flex-wrap: wrap;
-    width: 100%;
-    gap: 0.4rem 1.25rem;
+  .pf-arch-arrow {
+    transform: rotate(90deg);
+    min-height: 1.5rem;
   }
 
-  .orbit-spec-strip > div {
-    flex-direction: row;
-    align-items: baseline;
-    gap: 0.45rem;
+  .pf-arch-chips {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .pf-arch-clients {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 
-@media (max-width: 960px) {
-  .orbit-arch-grid {
+@media (max-width: 959px) {
+  .pf-compare-table-wrap {
+    display: none;
+  }
+
+  .pf-compare-cards {
+    display: flex;
+  }
+
+  .pf-bento-top {
     grid-template-columns: 1fr;
   }
 
-  .orbit-arch-item:nth-child(odd) {
-    padding-right: 0;
-    border-right: 0;
-  }
-
-  .orbit-arch-item:nth-child(even) {
-    padding-left: 0;
-  }
-
-  .orbit-split {
+  .pf-bento-bottom {
     grid-template-columns: 1fr;
-    gap: 2rem;
   }
 
-  .orbit-docs-grid {
+  .pf-arch-notes {
     grid-template-columns: 1fr;
-    gap: 2rem;
+    gap: 1.35rem;
   }
 }
 
 @media (max-width: 768px) {
-  .orbit-nav {
-    padding: 0 1rem;
+  .pf-container,
+  .pf-nav,
+  .pf-footer {
+    padding-inline: 1rem;
   }
 
-  .orbit-hero {
-    padding: 1.4rem 1rem 1.15rem;
-  }
-
-  .orbit-hero__actions {
-    flex-direction: column;
-    align-items: flex-start;
-  }
-
-  /* Wrap full install command cleanly with zero mid-URL cutoff. */
-  .orbit-install {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 0.65rem;
-    width: 100%;
-    padding: 0.65rem 0.65rem 0.65rem 0.8rem;
-  }
-
-  .orbit-install__prompt {
+  .pf-nav__links {
     display: none;
   }
 
-  .orbit-install code {
-    overflow: visible;
-    white-space: normal;
-    overflow-wrap: break-word;
-    word-break: normal;
-    line-height: 1.5;
+  .pf-mobile-nav {
+    display: block;
   }
 
-  .orbit-install__copy {
-    min-width: 68px;
-    min-height: 44px;
-    align-self: stretch;
+  .pf-hero-band {
+    padding-top: 2rem;
+    padding-bottom: 3.25rem;
   }
 
-  .orbit-stage-wrap {
-    padding: 0 1rem 2.5rem;
+  .pf-band {
+    padding: 3.5rem 0;
   }
 
-  .orbit-inner {
-    padding: 2.5rem 1rem;
+  .pf-problem-grid {
+    grid-template-columns: 1fr;
   }
 
-  .orbit-split__list a {
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.2rem 1rem;
+  .pf-arch-stage {
+    padding: 1.35rem;
   }
 
-  .orbit-split__list strong {
-    flex: 1 1 auto;
+  .pf-arch-chips {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .orbit-split__list span:not(.orbit-split__arrow) {
-    order: 3;
-    flex: 1 0 100%;
+  .pf-arch-clients {
+    grid-template-columns: 1fr;
   }
 
-  .orbit-split__list .orbit-split__arrow {
-    order: 2;
-    flex: 0 0 auto;
+  .pf-tour__chapters {
+    grid-template-columns: 1fr;
   }
 
-  .orbit-footer {
-    padding: 1.5rem 1rem 2rem;
+  .pf-tour__chapter {
+    border-right: 0;
+    border-bottom: 1px solid var(--pf-obsidian-border);
+  }
+
+  .pf-tour__chapter[aria-selected="true"] {
+    border-bottom-color: var(--pf-accent-text-dark);
+  }
+
+  .pf-pullout {
+    padding: 1.25rem;
+  }
+
+  .pf-closing-band {
+    padding-top: 3.75rem;
   }
 }
 
-@media (max-width: 540px) {
-  .orbit-hero__actions {
+@media (max-width: 560px) {
+  /* Keep `curl -fsSL https://pitchfork.work/install.sh | sh` strictly on one line down to 360px. */
+  .pf-install-box {
+    display: flex;
+    flex-direction: column;
     align-items: stretch;
-  }
-
-  .orbit-install {
-    grid-template-columns: 1fr;
     gap: 0;
+    width: 100%;
     padding: 0;
+    overflow: hidden;
   }
 
-  .orbit-install code {
-    padding: 0.72rem 0.85rem;
-    font-size: 0.77rem;
-    line-height: 1.52;
+  .pf-install-box__code {
+    justify-content: center;
+    padding: 0.72rem 0.65rem;
+    font-size: 0.68rem;
+    letter-spacing: -0.02em;
+    white-space: nowrap;
   }
 
-  .orbit-install__copy {
+  .pf-install-box__prompt {
+    display: none;
+  }
+
+  .pf-install-box__copy {
     width: 100%;
     min-height: 44px;
     border: 0;
-    border-top: 1px solid var(--orbit-border);
-    border-radius: 0 0 4px 4px;
-    background: var(--orbit-surface);
-  }
-}
-
-@media (max-width: 420px) {
-  .orbit-nav {
-    height: 52px;
+    border-top: 1px solid var(--pf-border);
+    border-radius: 0;
+    background: var(--pf-paper);
   }
 
-  .orbit-hero {
-    padding: 0.85rem 1rem 0.8rem;
+  .pf-tour__topbar {
+    padding: 0.75rem 0.85rem;
   }
 
-  .orbit-hero h1 {
-    font-size: 1.78rem;
-    margin-bottom: 0.35rem;
-  }
-
-  .orbit-hero__lede {
-    font-size: 0.92rem;
-    line-height: 1.46;
-  }
-
-  .orbit-hero__top {
-    gap: 0.6rem;
-  }
-
-  .orbit-spec-strip {
-    padding-top: 0.4rem;
-    gap: 0.25rem 1rem;
-  }
-
-  .orbit-hero__actions {
-    gap: 0.55rem;
-    margin-top: 0.75rem;
-  }
-
-  .orbit-install code {
-    padding: 0.55rem 0.75rem;
-    font-size: 0.74rem;
-    line-height: 1.44;
-  }
-
-  .orbit-stage-wrap {
-    padding: 0 1rem 2rem;
-  }
-
-  .orbit-stage-mobile .orbit-stage-bar {
-    padding: 0;
-  }
-
-  .orbit-stage-mobile .orbit-scenarios {
-    gap: 0;
+  .pf-tour__controls {
     width: 100%;
     justify-content: space-between;
   }
 
-  .orbit-stage-mobile .orbit-scenarios button {
-    flex: 0 0 auto;
-    padding: 0 0.42rem;
-    font-size: 0.73rem;
+  .pf-tour__nav-btn {
+    flex: 1 1 0;
   }
 
-  .orbit-stage-mobile__caption {
-    padding: 0.65rem 0.8rem;
-    font-size: 0.81rem;
+  .pf-compare-card__row {
+    grid-template-columns: 1fr;
+    gap: 0.15rem;
+  }
+
+  .pf-compare-card dd {
+    text-align: left;
+  }
+
+  .pf-pullout__left {
+    align-items: flex-start;
+  }
+
+  .pf-pullout .pf-btn {
+    width: 100%;
+  }
+
+  .pf-hero-actions .pf-btn {
+    width: 100%;
+  }
+}
+
+/* Landscape phone optimization (844x390) */
+@media (max-height: 500px) and (orientation: landscape) {
+  .pf-hero-band {
+    padding-top: 1.5rem;
+    padding-bottom: 2.5rem;
+  }
+
+  .pf-hero-copy {
+    margin-bottom: 1.35rem;
+  }
+
+  .pf-hero-copy h1 {
+    font-size: 2.2rem;
+    margin-bottom: 0.65rem;
+  }
+
+  .pf-tour__iframe-wrap iframe {
+    height: 360px;
   }
 }

@@ -2,24 +2,22 @@
   <title>Pitchfork</title>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#17382c"/>
-      <stop offset="1" stop-color="#091813"/>
+      <stop offset="0" stop-color="#24272E"/>
+      <stop offset="1" stop-color="#111215"/>
     </linearGradient>
     <linearGradient id="metal" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#f4cb74"/>
-      <stop offset="0.55" stop-color="#e8ae42"/>
-      <stop offset="1" stop-color="#b47d1d"/>
+      <stop offset="0" stop-color="#F6A67F"/>
+      <stop offset="0.52" stop-color="#DF633B"/>
+      <stop offset="1" stop-color="#B43B19"/>
     </linearGradient>
     <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#ffffff" stop-opacity="0.09"/>
-      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0"/>
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.11"/>
+      <stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0"/>
     </linearGradient>
   </defs>
-  <!-- macOS squircle tile inset to the 824px safe area -->
   <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#bg)"/>
   <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#sheen)"/>
-  <rect x="101.5" y="101.5" width="821" height="821" rx="184.5" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="3"/>
-  <!-- Trident: three tines joined by a crossbar, one shaft. Square ends keep it architectural. -->
+  <rect x="101.5" y="101.5" width="821" height="821" rx="184.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.1" stroke-width="3"/>
   <g fill="url(#metal)">
     <path d="M512 214 L548 286 L530 286 L530 604 L494 604 L494 286 L476 286 Z"/>
     <path d="M330 300 L362 352 L348 352 L348 520 Q348 566 394 566 L494 566 L494 604 L382 604 Q310 604 310 532 L310 352 L298 352 Z"/>
