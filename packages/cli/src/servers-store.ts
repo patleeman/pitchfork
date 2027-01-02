@@ -4,8 +4,40 @@ import os from "node:os";
 import path from "node:path";
 
 const FORBIDDEN_JSON_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-const SERVER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+export const SERVER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 const ENV_VAR_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const SERVICE_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9@._-]{0,127}$/;
+const INSTANCE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{3,79}$/;
+const BASE_WIKI_COMMIT_RE = /^[0-9a-fA-F]{7,64}$/;
+
+export const PROFILE_KINDS = ["local", "remote"] as const;
+export type ProfileKind = (typeof PROFILE_KINDS)[number];
+
+export const PROFILE_ACCENTS = [
+  "slate",
+  "blue",
+  "teal",
+  "green",
+  "amber",
+  "coral",
+  "plum",
+] as const;
+export type ProfileAccent = (typeof PROFILE_ACCENTS)[number];
+
+export const PROFILE_ISOLATIONS = [
+  "same-user",
+  "isolated-env",
+  "isolated-home",
+  "separate-user",
+  "remote-host",
+] as const;
+export type ProfileIsolation = (typeof PROFILE_ISOLATIONS)[number];
+
+export interface BaseWikiMeta {
+  readonly source: string;
+  readonly paths?: readonly string[];
+  readonly commit?: string;
+}
 
 export interface ServerProfile {
   readonly id: string;
@@ -13,11 +45,86 @@ export interface ServerProfile {
   readonly url: string;
   readonly tokenFile?: string;
   readonly tokenEnv?: string;
+  readonly kind?: ProfileKind;
+  readonly accent?: ProfileAccent;
+  readonly isolation?: ProfileIsolation;
+  readonly dataDir?: string;
+  readonly service?: string;
+  readonly instanceId?: string;
+  readonly defaultCwd?: string;
+  readonly baseWiki?: BaseWikiMeta;
 }
 
 export interface ServersConfig {
   readonly active?: string;
   readonly servers: readonly ServerProfile[];
+}
+
+const KNOWN_SERVER_PROFILE_KEYS = new Set([
+  "id",
+  "name",
+  "url",
+  "token",
+  "tokenFile",
+  "tokenEnv",
+  "kind",
+  "accent",
+  "isolation",
+  "dataDir",
+  "service",
+  "instanceId",
+  "defaultCwd",
+  "baseWiki",
+]);
+const KNOWN_SERVERS_CONFIG_KEYS = new Set(["active", "servers"]);
+
+// Preserves unknown future keys across parse -> mutate -> write round-trips
+// without widening the typed TS interfaces or emitting extra properties when absent.
+const preservedProfileExtras = new WeakMap<ServerProfile, Readonly<Record<string, unknown>>>();
+const preservedConfigExtras = new WeakMap<ServersConfig, Readonly<Record<string, unknown>>>();
+
+export function isValidServerId(value: string): boolean {
+  return SERVER_ID_RE.test(value);
+}
+
+export function isValidProfileKind(value: string): value is ProfileKind {
+  return (PROFILE_KINDS as readonly string[]).includes(value);
+}
+
+export function isValidProfileAccent(value: string): value is ProfileAccent {
+  return (PROFILE_ACCENTS as readonly string[]).includes(value);
+}
+
+export function isValidProfileIsolation(value: string): value is ProfileIsolation {
+  return (PROFILE_ISOLATIONS as readonly string[]).includes(value);
+}
+
+export function isValidProfileService(value: string): boolean {
+  if (!SERVICE_NAME_RE.test(value)) return false;
+  if (value.includes("..")) return false;
+  return true;
+}
+
+export function isValidInstanceId(value: string): boolean {
+  return INSTANCE_ID_RE.test(value);
+}
+
+export function isLoopbackServerUrl(url: string): boolean {
+  if (!URL.canParse(url)) return false;
+  const parsed = new URL(url);
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (host === "localhost" || host === "::1") return true;
+  const parts = host.split(".");
+  if (parts.length === 4 && parts[0] === "127") {
+    return parts.every((p) => /^(0|[1-9]\d{0,2})$/.test(p) && Number(p) <= 255);
+  }
+  return false;
+}
+
+export function inferProfileKind(profile: Pick<ServerProfile, "kind" | "url">): ProfileKind {
+  if (profile.kind) return profile.kind;
+  return isLoopbackServerUrl(profile.url) ? "local" : "remote";
 }
 
 export class ServersConfigError extends Error {
@@ -130,6 +237,73 @@ export function validateServerUrl(raw: string): string {
   return parsed.toString().replace(/\/+$/, "");
 }
 
+function validateAbsolutePathField(raw: unknown, fieldName: string, index: number): string {
+  if (typeof raw !== "string") {
+    throw new ServersConfigError(`servers[${index}]: invalid '${fieldName}'`);
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || hasControlChars(trimmed)) {
+    throw new ServersConfigError(`servers[${index}]: invalid '${fieldName}'`);
+  }
+  if (!path.isAbsolute(trimmed)) {
+    throw new ServersConfigError(`servers[${index}]: '${fieldName}' must be an absolute path`);
+  }
+  if (trimmed.split(/[\\/]/).includes("..")) {
+    throw new ServersConfigError(`servers[${index}]: '${fieldName}' must not contain '..'`);
+  }
+  return trimmed;
+}
+
+function validateBaseWiki(raw: unknown, index: number): BaseWikiMeta {
+  if (!isRecord(raw)) {
+    throw new ServersConfigError(`servers[${index}]: invalid 'baseWiki' (must be an object)`);
+  }
+  if (typeof raw["source"] !== "string") {
+    throw new ServersConfigError(`servers[${index}]: 'baseWiki.source' must be a string`);
+  }
+  const source = raw["source"].trim();
+  if (!source || hasControlChars(source)) {
+    throw new ServersConfigError(`servers[${index}]: invalid 'baseWiki.source'`);
+  }
+  let paths: string[] | undefined;
+  if (raw["paths"] !== undefined) {
+    if (!Array.isArray(raw["paths"])) {
+      throw new ServersConfigError(`servers[${index}]: 'baseWiki.paths' must be an array`);
+    }
+    paths = [];
+    for (const entry of raw["paths"]) {
+      if (typeof entry !== "string") {
+        throw new ServersConfigError(`servers[${index}]: 'baseWiki.paths' entries must be strings`);
+      }
+      const p = entry.trim();
+      if (!p || hasControlChars(p) || p.includes("\\")) {
+        throw new ServersConfigError(
+          `servers[${index}]: invalid 'baseWiki.paths' entry '${entry}'`,
+        );
+      }
+      const segments = p.split("/").filter((s) => s.length > 0);
+      if (segments.length === 0 || segments.includes("..")) {
+        throw new ServersConfigError(
+          `servers[${index}]: invalid 'baseWiki.paths' entry '${entry}'`,
+        );
+      }
+      paths.push(p);
+    }
+  }
+  let commit: string | undefined;
+  if (raw["commit"] !== undefined) {
+    if (typeof raw["commit"] !== "string" || !BASE_WIKI_COMMIT_RE.test(raw["commit"].trim())) {
+      throw new ServersConfigError(`servers[${index}]: invalid 'baseWiki.commit'`);
+    }
+    commit = raw["commit"].trim();
+  }
+  return {
+    source,
+    ...(paths !== undefined ? { paths } : {}),
+    ...(commit !== undefined ? { commit } : {}),
+  };
+}
+
 function validateServerProfile(raw: unknown, index: number): ServerProfile {
   if (!isRecord(raw)) {
     throw new ServersConfigError(`servers[${index}] must be an object`);
@@ -173,19 +347,105 @@ function validateServerProfile(raw: unknown, index: number): ServerProfile {
     tokenEnv = raw["tokenEnv"].trim();
   }
 
-  return {
+  let kind: ProfileKind | undefined;
+  if (raw["kind"] !== undefined) {
+    if (typeof raw["kind"] !== "string" || !isValidProfileKind(raw["kind"].trim())) {
+      throw new ServersConfigError(
+        `servers[${index}]: invalid 'kind' (expected ${PROFILE_KINDS.join(" | ")})`,
+      );
+    }
+    kind = raw["kind"].trim() as ProfileKind;
+  }
+
+  let accent: ProfileAccent | undefined;
+  if (raw["accent"] !== undefined) {
+    if (typeof raw["accent"] !== "string" || !isValidProfileAccent(raw["accent"].trim())) {
+      throw new ServersConfigError(
+        `servers[${index}]: invalid 'accent' (expected ${PROFILE_ACCENTS.join(" | ")})`,
+      );
+    }
+    accent = raw["accent"].trim() as ProfileAccent;
+  }
+
+  let isolation: ProfileIsolation | undefined;
+  if (raw["isolation"] !== undefined) {
+    if (typeof raw["isolation"] !== "string" || !isValidProfileIsolation(raw["isolation"].trim())) {
+      throw new ServersConfigError(
+        `servers[${index}]: invalid 'isolation' (expected ${PROFILE_ISOLATIONS.join(" | ")})`,
+      );
+    }
+    isolation = raw["isolation"].trim() as ProfileIsolation;
+  }
+
+  const dataDir =
+    raw["dataDir"] !== undefined
+      ? validateAbsolutePathField(raw["dataDir"], "dataDir", index)
+      : undefined;
+
+  let service: string | undefined;
+  if (raw["service"] !== undefined) {
+    if (typeof raw["service"] !== "string" || !isValidProfileService(raw["service"].trim())) {
+      throw new ServersConfigError(`servers[${index}]: invalid 'service'`);
+    }
+    service = raw["service"].trim();
+  }
+
+  let instanceId: string | undefined;
+  if (raw["instanceId"] !== undefined) {
+    if (typeof raw["instanceId"] !== "string" || !isValidInstanceId(raw["instanceId"].trim())) {
+      throw new ServersConfigError(`servers[${index}]: invalid 'instanceId'`);
+    }
+    instanceId = raw["instanceId"].trim();
+  }
+
+  const defaultCwd =
+    raw["defaultCwd"] !== undefined
+      ? validateAbsolutePathField(raw["defaultCwd"], "defaultCwd", index)
+      : undefined;
+
+  const baseWiki =
+    raw["baseWiki"] !== undefined ? validateBaseWiki(raw["baseWiki"], index) : undefined;
+
+  const profile: ServerProfile = {
     id,
     name: name.trim(),
     url,
     ...(tokenFile !== undefined ? { tokenFile } : {}),
     ...(tokenEnv !== undefined ? { tokenEnv } : {}),
+    ...(kind !== undefined ? { kind } : {}),
+    ...(accent !== undefined ? { accent } : {}),
+    ...(isolation !== undefined ? { isolation } : {}),
+    ...(dataDir !== undefined ? { dataDir } : {}),
+    ...(service !== undefined ? { service } : {}),
+    ...(instanceId !== undefined ? { instanceId } : {}),
+    ...(defaultCwd !== undefined ? { defaultCwd } : {}),
+    ...(baseWiki !== undefined ? { baseWiki } : {}),
   };
+
+  const extras: Record<string, unknown> = {};
+  for (const key of Object.keys(raw)) {
+    if (!KNOWN_SERVER_PROFILE_KEYS.has(key)) {
+      extras[key] = raw[key];
+    }
+  }
+  const existingExtras = preservedProfileExtras.get(raw as unknown as ServerProfile);
+  const mergedExtras = existingExtras ? { ...existingExtras, ...extras } : extras;
+  if (Object.keys(mergedExtras).length > 0) {
+    preservedProfileExtras.set(profile, mergedExtras);
+  }
+
+  return profile;
 }
 
 function validateServersConfig(raw: unknown): ServersConfig {
   assertNoPrototypePollution(raw);
   if (!isRecord(raw) || !Array.isArray(raw["servers"])) {
     throw new ServersConfigError("servers.json must be an object with a 'servers' array");
+  }
+  if ("token" in raw && raw["token"] !== undefined) {
+    throw new ServersConfigError(
+      "servers.json: top-level plaintext 'token' is not allowed; use 'tokenFile' or 'tokenEnv' per profile",
+    );
   }
   const servers = raw["servers"].map((entry, idx) => validateServerProfile(entry, idx));
   const seenIds = new Set<string>();
@@ -212,10 +472,51 @@ function validateServersConfig(raw: unknown): ServersConfig {
       );
     }
   }
-  return {
+  const config: ServersConfig = {
     ...(active !== undefined ? { active } : {}),
     servers,
   };
+  const extras: Record<string, unknown> = {};
+  for (const key of Object.keys(raw)) {
+    if (!KNOWN_SERVERS_CONFIG_KEYS.has(key)) {
+      extras[key] = raw[key];
+    }
+  }
+  const existingExtras = preservedConfigExtras.get(raw as unknown as ServersConfig);
+  const mergedExtras = existingExtras ? { ...existingExtras, ...extras } : extras;
+  if (Object.keys(mergedExtras).length > 0) {
+    preservedConfigExtras.set(config, mergedExtras);
+  }
+  return config;
+}
+
+function serializeServersConfig(config: ServersConfig): string {
+  const cfgExtras = preservedConfigExtras.get(config);
+  const out: Record<string, unknown> = {
+    ...(cfgExtras ?? {}),
+    ...(config.active !== undefined ? { active: config.active } : {}),
+    servers: config.servers.map((profile) => {
+      const pExtras = preservedProfileExtras.get(profile);
+      return {
+        ...(pExtras ?? {}),
+        ...profile,
+      };
+    }),
+  };
+  // Defense in depth: ensure no plaintext token ever reaches disk (top-level or per-profile).
+  if ("token" in out && out["token"] !== undefined) {
+    throw new ServersConfigError(
+      "servers.json: top-level plaintext 'token' is not allowed; use 'tokenFile' or 'tokenEnv' per profile",
+    );
+  }
+  for (const s of out["servers"] as Record<string, unknown>[]) {
+    if ("token" in s && s["token"] !== undefined) {
+      throw new ServersConfigError(
+        "servers.json: plaintext 'token' is not allowed; use 'tokenFile' or 'tokenEnv'",
+      );
+    }
+  }
+  return `${JSON.stringify(out, null, 2)}\n`;
 }
 
 /**
@@ -224,16 +525,47 @@ function validateServersConfig(raw: unknown): ServersConfig {
  */
 export function readServersConfig(filePath?: string): ServersConfig {
   const target = defaultServersFile(filePath);
-  if (!fs.existsSync(target)) {
-    return { servers: [] };
-  }
-  let text: string;
+  let lstat: fs.Stats;
   try {
-    text = fs.readFileSync(target, "utf8");
+    lstat = fs.lstatSync(target);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      return { servers: [] };
+    }
+    throw new ServersConfigError(
+      `Failed to read servers file '${target}': ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  if (lstat.isSymbolicLink()) {
+    throw new ServersConfigError(`servers.json must not be a symlink: '${target}'`);
+  }
+  if (!lstat.isFile()) {
+    throw new ServersConfigError(`servers.json must be a regular file: '${target}'`);
+  }
+  const openFlags =
+    fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+  let text: string;
+  let fd: number;
+  try {
+    fd = fs.openSync(target, openFlags);
   } catch (err) {
     throw new ServersConfigError(
       `Failed to read servers file '${target}': ${err instanceof Error ? err.message : String(err)}`,
     );
+  }
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) {
+      throw new ServersConfigError(`servers.json must be a regular file: '${target}'`);
+    }
+    text = fs.readFileSync(fd, "utf8");
+  } catch (err) {
+    if (err instanceof ServersConfigError) throw err;
+    throw new ServersConfigError(
+      `Failed to read servers file '${target}': ${err instanceof Error ? err.message : String(err)}`,
+    );
+  } finally {
+    fs.closeSync(fd);
   }
   if (text.includes("\0")) {
     throw new ServersConfigError(`servers.json contains NUL bytes: '${target}'`);
@@ -253,7 +585,13 @@ export function writeServersConfig(config: ServersConfig, filePath?: string): st
   const target = defaultServersFile(filePath);
   const dir = path.dirname(target);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const payload = `${JSON.stringify(validated, null, 2)}\n`;
+  if (fs.existsSync(target)) {
+    const existingStat = fs.lstatSync(target);
+    if (existingStat.isSymbolicLink()) {
+      throw new ServersConfigError(`Refusing to overwrite symlinked servers.json: '${target}'`);
+    }
+  }
+  const payload = serializeServersConfig(validated);
   const tmp = path.join(
     dir,
     `.servers.json.tmp.${process.pid}.${Date.now()}.${crypto.randomUUID()}`,
@@ -272,6 +610,75 @@ export function writeServersConfig(config: ServersConfig, filePath?: string): st
     throw err;
   }
   return target;
+}
+
+/**
+ * Ensures `<serversDir>/tokens` is a real `0o700` directory (never a symlink) and
+ * exclusively writes a `0o600` bearer token file for `profileId`.
+ */
+export function writeProfileTokenFile(
+  serversFilePath: string,
+  profileId: string,
+  token: string,
+): string {
+  const id = profileId.trim();
+  if (!SERVER_ID_RE.test(id)) {
+    throw new ServersConfigError(`Invalid profile id '${profileId}' for token file`);
+  }
+  const trimmed = token.trim();
+  if (!trimmed || hasControlChars(trimmed)) {
+    throw new ServersConfigError("Bearer token must be non-empty without control characters");
+  }
+  const parent = path.dirname(path.resolve(serversFilePath));
+  fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
+  const tokensDir = path.join(parent, "tokens");
+  let tokensDirExists = false;
+  try {
+    const meta = fs.lstatSync(tokensDir);
+    if (meta.isSymbolicLink()) {
+      throw new ServersConfigError(`Refusing to use symlinked tokens directory: '${tokensDir}'`);
+    }
+    if (!meta.isDirectory()) {
+      throw new ServersConfigError(`Tokens path is not a directory: '${tokensDir}'`);
+    }
+    tokensDirExists = true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw err;
+    }
+  }
+  if (!tokensDirExists) {
+    fs.mkdirSync(tokensDir, { mode: 0o700 });
+  }
+  fs.chmodSync(tokensDir, 0o700);
+
+  const tokenPath = path.join(tokensDir, `${id}.token`);
+  const tmpPath = path.join(tokensDir, `.${id}.token.tmp.${process.pid}.${crypto.randomUUID()}`);
+  const openFlags =
+    fs.constants.O_WRONLY |
+    fs.constants.O_CREAT |
+    fs.constants.O_EXCL |
+    (fs.constants.O_NOFOLLOW ?? 0);
+  const fd = fs.openSync(tmpPath, openFlags, 0o600);
+  try {
+    fs.writeFileSync(fd, `${trimmed}\n`, "utf8");
+    fs.fchmodSync(fd, 0o600);
+  } finally {
+    fs.closeSync(fd);
+  }
+  try {
+    fs.linkSync(tmpPath, tokenPath);
+  } catch (err) {
+    fs.rmSync(tmpPath, { force: true });
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") {
+      throw new ServersConfigError(
+        `Token file already exists; refusing to overwrite: '${tokenPath}'`,
+      );
+    }
+    throw err;
+  }
+  fs.rmSync(tmpPath, { force: true });
+  return tokenPath;
 }
 
 export function resolveServerProfile(
@@ -379,15 +786,25 @@ export function resolveServerToken(profile: ServerProfile): string | undefined {
   return undefined;
 }
 
+export interface AddServerProfileInput {
+  readonly name: string;
+  readonly url: string;
+  readonly id?: string;
+  readonly tokenFile?: string;
+  readonly tokenEnv?: string;
+  readonly kind?: ProfileKind;
+  readonly accent?: ProfileAccent;
+  readonly isolation?: ProfileIsolation;
+  readonly dataDir?: string;
+  readonly service?: string;
+  readonly instanceId?: string;
+  readonly defaultCwd?: string;
+  readonly baseWiki?: BaseWikiMeta;
+  readonly setActive?: boolean;
+}
+
 export function addServerProfile(
-  input: {
-    readonly name: string;
-    readonly url: string;
-    readonly id?: string;
-    readonly tokenFile?: string;
-    readonly tokenEnv?: string;
-    readonly setActive?: boolean;
-  },
+  input: AddServerProfileInput,
   filePath?: string,
 ): { readonly config: ServersConfig; readonly profile: ServerProfile; readonly filePath: string } {
   const existing = readServersConfig(filePath);
@@ -413,6 +830,14 @@ export function addServerProfile(
       url,
       ...(input.tokenFile !== undefined ? { tokenFile: input.tokenFile } : {}),
       ...(input.tokenEnv !== undefined ? { tokenEnv: input.tokenEnv } : {}),
+      ...(input.kind !== undefined ? { kind: input.kind } : {}),
+      ...(input.accent !== undefined ? { accent: input.accent } : {}),
+      ...(input.isolation !== undefined ? { isolation: input.isolation } : {}),
+      ...(input.dataDir !== undefined ? { dataDir: input.dataDir } : {}),
+      ...(input.service !== undefined ? { service: input.service } : {}),
+      ...(input.instanceId !== undefined ? { instanceId: input.instanceId } : {}),
+      ...(input.defaultCwd !== undefined ? { defaultCwd: input.defaultCwd } : {}),
+      ...(input.baseWiki !== undefined ? { baseWiki: input.baseWiki } : {}),
     },
     existing.servers.length,
   );
@@ -421,8 +846,46 @@ export function addServerProfile(
     ...(nextActive !== undefined ? { active: nextActive } : {}),
     servers: [...existing.servers, profile],
   };
+  const cfgExtras = preservedConfigExtras.get(existing);
+  if (cfgExtras) {
+    preservedConfigExtras.set(nextConfig, cfgExtras);
+  }
   const savedPath = writeServersConfig(nextConfig, filePath);
   return { config: nextConfig, profile, filePath: savedPath };
+}
+
+export function updateServerProfile(
+  nameOrId: string,
+  patch: Partial<Omit<ServerProfile, "id">>,
+  filePath?: string,
+): { readonly config: ServersConfig; readonly profile: ServerProfile; readonly filePath: string } {
+  const existing = readServersConfig(filePath);
+  const current = resolveServerProfile(existing, nameOrId);
+  if (!current) {
+    throw new ServersConfigError(`Server '${nameOrId}' not found`);
+  }
+  const idx = existing.servers.indexOf(current);
+  const candidate: Record<string, unknown> = {
+    ...current,
+    ...patch,
+    id: current.id,
+  };
+  const updated = validateServerProfile(candidate, idx);
+  const curExtras = preservedProfileExtras.get(current);
+  if (curExtras) {
+    preservedProfileExtras.set(updated, curExtras);
+  }
+  const servers = existing.servers.map((s) => (s.id === current.id ? updated : s));
+  const nextConfig: ServersConfig = {
+    ...(existing.active !== undefined ? { active: existing.active } : {}),
+    servers,
+  };
+  const cfgExtras = preservedConfigExtras.get(existing);
+  if (cfgExtras) {
+    preservedConfigExtras.set(nextConfig, cfgExtras);
+  }
+  const savedPath = writeServersConfig(nextConfig, filePath);
+  return { config: nextConfig, profile: updated, filePath: savedPath };
 }
 
 export function useServerProfile(
@@ -438,6 +901,10 @@ export function useServerProfile(
     active: profile.id,
     servers: existing.servers,
   };
+  const cfgExtras = preservedConfigExtras.get(existing);
+  if (cfgExtras) {
+    preservedConfigExtras.set(nextConfig, cfgExtras);
+  }
   const savedPath = writeServersConfig(nextConfig, filePath);
   return { config: nextConfig, profile, filePath: savedPath };
 }
@@ -457,6 +924,10 @@ export function removeServerProfile(
     ...(nextActive !== undefined ? { active: nextActive } : {}),
     servers: remaining,
   };
+  const cfgExtras = preservedConfigExtras.get(existing);
+  if (cfgExtras) {
+    preservedConfigExtras.set(nextConfig, cfgExtras);
+  }
   const savedPath = writeServersConfig(nextConfig, filePath);
   return { config: nextConfig, removed: profile, filePath: savedPath };
 }

@@ -21,9 +21,7 @@ fn profile(id: &str, name: &str, url: &str) -> ServerProfile {
         id: id.to_string(),
         name: name.to_string(),
         url: url.to_string(),
-        token: None,
-        token_file: None,
-        token_env: None,
+        ..Default::default()
     }
 }
 
@@ -44,6 +42,7 @@ fn atomic_save_is_0600_roundtrips_and_leaves_no_temp_files() {
             profile("a", "local", "http://127.0.0.1:4790"),
             profile("b", "staging", "https://staging.example"),
         ],
+        ..Default::default()
     };
 
     save_to(&path, &store).expect("save");
@@ -94,7 +93,9 @@ fn save_normalizes_urls_active_and_omits_none_fields() {
             token: Some("   ".into()), // whitespace-only normalizes to None
             token_file: Some(format!("  {}  ", token_path.display())),
             token_env: Some("  PF_TOKEN  ".into()),
+            ..Default::default()
         }],
+        ..Default::default()
     };
     save_to(&path, &store).expect("save");
     let raw = std::fs::read_to_string(&path).expect("read");
@@ -120,7 +121,9 @@ fn save_normalizes_urls_active_and_omits_none_fields() {
             token: None,
             token_file: Some(token_path.to_string_lossy().into_owned()),
             token_env: Some("PF_TOKEN".into()),
+            ..Default::default()
         }],
+        ..Default::default()
     };
     assert_eq!(load_from(&path).expect("reload"), expected);
 
@@ -128,6 +131,7 @@ fn save_normalizes_urls_active_and_omits_none_fields() {
     let no_active = ServerStore {
         active: None,
         servers: expected.servers.clone(),
+        ..Default::default()
     };
     save_to(&path, &no_active).expect("save without active");
     let raw = std::fs::read_to_string(&path).expect("read");
@@ -146,6 +150,7 @@ fn save_rejects_plaintext_token_while_parse_remains_backwards_readable() {
     let clean = ServerStore {
         active: Some("a".into()),
         servers: vec![profile("a", "local", "http://127.0.0.1:4790")],
+        ..Default::default()
     };
     save_to(&path, &clean).expect("seed clean");
 
@@ -156,9 +161,9 @@ fn save_rejects_plaintext_token_while_parse_remains_backwards_readable() {
             name: "local".into(),
             url: "http://127.0.0.1:4790".into(),
             token: Some("secret-token".into()),
-            token_file: None,
-            token_env: None,
+            ..Default::default()
         }],
+        ..Default::default()
     };
     let err = save_to(&path, &with_token).expect_err("plaintext token must fail save");
     assert!(
@@ -250,6 +255,7 @@ fn save_failure_does_not_destroy_the_previous_profiles() {
     let store = ServerStore {
         active: Some("a".into()),
         servers: vec![profile("a", "local", "http://127.0.0.1:4790")],
+        ..Default::default()
     };
     save_to(&path, &store).expect("seed");
 
@@ -287,6 +293,7 @@ fn concurrent_saves_keep_the_file_valid_and_owner_only() {
                 &format!("server-{i}"),
                 "http://127.0.0.1:4790",
             )],
+            ..Default::default()
         };
         let thread_path = path.clone();
         handles.push(std::thread::spawn(move || save_to(&thread_path, &store)));
@@ -398,6 +405,7 @@ fn active_resolution_prefers_exact_id_over_earlier_name_match() {
             profile("p1", "target", "http://127.0.0.1:4790"),
             profile("target", "second", "http://127.0.0.1:4791"),
         ],
+        ..Default::default()
     };
     save_to(&path, &store).expect("save");
     let reloaded = load_from(&path).expect("reload");
@@ -407,6 +415,7 @@ fn active_resolution_prefers_exact_id_over_earlier_name_match() {
     let by_name = ServerStore {
         active: Some("SECOND".into()),
         servers: store.servers.clone(),
+        ..Default::default()
     };
     save_to(&path, &by_name).expect("save by name");
     assert_eq!(
@@ -527,6 +536,100 @@ fn write_profile_token_file_refuses_overwrite_and_symlinks() {
         assert!(!real_target.join("srv_1.token").exists());
         let _ = std::fs::remove_dir_all(&sym_root);
     }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rejects_top_level_token_and_forbidden_keys_in_parse_and_serialize() {
+    use pf_core::servers::serialize_store;
+    let path = std::path::Path::new("memory://servers.json");
+
+    // Top-level token rejected on parse.
+    assert!(matches!(
+        parse_store(r#"{"token":"secret","servers":[]}"#, path),
+        Err(ServersError::Corrupt { .. })
+    ));
+    // Reserved prototype keys rejected on parse (top-level, profile, and nested).
+    for bad in [
+        r#"{"__proto__":{"x":1},"servers":[]}"#,
+        r#"{"servers":[{"id":"a","name":"A","url":"http://127.0.0.1:4790","constructor":{}}]}"#,
+        r#"{"servers":[{"id":"a","name":"A","url":"http://127.0.0.1:4790","baseWiki":{"source":"/x","prototype":1}}]}"#,
+    ] {
+        assert!(
+            matches!(parse_store(bad, path), Err(ServersError::Corrupt { .. })),
+            "expected Corrupt for {bad}"
+        );
+    }
+
+    // Also rejected on serialize if injected into extra maps.
+    let mut top_tok = ServerStore::default();
+    top_tok
+        .extra
+        .insert("token".into(), serde_json::json!("secret"));
+    assert!(matches!(
+        serialize_store(&top_tok),
+        Err(ServersError::Corrupt { .. })
+    ));
+
+    let mut proto_extra = ServerStore::default();
+    proto_extra
+        .extra
+        .insert("__proto__".into(), serde_json::json!({}));
+    assert!(matches!(
+        serialize_store(&proto_extra),
+        Err(ServersError::Corrupt { .. })
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn load_from_rejects_symlink_and_fifo_without_blocking() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let dir = temp_path("load-safe");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let real = dir.join("real.json");
+    std::fs::write(&real, r#"{"servers":[]}"#).expect("write");
+    let link = dir.join("link.json");
+    std::os::unix::fs::symlink(&real, &link).expect("symlink");
+
+    assert!(matches!(load_from(&link), Err(ServersError::Io { .. })));
+
+    let fifo = dir.join("servers.fifo");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo");
+    assert!(status.success(), "mkfifo failed: {status}");
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(load_from(&fifo));
+    });
+    let res = rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("load_from FIFO must fail immediately without blocking");
+    assert!(matches!(res, Err(ServersError::Io { .. })));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn write_profile_token_file_tightens_existing_tokens_dir_to_0700() {
+    use pf_core::servers::write_profile_token_file;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = temp_path("tokens-chmod");
+    let tokens_dir = dir.join("tokens");
+    std::fs::create_dir_all(&tokens_dir).expect("mkdir");
+    std::fs::set_permissions(&tokens_dir, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let servers_path = dir.join("servers.json");
+
+    write_profile_token_file(&servers_path, "srv_chmod", "secret-val").expect("write");
+    assert_eq!(mode_of(&tokens_dir), 0o700);
+    assert_eq!(mode_of(&tokens_dir.join("srv_chmod.token")), 0o600);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

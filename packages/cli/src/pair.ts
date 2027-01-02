@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import net from "node:net";
 import os from "node:os";
 import { DEFAULT_DAEMON_PORT, type PitchforkDaemonConfig } from "./config.js";
+import { isValidInstanceId, isValidProfileAccent, PROFILE_ACCENTS } from "./servers-store.js";
 
 export type PairingTransport = "configured" | "tailscale" | "lan" | "loopback";
 
@@ -26,12 +27,16 @@ export interface BuildPairingUriInput {
   readonly url: string;
   readonly hostName?: string;
   readonly token?: string;
+  readonly accent?: string;
+  readonly instanceId?: string;
 }
 
 export interface ParsedPairingUri {
   readonly url: string;
   readonly hostName?: string;
   readonly token?: string;
+  readonly accent?: string;
+  readonly instanceId?: string;
 }
 
 export interface DiscoverPairingEndpointsOptions {
@@ -87,6 +92,24 @@ function tryNormalizeBaseUrl(raw: string | undefined): string | undefined {
   }
 }
 
+function validatePairingAccent(raw: string, context: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || !isValidProfileAccent(trimmed)) {
+    throw new Error(
+      `Invalid pairing URI accent '${raw}' (${context}; expected ${PROFILE_ACCENTS.join(" | ")})`,
+    );
+  }
+  return trimmed;
+}
+
+function validatePairingInstanceId(raw: string, context: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || !isValidInstanceId(trimmed)) {
+    throw new Error(`Invalid pairing URI instanceId '${raw}' (${context})`);
+  }
+  return trimmed;
+}
+
 export function buildPairingUri(input: BuildPairingUriInput): string {
   const cleanUrl = normalizeBaseUrl(input.url);
   const parts = [`url=${encodeURIComponent(cleanUrl)}`];
@@ -97,6 +120,14 @@ export function buildPairingUri(input: BuildPairingUriInput): string {
   const token = input.token?.trim();
   if (token) {
     parts.push(`token=${encodeURIComponent(token)}`);
+  }
+  if (input.accent !== undefined) {
+    const accent = validatePairingAccent(input.accent, "buildPairingUri");
+    parts.push(`accent=${encodeURIComponent(accent)}`);
+  }
+  if (input.instanceId !== undefined) {
+    const instanceId = validatePairingInstanceId(input.instanceId, "buildPairingUri");
+    parts.push(`instanceId=${encodeURIComponent(instanceId)}`);
   }
   return `pitchfork://pair?${parts.join("&")}`;
 }
@@ -121,10 +152,18 @@ export function parsePairingUri(raw: string): ParsedPairingUri {
   const url = normalizeBaseUrl(rawUrl);
   const hostName = parsed.searchParams.get("name")?.trim() || undefined;
   const token = parsed.searchParams.get("token")?.trim() || undefined;
+  const accent = parsed.searchParams.has("accent")
+    ? validatePairingAccent(parsed.searchParams.get("accent") ?? "", "parsePairingUri")
+    : undefined;
+  const instanceId = parsed.searchParams.has("instanceId")
+    ? validatePairingInstanceId(parsed.searchParams.get("instanceId") ?? "", "parsePairingUri")
+    : undefined;
   return {
     url,
     ...(hostName ? { hostName } : {}),
     ...(token ? { token } : {}),
+    ...(accent ? { accent } : {}),
+    ...(instanceId ? { instanceId } : {}),
   };
 }
 

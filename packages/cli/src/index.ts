@@ -35,6 +35,7 @@ export * from "./extensions-cli.js";
 export * from "./host-exec.js";
 export * from "./host-sync.js";
 export * from "./pair.js";
+export * from "./profiles.js";
 export * from "./routes/extensions.js";
 export * from "./rpc.js";
 export * from "./server.js";

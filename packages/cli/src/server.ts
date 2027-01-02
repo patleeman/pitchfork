@@ -70,6 +70,7 @@ import { isLoopbackHost } from "./config.js";
 import {
   daemonSocketPath,
   discoverRunningDaemon,
+  ensureDaemonInstance,
   removeDaemonDiscovery,
   writeDaemonDiscovery,
 } from "./daemon-control.js";
@@ -547,6 +548,7 @@ export interface PitchforkDaemon {
   readonly extensions: ExtensionHost;
   readonly port: number;
   readonly baseUrl: string;
+  readonly instanceId: string;
   requestRestart(req?: DaemonRestartRequest): DaemonRestartScheduleResult;
   cancelRestart(): DaemonRestartCancelResult;
   close(): Promise<void>;
@@ -658,6 +660,7 @@ export async function startPitchforkDaemon(
   }
 
   const store = openDataStore(config.dataDir);
+  const instance = ensureDaemonInstance(config.dataDir);
   const wiki = new GitWikiStore(path.join(config.dataDir, "wiki"));
   const settings = new SettingsStore(config.dataDir);
   const savedSettings = settings.read();
@@ -1693,6 +1696,7 @@ export async function startPitchforkDaemon(
     if (method === "GET" && pathname === "/health") {
       sendJson(res, 200, {
         ok: true,
+        instanceId: instance.instanceId,
         pid: process.pid,
         dataDir: config.dataDir,
         ...(socketPath !== undefined ? { socketPath } : {}),
@@ -1886,6 +1890,7 @@ export async function startPitchforkDaemon(
       const mainSeg = store.ledger.getActiveSegment("main");
       const currentSettings = settings.read();
       sendJson(res, 200, {
+        instanceId: instance.instanceId,
         pid: process.pid,
         startedAt,
         latestSeq: store.ledger.getLatestSeq(),
@@ -4889,6 +4894,7 @@ export async function startPitchforkDaemon(
   if (options.registerDiscovery) {
     writeDaemonDiscovery({
       pid: process.pid,
+      instanceId: instance.instanceId,
       ...(socketPath !== undefined ? { socketPath } : {}),
       url: baseUrl,
       host: config.host,
@@ -4968,6 +4974,7 @@ export async function startPitchforkDaemon(
     extensions,
     port: actualPort,
     baseUrl,
+    instanceId: instance.instanceId,
     requestRestart,
     cancelRestart,
     close: closeDaemon,

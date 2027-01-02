@@ -39,6 +39,7 @@ import {
   type PairingTransport,
   renderTerminalQr,
 } from "./pair.js";
+import { handleProfileCommand } from "./profiles.js";
 import { launchRexClient } from "./rex.js";
 import { runStdioRpcServer } from "./rpc.js";
 import { startPitchforkDaemon } from "./server.js";
@@ -85,6 +86,13 @@ const EXT_OWN_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
   concurrency: new Set(["--provider", "--model"]),
   notify: new Set(["--token"]),
 };
+
+function assignProfileOrServer(current: string | undefined, next: string): string {
+  if (current !== undefined && current !== next) {
+    throw new Error(`Conflicting --profile/--server values ('${current}' vs '${next}').`);
+  }
+  return next;
+}
 
 function parseFlags(
   argv: readonly string[],
@@ -149,8 +157,12 @@ function parseFlags(
       provider = argv[++i]!;
     else if (!pass?.has("--model") && arg === "--model" && argv[i + 1]) model = argv[++i]!;
     else if (!pass?.has("--url") && arg === "--url" && argv[i + 1]) url = argv[++i]!;
-    else if (arg === "--server" && argv[i + 1]) server = argv[++i]!;
-    else if (arg.startsWith("--server=")) server = arg.slice("--server=".length);
+    else if (arg === "--server" && argv[i + 1]) server = assignProfileOrServer(server, argv[++i]!);
+    else if (arg.startsWith("--server="))
+      server = assignProfileOrServer(server, arg.slice("--server=".length));
+    else if (arg === "--profile" && argv[i + 1]) server = assignProfileOrServer(server, argv[++i]!);
+    else if (arg.startsWith("--profile="))
+      server = assignProfileOrServer(server, arg.slice("--profile=".length));
     else if (arg === "--socket" && argv[i + 1]) socket = argv[++i]!;
     else if (!pass?.has("--token") && arg === "--token" && argv[i + 1]) token = argv[++i]!;
     else if (isCoreBindCmd && arg === "--host" && argv[i + 1]) host = argv[++i]!;
@@ -246,6 +258,31 @@ async function openClient(flags: CommonFlags): Promise<{
   readonly client: PitchforkClient;
   readonly label: string;
 }> {
+  const explicitSocket = flags.socket ?? process.env["PITCHFORK_SOCKET"]?.trim();
+  // Explicit CLI --url / --socket always take precedence over saved profiles so
+  // a profile never silently overrides explicit target flags or leaks its token.
+  if (flags.url !== undefined) {
+    const cleanUrl = flags.url.replace(/\/$/, "");
+    const tok = apiToken(flags.token);
+    return {
+      client: createHttpPitchforkClient({
+        baseUrl: cleanUrl,
+        ...(tok !== undefined ? { apiToken: tok } : {}),
+      }),
+      label: `fkd (${cleanUrl})`,
+    };
+  }
+  if (flags.socket !== undefined) {
+    const tok = apiToken(flags.token);
+    return {
+      client: createHttpPitchforkClient({
+        socketPath: flags.socket,
+        ...(tok !== undefined ? { apiToken: tok } : {}),
+      }),
+      label: `fkd unix:${path.basename(flags.socket)}`,
+    };
+  }
+
   const explicitServer = resolveConfiguredServer(flags);
   if (explicitServer) {
     return {
@@ -257,7 +294,6 @@ async function openClient(flags: CommonFlags): Promise<{
     };
   }
 
-  const explicitSocket = flags.socket ?? process.env["PITCHFORK_SOCKET"]?.trim();
   if (explicitSocket) {
     const tok = apiToken(flags.token);
     return {
@@ -385,9 +421,11 @@ function printHelp(): void {
       "                                                  Manage unified single-file settings.json",
       "  fk wiki tree | read <path> | lint | pending | approve <id|--all> | reject <id|--all> [reason] | migrate-frontmatter [--dir <path>] [--dry-run]",
       "  fk attach <uri> --provider <p> --title <t> [--summary <s>]",
-      "  fk --server <name> ...                          Target a saved server profile from servers.json",
+      "  fk --profile <name> ...                         Target a saved profile from servers.json (--server alias)",
+      "  fk profile list | create <name> [...] | add-remote <name> <url> [...] | use <name> | start|stop|restart <name> | status [name] | remove <name> [--delete-data]",
+      "                                                  Manage local and remote Pitchfork profiles",
       "  fk servers list | add <name> <url> [--token-file <path>] [--token-env <var>] [--use] | use <name-or-id> | remove <name-or-id>",
-      "                                                  Manage saved daemon server profiles",
+      "                                                  Alias for managing saved daemon profiles",
       "  fk ext|extensions list | new <name> [--dir <path>] [--template tool|view|provider|full] [--force] | init <id> [--dir <path>] | install <dir> [--approve] | enable <id> | disable <id> | approve <id> | uninstall <id> | doctor | view | action | run | reload",
       "  fk accounts | automations | backup | comms | concurrency | git | hosts | keep-awake",
       "  fk mcp-servers | notify | onboard | pact | providers | retries | routing | scheduled | secrets | skills",
@@ -422,6 +460,7 @@ const KNOWN_SUBCOMMANDS = new Set([
   "attach",
   "ext",
   "extensions",
+  "profile",
   "servers",
   "mcp",
   "host",
@@ -566,8 +605,14 @@ async function handleHostOrTerminalCommand(
     const arg = optionArgs[i]!;
     if (arg === "--data-dir" && optionArgs[i + 1]) dataDir = optionArgs[++i]!;
     else if (arg === "--url" && optionArgs[i + 1]) url = optionArgs[++i]!;
-    else if (arg === "--server" && optionArgs[i + 1]) server = optionArgs[++i]!;
-    else if (arg.startsWith("--server=")) server = arg.slice("--server=".length);
+    else if (arg === "--server" && optionArgs[i + 1])
+      server = assignProfileOrServer(server, optionArgs[++i]!);
+    else if (arg.startsWith("--server="))
+      server = assignProfileOrServer(server, arg.slice("--server=".length));
+    else if (arg === "--profile" && optionArgs[i + 1])
+      server = assignProfileOrServer(server, optionArgs[++i]!);
+    else if (arg.startsWith("--profile="))
+      server = assignProfileOrServer(server, arg.slice("--profile=".length));
     else if (arg === "--socket" && optionArgs[i + 1]) socket = optionArgs[++i]!;
     else if (arg === "--token" && optionArgs[i + 1]) token = optionArgs[++i]!;
     else if (arg === "--embedded") embedded = true;
@@ -611,7 +656,8 @@ async function handleHostOrTerminalCommand(
       );
     }
     const cfg = loadDaemonConfig(dataDir !== undefined ? { dataDir } : {});
-    const explicitServer = resolveConfiguredServer(flags);
+    const explicitServer =
+      url !== undefined || socket !== undefined ? null : resolveConfiguredServer(flags);
     const explicitSocket = socket ?? process.env["PITCHFORK_SOCKET"]?.trim();
     const explicitUrl = url ?? process.env["PITCHFORK_URL"]?.trim();
     const activeServer =
@@ -621,7 +667,12 @@ async function handleHostOrTerminalCommand(
     const tok = apiToken(token);
     let useRemoteArchive = false;
     let target: { readonly socketPath?: string; readonly url?: string; readonly apiToken?: string };
-    if (explicitServer) {
+    if (url !== undefined) {
+      useRemoteArchive = true;
+      target = { url, ...(tok !== undefined ? { apiToken: tok } : {}) };
+    } else if (socket !== undefined) {
+      target = { socketPath: socket, ...(tok !== undefined ? { apiToken: tok } : {}) };
+    } else if (explicitServer) {
       useRemoteArchive = true;
       target = {
         url: explicitServer.baseUrl,
@@ -1186,11 +1237,43 @@ async function runCli(rawArgv: readonly string[]): Promise<void> {
     }
     if (!sawDashDash && argv.length === 0) {
       if (a === "--server" && rawArgv[i + 1]) {
-        leadingServer = rawArgv[++i]!;
+        const next = rawArgv[++i]!;
+        if (leadingServer !== undefined && leadingServer !== next) {
+          throw new Error(
+            `Conflicting --profile/--server values ('${leadingServer}' vs '${next}').`,
+          );
+        }
+        leadingServer = next;
         continue;
       }
       if (a.startsWith("--server=")) {
-        leadingServer = a.slice("--server=".length);
+        const next = a.slice("--server=".length);
+        if (leadingServer !== undefined && leadingServer !== next) {
+          throw new Error(
+            `Conflicting --profile/--server values ('${leadingServer}' vs '${next}').`,
+          );
+        }
+        leadingServer = next;
+        continue;
+      }
+      if (a === "--profile" && rawArgv[i + 1]) {
+        const next = rawArgv[++i]!;
+        if (leadingServer !== undefined && leadingServer !== next) {
+          throw new Error(
+            `Conflicting --profile/--server values ('${leadingServer}' vs '${next}').`,
+          );
+        }
+        leadingServer = next;
+        continue;
+      }
+      if (a.startsWith("--profile=")) {
+        const next = a.slice("--profile=".length);
+        if (leadingServer !== undefined && leadingServer !== next) {
+          throw new Error(
+            `Conflicting --profile/--server values ('${leadingServer}' vs '${next}').`,
+          );
+        }
+        leadingServer = next;
         continue;
       }
       if (a === "--url" && rawArgv[i + 1]) {
@@ -1222,17 +1305,25 @@ async function runCli(rawArgv: readonly string[]): Promise<void> {
     printHelp();
     return;
   }
-  const applyLeadingFlags = (parsed: CommonFlags): CommonFlags => ({
-    ...parsed,
-    ...(leadingServer !== undefined && parsed.server === undefined
-      ? { server: leadingServer }
-      : {}),
-    ...(leadingUrl !== undefined && parsed.url === undefined ? { url: leadingUrl } : {}),
-    ...(leadingToken !== undefined && parsed.token === undefined ? { token: leadingToken } : {}),
-  });
+  const applyLeadingFlags = (parsed: CommonFlags): CommonFlags => {
+    const mergedServer =
+      leadingServer !== undefined && parsed.server !== undefined
+        ? assignProfileOrServer(leadingServer, parsed.server)
+        : (parsed.server ?? leadingServer);
+    return {
+      ...parsed,
+      ...(mergedServer !== undefined ? { server: mergedServer } : {}),
+      ...(leadingUrl !== undefined && parsed.url === undefined ? { url: leadingUrl } : {}),
+      ...(leadingToken !== undefined && parsed.token === undefined ? { token: leadingToken } : {}),
+    };
+  };
   if (first === "mcp") {
     const mcpFlags = parseFlags(argv.slice(1));
     await handleMcpCommand(mcpFlags.passthroughArgs, applyLeadingFlags(mcpFlags));
+    return;
+  }
+  if (first === "profile") {
+    await handleProfileCommand(argv.slice(1));
     return;
   }
   if (first === "servers") {
@@ -1347,9 +1438,9 @@ async function runCli(rawArgv: readonly string[]): Promise<void> {
       return;
     }
 
-    const explicitServer = resolveConfiguredServer(flags);
+    const explicitServer = flags.url !== undefined ? null : resolveConfiguredServer(flags);
     const explicitSocket = flags.socket ?? process.env["PITCHFORK_SOCKET"]?.trim();
-    const remoteUrl = explicitServer?.baseUrl ?? flags.url ?? process.env["PITCHFORK_URL"]?.trim();
+    const remoteUrl = flags.url ?? explicitServer?.baseUrl ?? process.env["PITCHFORK_URL"]?.trim();
     if (explicitSocket && !remoteUrl) {
       process.stderr.write(
         "fk-rex connects over HTTP/WS; pass --url <http://...> instead of --socket.\n",
@@ -1632,6 +1723,15 @@ async function runCli(rawArgv: readonly string[]): Promise<void> {
     );
 
     const resolveRemoteBase = (): { readonly baseUrl: string; readonly token?: string } => {
+      // Explicit CLI --url always takes precedence over saved profiles so a
+      // profile never overrides the target URL or leaks its bearer token.
+      if (flags.url !== undefined) {
+        const tok = apiToken(flags.token);
+        return {
+          baseUrl: flags.url.replace(/\/$/, ""),
+          ...(tok !== undefined ? { token: tok } : {}),
+        };
+      }
       const fromServer = resolveConfiguredServer(flags);
       if (fromServer) {
         return {
@@ -1639,7 +1739,7 @@ async function runCli(rawArgv: readonly string[]): Promise<void> {
           ...(fromServer.apiToken !== undefined ? { token: fromServer.apiToken } : {}),
         };
       }
-      const rawUrl = flags.url ?? process.env["PITCHFORK_URL"]?.trim();
+      const rawUrl = process.env["PITCHFORK_URL"]?.trim();
       if (!rawUrl) {
         throw new Error(
           "Remote extension mutation requires --url <http://...> or --server <name-or-id>",

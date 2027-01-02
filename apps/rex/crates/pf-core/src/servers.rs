@@ -6,6 +6,7 @@
 //! file is a valid empty store (legacy single-daemon fallback); a corrupt file is
 //! reported, never silently overwritten with empty data.
 
+use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -35,6 +36,41 @@ pub struct ServerProfile {
     /// Environment variable name holding the bearer token.
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "tokenEnv")]
     pub token_env: Option<String>,
+    /// Profile kind (`"local"` or `"remote"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Curated palette token (never raw hex).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accent: Option<String>,
+    /// Honest isolation descriptor (`same-user`, `isolated-env`, `isolated-home`, `separate-user`, `remote-host`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolation: Option<String>,
+    /// Managed local daemon data directory.
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "dataDir")]
+    pub data_dir: Option<String>,
+    /// Managed OS service unit/label name (`pitchfork.service`, `pitchfork@<id>.service`, `com.pitchfork.fkd.<id>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+    /// Immutable daemon instance identity persisted in `<dataDir>/instance.json`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "instanceId"
+    )]
+    pub instance_id: Option<String>,
+    /// Optional default working directory seeded into the profile's settings.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "defaultCwd"
+    )]
+    pub default_cwd: Option<String>,
+    /// Optional one-way base wiki seed metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "baseWiki")]
+    pub base_wiki: Option<serde_json::Value>,
+    /// Preserves unknown future keys across parse → mutate → serialize round-trips.
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
 impl ServerProfile {
@@ -65,6 +101,9 @@ pub struct ServerStore {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active: Option<String>,
     pub servers: Vec<ServerProfile>,
+    /// Preserves unknown top-level keys across parse → mutate → serialize round-trips.
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
 impl ServerStore {
@@ -72,6 +111,7 @@ impl ServerStore {
         Self {
             active: None,
             servers,
+            extra: BTreeMap::new(),
         }
     }
 
@@ -95,6 +135,41 @@ impl ServerStore {
                 .take()
                 .map(|t| t.trim().to_string())
                 .filter(|t| !t.is_empty());
+            p.kind = p
+                .kind
+                .take()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty());
+            p.accent = p
+                .accent
+                .take()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty());
+            p.isolation = p
+                .isolation
+                .take()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty());
+            p.data_dir = p
+                .data_dir
+                .take()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty());
+            p.service = p
+                .service
+                .take()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty());
+            p.instance_id = p
+                .instance_id
+                .take()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty());
+            p.default_cwd = p
+                .default_cwd
+                .take()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty());
         }
         self.active = self.active.as_deref().and_then(|key| {
             let trimmed = key.trim();
@@ -158,14 +233,14 @@ impl ServerStore {
         }
     }
 
-    /// Removes by id or name. Clears `active` when it disappears, or promotes the
-    /// first remaining server so the store always keeps a usable default.
+    /// Removes by id or name. Clears `active` to `None` when the active profile
+    /// is removed rather than silently promoting another profile.
     pub fn remove(&mut self, key: &str) -> Option<ServerProfile> {
         let idx = self.find_index(key)?;
         let active_going = self.active_index() == Some(idx);
         let removed = self.servers.remove(idx);
         if active_going {
-            self.active = self.servers.first().map(|p| p.id.clone());
+            self.active = None;
         }
         Some(removed)
     }
@@ -191,6 +266,102 @@ impl ServerStore {
 
 /// Maximum bytes read from a `tokenFile` (guards against accidental huge files).
 const MAX_TOKEN_FILE_BYTES: u64 = 64 * 1024;
+/// Maximum bytes read from `servers.json`.
+const MAX_SERVERS_FILE_BYTES: u64 = 4 * 1024 * 1024;
+/// Prototype-pollution keys forbidden anywhere inside `servers.json` (matching TS).
+const FORBIDDEN_JSON_KEYS: [&str; 3] = ["__proto__", "constructor", "prototype"];
+
+fn assert_no_forbidden_json_keys(
+    value: &serde_json::Value,
+    json_path: &str,
+    store_path: &Path,
+) -> Result<(), ServersError> {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (k, v) in map {
+                if FORBIDDEN_JSON_KEYS.contains(&k.as_str()) {
+                    return Err(ServersError::Corrupt {
+                        path: store_path.to_path_buf(),
+                        message: format!("forbidden key '{k}' at {json_path}.{k}"),
+                    });
+                }
+                assert_no_forbidden_json_keys(v, &format!("{json_path}.{k}"), store_path)?;
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for (i, item) in items.iter().enumerate() {
+                assert_no_forbidden_json_keys(item, &format!("{json_path}[{i}]"), store_path)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn read_regular_file_safe(
+    path: &Path,
+    max_bytes: u64,
+    label: &str,
+) -> Result<String, ServersError> {
+    use std::io::Read as _;
+
+    let sym_meta = std::fs::symlink_metadata(path).map_err(|e| ServersError::Io {
+        path: path.to_path_buf(),
+        message: e.to_string(),
+    })?;
+    if sym_meta.file_type().is_symlink() {
+        return Err(ServersError::Io {
+            path: path.to_path_buf(),
+            message: format!("refusing to read {label} symlink"),
+        });
+    }
+    if !sym_meta.file_type().is_file() {
+        return Err(ServersError::Io {
+            path: path.to_path_buf(),
+            message: format!("{label} must be a regular file"),
+        });
+    }
+    let file = open_token_file(path)?;
+    let file_meta = file.metadata().map_err(|e| ServersError::Io {
+        path: path.to_path_buf(),
+        message: e.to_string(),
+    })?;
+    if !file_meta.file_type().is_file() {
+        return Err(ServersError::Io {
+            path: path.to_path_buf(),
+            message: format!("{label} must be a regular file"),
+        });
+    }
+    if file_meta.len() > max_bytes {
+        return Err(ServersError::Io {
+            path: path.to_path_buf(),
+            message: format!("{label} exceeds size limit ({max_bytes} bytes)"),
+        });
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| ServersError::Io {
+            path: path.to_path_buf(),
+            message: e.to_string(),
+        })?;
+    if buf.len() as u64 > max_bytes {
+        return Err(ServersError::Io {
+            path: path.to_path_buf(),
+            message: format!("{label} exceeds size limit ({max_bytes} bytes)"),
+        });
+    }
+    if buf.contains(&0) {
+        return Err(ServersError::Io {
+            path: path.to_path_buf(),
+            message: format!("{label} contains NUL bytes"),
+        });
+    }
+    String::from_utf8(buf).map_err(|e| ServersError::Io {
+        path: path.to_path_buf(),
+        message: format!("{label} is not valid UTF-8: {e}"),
+    })
+}
 
 /// Opens a `tokenFile` with `O_NONBLOCK | O_NOFOLLOW` on Linux/macOS so symlinks
 /// fail immediately (`ELOOP`) and FIFOs never block during `open`.
@@ -450,14 +621,18 @@ pub fn load() -> Result<ServerStore, ServersError> {
 }
 
 pub fn load_from(path: &Path) -> Result<ServerStore, ServersError> {
-    match std::fs::read_to_string(path) {
-        Ok(raw) => parse_store(&raw, path),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(ServerStore::default()),
-        Err(err) => Err(ServersError::Io {
-            path: path.to_path_buf(),
-            message: err.to_string(),
-        }),
+    match std::fs::symlink_metadata(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(ServerStore::default()),
+        Err(err) => {
+            return Err(ServersError::Io {
+                path: path.to_path_buf(),
+                message: err.to_string(),
+            });
+        }
+        Ok(_) => {}
     }
+    let raw = read_regular_file_safe(path, MAX_SERVERS_FILE_BYTES, "servers.json")?;
+    parse_store(&raw, path)
 }
 
 /// Validates and normalizes a daemon URL strictly to `http://` or `https://`
@@ -512,19 +687,42 @@ pub fn validate_server_url(raw: &str, path: &Path) -> Result<String, ServersErro
     Ok(trimmed.trim_end_matches('/').to_string())
 }
 
-/// Parses and validates a profiles document. Unknown fields are ignored so newer
-/// writers (CLI/Desktop) can add keys without bricking older Rex builds.
+/// Parses and validates a profiles document. Unknown fields are preserved in
+/// `extra` so newer writers (CLI/Desktop) can add keys without data loss.
 pub fn parse_store(raw: &str, path: &Path) -> Result<ServerStore, ServersError> {
-    let mut store: ServerStore = serde_json::from_str(raw).map_err(|e| ServersError::Corrupt {
-        path: path.to_path_buf(),
-        message: e.to_string(),
-    })?;
+    let raw_value: serde_json::Value =
+        serde_json::from_str(raw).map_err(|e| ServersError::Corrupt {
+            path: path.to_path_buf(),
+            message: e.to_string(),
+        })?;
+    assert_no_forbidden_json_keys(&raw_value, "$", path)?;
+    let mut store: ServerStore =
+        serde_json::from_value(raw_value).map_err(|e| ServersError::Corrupt {
+            path: path.to_path_buf(),
+            message: e.to_string(),
+        })?;
+    if store.extra.contains_key("token") {
+        return Err(ServersError::Corrupt {
+            path: path.to_path_buf(),
+            message:
+                "top-level plaintext 'token' is not allowed; use 'tokenFile' or 'tokenEnv' per profile"
+                    .to_string(),
+        });
+    }
     store.normalize();
     for (i, p) in store.servers.iter().enumerate() {
         if p.id.is_empty() || p.name.is_empty() {
             return Err(ServersError::Corrupt {
                 path: path.to_path_buf(),
                 message: format!("server #{i} must have a non-empty id and name"),
+            });
+        }
+        if p.extra.contains_key("token") {
+            return Err(ServersError::Corrupt {
+                path: path.to_path_buf(),
+                message: format!(
+                    "servers[{i}]: plaintext 'token' is not allowed; use 'tokenFile' or 'tokenEnv'"
+                ),
             });
         }
         validate_server_url(&p.url, path).map_err(|err| match err {
@@ -541,29 +739,60 @@ pub fn parse_store(raw: &str, path: &Path) -> Result<ServerStore, ServersError> 
 /// Serializes with the stable pretty layout shared with the CLI writers.
 /// Stores are normalized first so files on disk are always canonical.
 /// Refuses plaintext `token` fields to match `fk` CLI's `servers.json` contract.
+/// Preserves typed profile fields and unknown `extra` fields across round-trips.
 pub fn serialize_store(store: &ServerStore) -> Result<Vec<u8>, ServersError> {
+    let default_path = PathBuf::from(SERVERS_RELATIVE_PATH);
     let mut normalized = store.clone();
     normalized.normalize();
-    for (i, p) in normalized.servers.iter().enumerate() {
-        if p.token.is_some() {
+    if normalized.extra.contains_key("token") {
+        return Err(ServersError::Corrupt {
+            path: default_path,
+            message:
+                "top-level plaintext 'token' is not allowed; use 'tokenFile' or 'tokenEnv' per profile"
+                    .to_string(),
+        });
+    }
+    for (k, v) in &normalized.extra {
+        if FORBIDDEN_JSON_KEYS.contains(&k.as_str()) {
             return Err(ServersError::Corrupt {
-                path: PathBuf::from(SERVERS_RELATIVE_PATH),
+                path: default_path,
+                message: format!("forbidden key '{k}' at $.{k}"),
+            });
+        }
+        assert_no_forbidden_json_keys(v, &format!("$.{k}"), &default_path)?;
+    }
+    for (i, p) in normalized.servers.iter().enumerate() {
+        if p.token.is_some() || p.extra.contains_key("token") {
+            return Err(ServersError::Corrupt {
+                path: default_path,
                 message: format!(
                     "servers[{i}]: plaintext 'token' is not allowed; use 'tokenFile' or 'tokenEnv'"
                 ),
             });
         }
+        for (k, v) in &p.extra {
+            if FORBIDDEN_JSON_KEYS.contains(&k.as_str()) {
+                return Err(ServersError::Corrupt {
+                    path: default_path,
+                    message: format!("forbidden key '{k}' at $.servers[{i}].{k}"),
+                });
+            }
+            assert_no_forbidden_json_keys(v, &format!("$.servers[{i}].{k}"), &default_path)?;
+        }
+        if let Some(ref bw) = p.base_wiki {
+            assert_no_forbidden_json_keys(bw, &format!("$.servers[{i}].baseWiki"), &default_path)?;
+        }
     }
     let mut json = serde_json::to_vec_pretty(&normalized).map_err(|e| ServersError::Corrupt {
-        path: PathBuf::from(SERVERS_RELATIVE_PATH),
+        path: default_path,
         message: e.to_string(),
     })?;
     json.push(b'\n');
     Ok(json)
 }
 
-/// Verifies `tokens_dir` is a real directory (never a symlink) and creates it
-/// with `0o700` permissions from the outset on Unix (no post-hoc `chmod`).
+/// Verifies `tokens_dir` is a real directory (never a symlink) and enforces
+/// `0o700` permissions on Unix (both newly created and pre-existing directories).
 fn ensure_tokens_dir(tokens_dir: &Path) -> Result<(), ServersError> {
     let verify_existing = || -> Result<(), ServersError> {
         let meta = std::fs::symlink_metadata(tokens_dir).map_err(|e| ServersError::Io {
@@ -581,6 +810,16 @@ fn ensure_tokens_dir(tokens_dir: &Path) -> Result<(), ServersError> {
                 path: tokens_dir.to_path_buf(),
                 message: "tokens path is not a directory".to_string(),
             });
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(tokens_dir, std::fs::Permissions::from_mode(0o700)).map_err(
+                |e| ServersError::Io {
+                    path: tokens_dir.to_path_buf(),
+                    message: e.to_string(),
+                },
+            )?;
         }
         Ok(())
     };
@@ -775,9 +1014,7 @@ mod tests {
             id: id.to_string(),
             name: name.to_string(),
             url: url.to_string(),
-            token: None,
-            token_file: None,
-            token_env: None,
+            ..Default::default()
         }
     }
 
@@ -827,16 +1064,85 @@ mod tests {
             Some("b")
         );
         store.remove("b");
-        assert_eq!(
-            store.active_profile().map(|p| p.id.clone()).as_deref(),
-            Some("a")
-        );
+        assert_eq!(store.active_profile(), None);
+        assert_eq!(store.servers.len(), 1);
         // Active referenced by name (case-insensitive) still clears cleanly.
         store.active = Some("LOCAL".into());
         store.remove("a");
         assert!(store.active.is_none());
         assert!(store.servers.is_empty());
         assert_eq!(store.next_generated_id(), "srv_1");
+    }
+
+    #[test]
+    fn round_trip_preserves_profile_and_unknown_fields() {
+        let path = Path::new("memory://servers.json");
+        let raw = r#"{
+  "active": "work",
+  "futureTopLevel": { "v": 2 },
+  "servers": [
+    {
+      "id": "work",
+      "name": "Work",
+      "url": "http://127.0.0.1:4791/",
+      "kind": "local",
+      "accent": "amber",
+      "isolation": "isolated-env",
+      "dataDir": "/home/user/.local/share/pitchfork-profiles/work",
+      "service": "pitchfork@work.service",
+      "instanceId": "inst_01TESTINSTANCEID0000000001",
+      "defaultCwd": "/home/user/work",
+      "baseWiki": { "source": "/home/user/base-wiki", "paths": ["/domains/writing.md"] },
+      "futureProfileKey": { "enabled": true }
+    }
+  ]
+}"#;
+        let mut store = parse_store(raw, path).expect("parse");
+        assert_eq!(store.servers[0].kind.as_deref(), Some("local"));
+        assert_eq!(store.servers[0].accent.as_deref(), Some("amber"));
+        assert_eq!(store.servers[0].isolation.as_deref(), Some("isolated-env"));
+        assert_eq!(
+            store.servers[0].service.as_deref(),
+            Some("pitchfork@work.service")
+        );
+        assert_eq!(
+            store.servers[0].instance_id.as_deref(),
+            Some("inst_01TESTINSTANCEID0000000001")
+        );
+        assert!(store.extra.contains_key("futureTopLevel"));
+        assert!(store.servers[0].extra.contains_key("futureProfileKey"));
+
+        // Mutate and serialize: all typed profile and unknown fields must survive.
+        store.servers[0].name = "Work Primary".into();
+        let bytes = serialize_store(&store).expect("serialize");
+        let roundtripped: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(roundtripped["futureTopLevel"]["v"], 2);
+        assert_eq!(roundtripped["servers"][0]["name"], "Work Primary");
+        assert_eq!(roundtripped["servers"][0]["url"], "http://127.0.0.1:4791");
+        assert_eq!(roundtripped["servers"][0]["kind"], "local");
+        assert_eq!(roundtripped["servers"][0]["accent"], "amber");
+        assert_eq!(roundtripped["servers"][0]["isolation"], "isolated-env");
+        assert_eq!(
+            roundtripped["servers"][0]["service"],
+            "pitchfork@work.service"
+        );
+        assert_eq!(
+            roundtripped["servers"][0]["instanceId"],
+            "inst_01TESTINSTANCEID0000000001"
+        );
+        assert_eq!(
+            roundtripped["servers"][0]["dataDir"],
+            "/home/user/.local/share/pitchfork-profiles/work"
+        );
+        assert_eq!(roundtripped["servers"][0]["defaultCwd"], "/home/user/work");
+        assert_eq!(
+            roundtripped["servers"][0]["baseWiki"]["source"],
+            "/home/user/base-wiki"
+        );
+        assert_eq!(
+            roundtripped["servers"][0]["futureProfileKey"]["enabled"],
+            true
+        );
     }
 
     #[test]

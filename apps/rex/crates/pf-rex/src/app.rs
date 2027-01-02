@@ -4289,11 +4289,10 @@ impl App {
             id,
             name,
             url: normalized,
-            token: None,
             token_file: written_token_file
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned()),
-            token_env: None,
+            ..Default::default()
         };
         self.server_store.upsert(profile.clone());
         if let Err(err) = self.persist_server_store() {
@@ -4379,7 +4378,11 @@ impl App {
                 .active_index()
                 .unwrap_or(0)
                 .min(self.server_store.servers.len().saturating_sub(1));
-            self.server_switcher.status = Some(format!("Removed {target}"));
+            self.server_switcher.status = Some(if was_active {
+                format!("Removed {target} (active profile cleared)")
+            } else {
+                format!("Removed {target}")
+            });
         }
     }
 

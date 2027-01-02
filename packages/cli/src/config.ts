@@ -35,6 +35,12 @@ export function defaultDataDir(): string {
   return path.join(base, "pitchfork");
 }
 
+export function defaultProfilesDir(): string {
+  const xdg = process.env["XDG_DATA_HOME"];
+  const base = xdg && xdg.trim().length > 0 ? xdg : path.join(os.homedir(), ".local", "share");
+  return path.join(base, "pitchfork-profiles");
+}
+
 export const DEFAULT_DAEMON_PORT = 4790;
 
 const CANONICAL_DECIMAL_OCTET = /^(0|[1-9]\d{0,2})$/;
@@ -69,6 +75,47 @@ export function parseUnauthenticatedNetworkEnv(value: string | undefined): boole
   return clean === "1" || clean === "true" || clean === "yes";
 }
 
+const MAX_TOKEN_FILE_BYTES = 64 * 1024;
+
+function readTokenFileSafely(tokenFile: string): string {
+  const lstat = fs.lstatSync(tokenFile);
+  if (lstat.isSymbolicLink()) {
+    throw new Error("token file must not be a symlink");
+  }
+  if (!lstat.isFile()) {
+    throw new Error("token file must be a regular file");
+  }
+  const openFlags =
+    fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+  const fd = fs.openSync(tokenFile, openFlags);
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) {
+      throw new Error("token file must be a regular file");
+    }
+    if (stat.size > MAX_TOKEN_FILE_BYTES) {
+      throw new Error(`token file exceeds maximum size (${MAX_TOKEN_FILE_BYTES} bytes)`);
+    }
+    const buf = Buffer.alloc(MAX_TOKEN_FILE_BYTES + 1);
+    let offset = 0;
+    while (offset < buf.byteLength) {
+      const read = fs.readSync(fd, buf, offset, buf.byteLength - offset, null);
+      if (read === 0) break;
+      offset += read;
+    }
+    if (offset > MAX_TOKEN_FILE_BYTES) {
+      throw new Error(`token file exceeds maximum size (${MAX_TOKEN_FILE_BYTES} bytes)`);
+    }
+    const slice = buf.subarray(0, offset);
+    if (slice.includes(0)) {
+      throw new Error("token file contains NUL bytes");
+    }
+    return slice.toString("utf8").trim();
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function readTokenSecret(): string | undefined {
   const inline = process.env["PITCHFORK_API_TOKEN"]?.trim();
   const tokenFile = process.env["PITCHFORK_API_TOKEN_FILE"]?.trim();
@@ -78,7 +125,7 @@ function readTokenSecret(): string | undefined {
     // Never silently fall back to unauthenticated mode when the operator set it.
     let content: string;
     try {
-      content = fs.readFileSync(tokenFile, "utf8").trim();
+      content = readTokenFileSafely(tokenFile);
     } catch (err) {
       throw new Error(
         `PITCHFORK_API_TOKEN_FILE is set to '${tokenFile}' but the file could not be read (${err instanceof Error ? err.message : String(err)}). Fix the file or unset PITCHFORK_API_TOKEN_FILE; refusing to start without an API token.`,

@@ -59,8 +59,7 @@ fn profile(id: &str, name: &str, url: &str, token: &str) -> ServerProfile {
         name: name.to_string(),
         url: url.to_string(),
         token: Some(token.to_string()),
-        token_file: None,
-        token_env: None,
+        ..Default::default()
     }
 }
 
@@ -218,9 +217,8 @@ fn token_file_profile(dir: &Path, id: &str, name: &str, url: &str, token: &str) 
         id: id.to_string(),
         name: name.to_string(),
         url: url.to_string(),
-        token: None,
         token_file: Some(token_path.to_string_lossy().into_owned()),
-        token_env: None,
+        ..Default::default()
     }
 }
 
@@ -231,6 +229,7 @@ fn two_profile_store(dir: &Path, a_url: &str, b_url: &str) -> ServerStore {
             token_file_profile(dir, "a", "local", a_url, "token-a"),
             token_file_profile(dir, "b", "staging", b_url, "token-b"),
         ],
+        ..Default::default()
     }
 }
 
@@ -561,6 +560,7 @@ fn switcher_and_badge_render_all_postures_dark_and_light() {
                     profile("b", "staging", "https://staging.example:4790", "token-b"),
                     profile("c", "branch", "http://10.0.0.5:4790", ""),
                 ],
+                ..Default::default()
             };
             app.server_store.active = Some("b".into());
             app.handle_key(ctrl(KeyCode::Char('s')));
@@ -607,6 +607,7 @@ fn switcher_and_badge_render_all_postures_dark_and_light() {
             profile("a", "local", "http://127.0.0.1:4790", "token-a"),
             profile("b", "staging", "https://staging.example:4790", "token-b"),
         ],
+        ..Default::default()
     };
     app.state.base_url = "https://staging.example:4790".into();
     assert_eq!(
@@ -685,6 +686,7 @@ fn demo_app_never_writes_real_servers_json_on_switch_or_add() {
             profile("a", "local", "http://127.0.0.1:4790", "token-a"),
             profile("b", "staging", "http://127.0.0.1:4791", "token-b"),
         ],
+        ..Default::default()
     };
     app.handle_key(ctrl(KeyCode::Char('s')));
     app.handle_key(key(KeyCode::Char('j'), KeyModifiers::NONE));
@@ -863,7 +865,7 @@ fn switch_clears_raw_image_bytes_lru_and_inflight_media() {
 }
 
 #[tokio::test]
-async fn removing_active_profile_switches_live_client_to_promoted() {
+async fn removing_active_profile_clears_active_without_silent_redirect() {
     let dir = temp_dir("remove-active");
     let a_url = MockServer::new("token-a", 7, vec![], Duration::ZERO)
         .spawn()
@@ -878,9 +880,9 @@ async fn removing_active_profile_switches_live_client_to_promoted() {
         App::new_live_with_servers_path(client_a, test_cap(), Some(dir.join("servers.json"))).await;
     app.server_store = two_profile_store(&dir, &a_url, &b_url);
     seed_server_a_state(&mut app);
-    let old_gen = app.connection_generation;
 
     // Remove the currently active profile (a) via switcher confirm flow.
+    // Must clear `active` to None instead of silently promoting another profile.
     app.handle_key(ctrl(KeyCode::Char('s')));
     assert_eq!(app.server_switcher.selected, 0);
     app.handle_key(key(KeyCode::Char('d'), KeyModifiers::NONE));
@@ -888,18 +890,19 @@ async fn removing_active_profile_switches_live_client_to_promoted() {
     app.handle_key(key(KeyCode::Char('y'), KeyModifiers::NONE));
 
     assert_eq!(app.server_store.servers.len(), 1);
-    assert_eq!(app.server_store.active.as_deref(), Some("b"));
-    assert!(!app.server_switcher.open);
-    assert_eq!(app.connection_generation, old_gen + 1);
-    assert!(app.ws_restart_requested);
+    assert_eq!(app.server_store.active, None);
     assert_eq!(
         app.client.as_ref().expect("client").base_url(),
-        b_url.as_str()
+        a_url.as_str()
     );
-    assert_eq!(app.state.base_url, b_url);
-    assert!(app.state.ledger.is_empty());
-    assert!(app.state.topics.is_empty());
-    assert!(app.state.pages.is_empty());
+    assert!(
+        app.server_switcher
+            .status
+            .as_deref()
+            .is_some_and(|s| s.contains("active profile cleared")),
+        "status: {:?}",
+        app.server_switcher.status
+    );
 
     // Enter still switches cleanly if store.active ever diverges from live client.
     let mut diverged = App::new_live_with_servers_path(
@@ -914,6 +917,7 @@ async fn removing_active_profile_switches_live_client_to_promoted() {
             token_file_profile(&dir, "a", "local", &a_url, "token-a"),
             token_file_profile(&dir, "b", "staging", &b_url, "token-b"),
         ],
+        ..Default::default()
     };
     diverged.handle_key(ctrl(KeyCode::Char('s')));
     assert_eq!(diverged.server_switcher.selected, 1);
@@ -923,44 +927,6 @@ async fn removing_active_profile_switches_live_client_to_promoted() {
         b_url.as_str()
     );
 
-    // Removing active profile fails closed if promoted profile's tokenFile is missing.
-    let mut bad = App::new_live_with_servers_path(
-        pf_client::FkdClient::new(a_url.clone(), Some("token-a".into())).expect("client a"),
-        test_cap(),
-        Some(dir.join("bad.json")),
-    )
-    .await;
-    bad.server_store = ServerStore {
-        active: Some("a".into()),
-        servers: vec![
-            token_file_profile(&dir, "a", "local", &a_url, "token-a"),
-            ServerProfile {
-                id: "b".into(),
-                name: "broken".into(),
-                url: b_url.clone(),
-                token: None,
-                token_file: Some(dir.join("missing.token").to_string_lossy().into_owned()),
-                token_env: None,
-            },
-        ],
-    };
-    bad.handle_key(ctrl(KeyCode::Char('s')));
-    bad.handle_key(key(KeyCode::Char('d'), KeyModifiers::NONE));
-    bad.handle_key(key(KeyCode::Char('y'), KeyModifiers::NONE));
-    assert_eq!(bad.server_store.servers.len(), 2);
-    assert_eq!(bad.server_store.active.as_deref(), Some("a"));
-    assert_eq!(
-        bad.client.as_ref().expect("client").base_url(),
-        a_url.as_str()
-    );
-    assert!(
-        bad.server_switcher
-            .status
-            .as_deref()
-            .is_some_and(|s| s.contains("Not removed")),
-        "status: {:?}",
-        bad.server_switcher.status
-    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1087,10 +1053,9 @@ async fn same_url_tokenless_profile_drops_ambient_token() {
             id: "a".into(),
             name: "local-no-auth".into(),
             url: url.clone(),
-            token: None,
-            token_file: None,
-            token_env: None,
+            ..Default::default()
         }],
+        ..Default::default()
     };
     seed_server_a_state(&mut app);
     let old_gen = app.connection_generation;
