@@ -39,7 +39,7 @@ pub use models::{
 pub use projects::{
     PartitionedProjects, ProjectBlurb, ProjectBlurbTone, ProjectSortMode, format_cadence_short,
     is_delegated_project, latest_project_activity_iso, partition_and_sort_projects,
-    project_row_blurb,
+    project_row_blurb, project_row_blurb_with_monologue,
 };
 pub use servers::{
     ServerProfile, ServerStore, ServersError, load, load_from, parse_store, resolve_profile_token,

@@ -29,15 +29,18 @@ import {
   computeMonologueJobBackoffUntil,
   createMonologueExtension,
   DEFAULT_MAX_CONCURRENT_DISPATCHES,
+  delegatedTopicJobKey,
   detectReviewFailureOutcome,
   extractProjectSensors,
   isVersionSuffixedJobKey,
   isWithinMonologueQuietHours,
+  JOB_KEY_PATTERN,
   MAX_AUTONOMOUS_LOOP_ROUNDS,
   MAX_PROJECT_SENSORS,
   MAX_PROJECT_SENSORS_CHARS,
   MAX_RECENT_SHIPS,
   monologueControllerFor,
+  normalizeDelegatedJobKey,
   normalizeMonologueLoopKey,
   POST_SHIP_LOOP_JOB_KEY,
   parseMonologueRoster,
@@ -1525,11 +1528,18 @@ multi-line comment
     expect(dueDelegated).toEqual([
       {
         topicId: "top_1",
+        jobKey: delegatedTopicJobKey("top_1"),
         title: "Service Alpha",
+        delegationState: "healthy",
         standingBar: "99.9% uptime and zero open P0 issues",
         checkIntervalMinutes: 120,
         lastReconciledAt: new Date(baseMs - 180 * 60_000).toISOString(),
         overdueMinutes: 60,
+        summary: "",
+        nextAction: null,
+        threadIds: [],
+        pageIds: [],
+        designIds: [],
         wikiPaths: [],
         sensors: [],
       },
@@ -4895,7 +4905,7 @@ describe("monologue_escalate_to_main R2 regression coverage", () => {
       mono.reconcileJobs(t1);
       expect(topics.getTopic(landedTopic.id)?.lastReconciledAt).toBe(new Date(t1).toISOString());
 
-      // Case 2: landed review-failure job advances lastReconciledAt.
+      // Case 2: landed review-failure job MUST NOT advance lastReconciledAt (retries via backoff).
       const reviewFailTopic = topics.upsertTopic({
         title: "Review Fail Delegated",
         ownershipMode: "delegated",
@@ -4928,10 +4938,10 @@ describe("monologue_escalate_to_main R2 regression coverage", () => {
       });
       mono.reconcileJobs(t1 + 1_000);
       expect(topics.getTopic(reviewFailTopic.id)?.lastReconciledAt).toBe(
-        new Date(t1 + 1_000).toISOString(),
+        new Date(t0).toISOString(),
       );
 
-      // Case 3: discarded/failed/interrupted job advances lastReconciledAt.
+      // Case 3: discarded/failed/interrupted job MUST NOT advance lastReconciledAt.
       const discardedTopic = topics.upsertTopic({
         title: "Discarded Delegated",
         ownershipMode: "delegated",
@@ -4963,11 +4973,9 @@ describe("monologue_escalate_to_main R2 regression coverage", () => {
         landSummary: "Aborted.",
       });
       mono.reconcileJobs(t1 + 2_000);
-      expect(topics.getTopic(discardedTopic.id)?.lastReconciledAt).toBe(
-        new Date(t1 + 2_000).toISOString(),
-      );
+      expect(topics.getTopic(discardedTopic.id)?.lastReconciledAt).toBe(new Date(t0).toISOString());
 
-      // Case 4: missing thread advances lastReconciledAt when linked to a topic.
+      // Case 4: missing thread MUST NOT advance lastReconciledAt.
       const missingTopic = topics.upsertTopic({
         title: "Missing Thread Delegated",
         ownershipMode: "delegated",
@@ -4987,10 +4995,296 @@ describe("monologue_escalate_to_main R2 regression coverage", () => {
         updatedAt: new Date(t0).toISOString(),
       });
       mono.reconcileJobs(t1 + 3_000);
-      expect(topics.getTopic(missingTopic.id)?.lastReconciledAt).toBe(
-        new Date(t1 + 3_000).toISOString(),
-      );
+      expect(topics.getTopic(missingTopic.id)?.lastReconciledAt).toBe(new Date(t0).toISOString());
+
+      // Case 5: pairing topics MUST NOT have lastReconciledAt stamped by monologue job settlement.
+      const pairingTopic = topics.upsertTopic({
+        title: "Pairing Only Topic",
+        ownershipMode: "pairing",
+        status: "active",
+      });
+      const pairingThread = await daemon.runtime.forkThread(mainCaller, {
+        title: "Pairing worker",
+        goal: "Check",
+        role: "worker",
+        origin: "monologue_job",
+        prompt: "noop",
+        wikiPaths: [],
+      });
+      topics.linkThread(pairingTopic.id, pairingThread.id);
+      ledger.upsertMonologueJob({
+        jobKey: "reconcile-pairing",
+        lastDispatchedAt: new Date(t0).toISOString(),
+        lastCompletedAt: null,
+        lastOutcome: null,
+        consecutiveFailures: 0,
+        activeThreadId: pairingThread.id,
+        backoffUntil: null,
+        lastSummary: null,
+        updatedAt: new Date(t0).toISOString(),
+      });
+      ledger.updateThread(pairingThread.id, { status: "landed", landSummary: "All green." });
+      mono.reconcileJobs(t1 + 4_000);
+      expect(topics.getTopic(pairingTopic.id)?.lastReconciledAt).toBeNull();
     } finally {
+      await daemon.close();
+    }
+  });
+
+  it("runs delegated project maintenance end-to-end with valid job_key, mounted wikiPaths, SSE updates, job preservation, and failure backoff", async () => {
+    const dataDir = makeTmpDir("pf-mono-delegated-e2e-");
+    let fakeNowMs = Date.parse("2027-01-02T14:00:00.000Z");
+    const capturedTokens = new Map<string, string>();
+    const capturedPrompts: string[] = [];
+    const daemon = await startTestDaemon({
+      dataDir,
+      providers: makeCapturingProviders(capturedTokens, (text) => {
+        capturedPrompts.push(text);
+        return "<silent/>";
+      }),
+      extensions: [
+        createTopicsExtension(),
+        createMonologueExtension({ now: () => new Date(fakeNowMs) }),
+      ],
+    });
+    const headers = {
+      Authorization: "Bearer test-tok",
+      "Content-Type": "application/json",
+    };
+    const emitted: string[] = [];
+    const unsub = daemon.runtime.onEvent((ev) => {
+      if (ev.type === "extension_updated" && ev.extensionId === "topics") {
+        emitted.push("topics");
+      } else if (ev.type === "status_board_updated") {
+        emitted.push("status_board");
+      }
+    });
+
+    try {
+      const mono = monologueControllerFor(daemon.runtime)!;
+      const topics = topicsStoreFor(daemon.runtime)!;
+      const ledger = daemon.runtime.store.ledger;
+
+      // Seed a project wiki node with Sensors.
+      daemon.runtime.proposeWikiChange(
+        { ownerId: "main", role: "supervisor", ownedWikiScopes: ["/"] },
+        {
+          path: "/projects/demo-ops/index.md",
+          action: "upsert",
+          reason: "Seed delegated project wiki",
+          sourceEntries: ["test"],
+          content: [
+            "---",
+            "title: Demo Ops",
+            "summary: Delegated project test wiki.",
+            "---",
+            "## Sensors",
+            "- Check HTTP 200 on /health",
+          ].join("\n"),
+        },
+      );
+
+      // Fresh install: Monologue starts disabled.
+      const createRes = await fetch(`${daemon.baseUrl}/api/v1/topics`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          title: "Demo Ops",
+          summary: "Monitors demo health endpoint",
+          nextAction: "Verify uptime",
+          standingBar: "Keep /health green",
+          wikiPaths: ["/projects/demo-ops/index.md"],
+        }),
+      });
+      expect(createRes.status).toBe(201);
+      const createdJson = (await createRes.json()) as {
+        topic: { id: string; ownershipMode: string; delegationState: string };
+        monologueEnabled: boolean;
+      };
+      expect(createdJson.monologueEnabled).toBe(false);
+      const topicId = createdJson.topic.id;
+      const expectedKey = delegatedTopicJobKey(topicId);
+      expect(JOB_KEY_PATTERN.test(expectedKey)).toBe(true);
+      expect(expectedKey.includes(":")).toBe(false);
+      expect(normalizeDelegatedJobKey(`delegated:${topicId}`)).toBe(expectedKey);
+
+      // Flipping to delegated while disabled returns an honest warning.
+      const delegateOffRes = await fetch(`${daemon.baseUrl}/api/v1/topics/${topicId}`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ ownershipMode: "delegated" }),
+      });
+      expect(delegateOffRes.status).toBe(200);
+      const delegateOffJson = (await delegateOffRes.json()) as {
+        monologueEnabled: boolean;
+        monologueWarning?: string;
+      };
+      expect(delegateOffJson.monologueEnabled).toBe(false);
+      expect(delegateOffJson.monologueWarning).toMatch(/disabled/i);
+
+      // Enable Monologue via settings PATCH.
+      const enableRes = await fetch(`${daemon.baseUrl}/api/v1/settings`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ extensions: { monologue: { enabled: true } } }),
+      });
+      expect(enableRes.status).toBe(200);
+      expect(mono.getSettings().enabled).toBe(true);
+
+      // Trigger Monologue wake and verify prompt + mounted wikiPaths.
+      const wake = await mono.triggerRun({ trigger: "manual", reason: "e2e delegated test" });
+      expect(wake.ok).toBe(true);
+      expect(wake.threadId).toBeTruthy();
+      const wakeThread = ledger.getThread(wake.threadId!)!;
+      expect(wakeThread.wikiPaths).toContain("/projects/demo-ops/index.md");
+      expect(capturedPrompts[0]).toContain(`key:${expectedKey}`);
+      expect(capturedPrompts[0]).not.toContain(`delegated:${topicId}`);
+      expect(capturedPrompts[0]).toContain(`topic:${topicId}`);
+      expect(capturedPrompts[0]).toContain("standing_bar: Keep /health green");
+      expect(capturedPrompts[0]).toContain("summary: Monitors demo health endpoint");
+      expect(capturedPrompts[0]).toContain("next_action: Verify uptime");
+      expect(capturedPrompts[0]).toContain("wiki_paths: /projects/demo-ops/index.md");
+      expect(capturedPrompts[0]).toContain("last_reconciled:never");
+
+      const monoClaims = {
+        ownerId: wake.threadId!,
+        role: "supervisor" as const,
+        ownedWikiScopes: ["/"],
+      };
+
+      // Dispatch using legacy `delegated:<topicId>` form -> normalizes cleanly to valid key & auto-links topic.
+      const dispatchRes = await mono.dispatchJob(monoClaims, {
+        jobKey: `delegated:${topicId}`,
+        title: "Check Demo Ops health",
+        goal: "Verify /health returns 200",
+        prompt: "Check sensor",
+        role: "worker",
+        wikiPaths: ["/projects/demo-ops/index.md"],
+      });
+      expect(dispatchRes.jobKey).toBe(expectedKey);
+      expect(topics.getTopic(topicId)?.threadIds).toContain(dispatchRes.threadId);
+
+      // Mark thread ready and settle ok -> updates lastReconciledAt, transitions moving -> healthy, emits SSE, preserves job row!
+      ledger.updateThread(dispatchRes.threadId, { status: "ready_to_land" });
+      emitted.length = 0;
+      const settleOk = await mono.settleJob(monoClaims, {
+        jobKey: expectedKey,
+        action: "land",
+        summary: "/health is green",
+      });
+      expect(settleOk.outcome).toBe("ok");
+      expect(settleOk.reconciledTopicId).toBe(topicId);
+      expect(topics.getTopic(topicId)?.lastReconciledAt).toBe(new Date(fakeNowMs).toISOString());
+      expect(topics.getTopic(topicId)?.delegationState).toBe("healthy");
+      expect(emitted).toContain("topics");
+      expect(emitted).toContain("status_board");
+      // Non-roster delegated job row MUST be preserved while topic is still delegated.
+      expect(ledger.getMonologueJob(expectedKey)).not.toBeNull();
+      expect(ledger.getMonologueJob(expectedKey)?.lastOutcome).toBe("ok");
+
+      // Advance past cadence (6h default) and fail twice -> lastReconciledAt stays unchanged, backoff applies.
+      const okAnchor = new Date(fakeNowMs).toISOString();
+      fakeNowMs += 361 * 60_000;
+      expect(mono.getStatus(fakeNowMs).dueDelegatedProjects.map((p) => p.topicId)).toContain(
+        topicId,
+      );
+
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        const failDispatch = await mono.dispatchJob(monoClaims, {
+          jobKey: expectedKey,
+          title: `Demo Ops check fail #${attempt}`,
+          goal: "Check",
+          prompt: "Check",
+          role: "worker",
+        });
+        ledger.updateThread(failDispatch.threadId, { status: "ready_to_land" });
+        const settledFail = await mono.settleJob(monoClaims, {
+          jobKey: expectedKey,
+          action: "discard",
+          summary: `Sensor failed #${attempt}`,
+          reason: "HTTP 503",
+        });
+        expect(settledFail.outcome).toBe("failed");
+        expect(settledFail.reconciledTopicId).toBeUndefined();
+      }
+
+      // lastReconciledAt MUST NOT advance on failure, and backoff suppresses due list until 30m elapses.
+      expect(topics.getTopic(topicId)?.lastReconciledAt).toBe(okAnchor);
+      const backoffRow = ledger.getMonologueJob(expectedKey)!;
+      expect(backoffRow.backoffUntil).toBeTruthy();
+      expect(mono.getStatus(fakeNowMs).dueDelegatedProjects.map((p) => p.topicId)).not.toContain(
+        topicId,
+      );
+
+      // Once backoff expires (31m later), project is immediately due again instead of waiting 6h!
+      fakeNowMs += 31 * 60_000;
+      expect(mono.getStatus(fakeNowMs).dueDelegatedProjects.map((p) => p.topicId)).toContain(
+        topicId,
+      );
+
+      // Mismatched delegated job_key vs explicit topic_id must reject BEFORE dispatch.
+      const otherTopic = topics.upsertTopic({
+        title: "Other Delegated",
+        ownershipMode: "delegated",
+        status: "active",
+      });
+      await expect(
+        mono.dispatchJob(monoClaims, {
+          jobKey: expectedKey,
+          topicId: otherTopic.id,
+          title: "Mismatch",
+          goal: "Mismatch",
+          prompt: "Mismatch",
+          role: "worker",
+        }),
+      ).rejects.toThrow(/Mismatched delegated job_key/i);
+
+      // Stale delegated dispatch when topic is parked or switched back to pairing must reject.
+      topics.updateTopic(otherTopic.id, { status: "parked" });
+      await expect(
+        mono.dispatchJob(monoClaims, {
+          jobKey: delegatedTopicJobKey(otherTopic.id),
+          title: "Parked check",
+          goal: "Should fail",
+          prompt: "Should fail",
+          role: "worker",
+        }),
+      ).rejects.toThrow(/no longer active and delegated/i);
+
+      topics.updateTopic(otherTopic.id, { status: "active", ownershipMode: "pairing" });
+      await expect(
+        mono.dispatchJob(monoClaims, {
+          jobKey: delegatedTopicJobKey(otherTopic.id),
+          title: "Pairing check",
+          goal: "Should fail",
+          prompt: "Should fail",
+          role: "worker",
+        }),
+      ).rejects.toThrow(/no longer active and delegated/i);
+
+      // Invalid wikiPaths stored in SQLite must NOT block Monologue runs or valid project mounts;
+      // prompt also includes bounded threads/pages/designs refs.
+      const badPathTopic = topics.upsertTopic({
+        title: "Bad Path Delegated",
+        ownershipMode: "delegated",
+        status: "active",
+        wikiPaths: ["../escape.md", "/projects/demo-ops/index.md"],
+        pageIds: ["pg_1", "pg_2", "pg_3", "pg_4", "pg_5", "pg_6"],
+        designIds: ["dsn_alpha"],
+        threadIds: ["thr_ref_1"],
+      });
+      const wake2 = await mono.triggerRun({ trigger: "manual", reason: "invalid wikiPath test" });
+      expect(wake2.ok).toBe(true);
+      const wake2Thread = ledger.getThread(wake2.threadId!)!;
+      expect(wake2Thread.wikiPaths).toContain("/projects/demo-ops/index.md");
+      expect(wake2Thread.wikiPaths).not.toContain("../escape.md");
+      const lastPrompt = capturedPrompts[capturedPrompts.length - 1] ?? "";
+      expect(lastPrompt).toContain(`topic:${badPathTopic.id}`);
+      expect(lastPrompt).toContain("pages: pg_1, pg_2, pg_3, pg_4, pg_5 (+1)");
+      expect(lastPrompt).toContain("designs: dsn_alpha");
+      expect(lastPrompt).toContain("threads: thr_ref_1");
+    } finally {
+      unsub();
       await daemon.close();
     }
   });

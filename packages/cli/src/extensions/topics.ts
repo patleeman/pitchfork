@@ -219,7 +219,14 @@ export interface TopicsStoreHandle {
       readonly nudgedAt?: string | null;
     },
   ): TopicRecord | null;
-  markTopicReconciled(id: string, at?: string): TopicRecord | null;
+  markTopicReconciled(
+    id: string,
+    at?: string,
+    opts?: {
+      readonly delegationState?: TopicDelegationState;
+      readonly nextAction?: string | null;
+    },
+  ): TopicRecord | null;
   markQuietRead(id: string, at?: string): TopicRecord | null;
   countUnreadQuietByTopic(): Map<string, number>;
   mergeTopics(input: MergeTopicsInput): MergeTopicsResult;
@@ -1329,13 +1336,28 @@ export function createTopicsExtension(): PitchforkExtension {
           }
           return map;
         },
-        markTopicReconciled(id, at = new Date().toISOString()) {
+        markTopicReconciled(id, at = new Date().toISOString(), opts) {
+          const prev = read.get(id) as Record<string, unknown> | undefined;
+          if (!prev) return null;
+          const nextDelState =
+            opts?.delegationState !== undefined
+              ? opts.delegationState
+              : String(prev.delegation_state ?? "moving");
+          const nextAction =
+            opts?.nextAction !== undefined
+              ? sanitizeTopicNextAction(opts.nextAction)
+              : sanitizeTopicNextAction((prev.next_action as string | null) ?? null);
           const row = db
             .prepare(
-              "UPDATE topics SET last_reconciled_at = ?, updated_at = ? WHERE id = ? RETURNING *",
+              `UPDATE topics
+               SET last_reconciled_at = ?, delegation_state = ?, next_action = ?, updated_at = ?
+               WHERE id = ?
+               RETURNING *`,
             )
-            .get(at, at, id) as Record<string, unknown> | undefined;
+            .get(at, nextDelState, nextAction, at, id) as Record<string, unknown> | undefined;
           if (!row) return null;
+          api.emitUpdate();
+          api.runtime.emitStatusBoardUpdated();
           return hydrate(row);
         },
         mergeTopics: mergeTopicsInternal,

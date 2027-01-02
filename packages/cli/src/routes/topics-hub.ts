@@ -6,7 +6,9 @@ import type {
   TopicStatus,
 } from "@pitchfork/core";
 import { isThreadId } from "@pitchfork/core";
+import { isValidWikiPath, normalizeWikiPath } from "@pitchfork/wiki";
 import { designsStoreFor } from "../extensions/designs.js";
+import { monologueControllerFor } from "../extensions/monologue.js";
 import { pagesStoreFor } from "../extensions/pages.js";
 import { topicsStoreFor } from "../extensions/topics.js";
 import type { RouteContext } from "./context.js";
@@ -14,6 +16,44 @@ import { HttpApiError, readJsonBody, sendJson } from "./context.js";
 
 const BATCH_WINDOW_MAX_GAP = 64;
 const BATCH_WINDOW_MAX_SPAN = 1024;
+const MONOLOGUE_DISABLED_WARNING =
+  "Background Monologue is disabled. Enable it to run automatic checks for this project.";
+
+function parseValidatedWikiPaths(rawWikiPaths: unknown): string[] | undefined {
+  if (rawWikiPaths === undefined) return undefined;
+  if (
+    !Array.isArray(rawWikiPaths) ||
+    !rawWikiPaths.every((p) => typeof p === "string" && p.trim().length > 0)
+  ) {
+    throw new HttpApiError(400, "Invalid wikiPaths (expected array of non-empty strings)");
+  }
+  const normalized: string[] = [];
+  for (const raw of rawWikiPaths as string[]) {
+    if (!isValidWikiPath(raw)) {
+      throw new HttpApiError(400, `Invalid wiki path: ${raw}`);
+    }
+    normalized.push(normalizeWikiPath(raw));
+  }
+  return [...new Set(normalized)];
+}
+
+function readMonologueEnabled(runtime: RouteContext["runtime"]): boolean {
+  return Boolean(monologueControllerFor(runtime)?.getSettings().enabled);
+}
+
+function isDelegatedCheckDue(topic: {
+  readonly status: string;
+  readonly ownershipMode?: TopicOwnershipMode;
+  readonly checkIntervalMinutes?: number | null;
+  readonly lastReconciledAt?: string | null;
+}): boolean {
+  if (topic.status !== "active" || topic.ownershipMode !== "delegated") return false;
+  if (!topic.lastReconciledAt) return true;
+  const lastMs = Date.parse(topic.lastReconciledAt);
+  if (!Number.isFinite(lastMs)) return true;
+  const intervalMs = (topic.checkIntervalMinutes ?? 360) * 60_000;
+  return Date.now() - lastMs >= intervalMs;
+}
 
 function fetchLedgerEntriesBySeqs(
   ledger: RouteContext["runtime"]["store"]["ledger"],
@@ -105,7 +145,7 @@ export async function handleTopicsHubRoutes(
         messageCount: counts.get(t.id) ?? 0,
         unreadQuietCount: quietCounts.get(t.id) ?? 0,
       }));
-    sendJson(res, 200, { topics });
+    sendJson(res, 200, { topics, monologueEnabled: readMonologueEnabled(runtime) });
     return true;
   }
 
@@ -169,16 +209,7 @@ export async function handleTopicsHubRoutes(
     const rawNextAction = body["nextAction"] ?? body["next_action"];
     const nextAction = typeof rawNextAction === "string" ? rawNextAction : undefined;
     const rawWikiPaths = body["wikiPaths"] ?? body["wiki_paths"];
-    let wikiPaths: string[] | undefined;
-    if (rawWikiPaths !== undefined) {
-      if (
-        !Array.isArray(rawWikiPaths) ||
-        !rawWikiPaths.every((p) => typeof p === "string" && p.trim().length > 0)
-      ) {
-        throw new HttpApiError(400, "Invalid wikiPaths (expected array of non-empty strings)");
-      }
-      wikiPaths = rawWikiPaths.map((p: string) => p.trim());
-    }
+    const wikiPaths = parseValidatedWikiPaths(rawWikiPaths);
     const topic = topicsStore.upsertTopic({
       title,
       ...(rawStatus !== undefined ? { status: rawStatus as TopicStatus } : {}),
@@ -192,7 +223,18 @@ export async function handleTopicsHubRoutes(
       ...(wikiPaths !== undefined ? { wikiPaths } : {}),
     });
     const counts = topicsStore.countMessagesByTopic();
-    sendJson(res, 201, { topic: { ...topic, messageCount: counts.get(topic.id) ?? 0 } });
+    const monologueEnabled = readMonologueEnabled(runtime);
+    const shouldCheckMonologue = topic.status === "active" && topic.ownershipMode === "delegated";
+    if (shouldCheckMonologue && monologueEnabled && isDelegatedCheckDue(topic)) {
+      monologueControllerFor(runtime)?.nudgeForDelegatedProject(topic.id);
+    }
+    sendJson(res, 201, {
+      topic: { ...topic, messageCount: counts.get(topic.id) ?? 0 },
+      monologueEnabled,
+      ...(shouldCheckMonologue && !monologueEnabled
+        ? { monologueWarning: MONOLOGUE_DISABLED_WARNING }
+        : {}),
+    });
     return true;
   }
 
@@ -257,16 +299,8 @@ export async function handleTopicsHubRoutes(
     const nextAction =
       rawNextAction === null ? null : typeof rawNextAction === "string" ? rawNextAction : undefined;
     const rawWikiPaths = "wikiPaths" in body ? body["wikiPaths"] : body["wiki_paths"];
-    let wikiPaths: string[] | undefined;
-    if (rawWikiPaths !== undefined) {
-      if (
-        !Array.isArray(rawWikiPaths) ||
-        !rawWikiPaths.every((p) => typeof p === "string" && p.trim().length > 0)
-      ) {
-        throw new HttpApiError(400, "Invalid wikiPaths (expected array of non-empty strings)");
-      }
-      wikiPaths = rawWikiPaths.map((p: string) => p.trim());
-    }
+    const wikiPaths = parseValidatedWikiPaths(rawWikiPaths);
+    const previous = topicsStore.getTopic(topicId);
     const updated = topicsStore.updateTopic(topicId, {
       ...(typeof body["title"] === "string" ? { title: body["title"] } : {}),
       ...(rawStatus !== undefined ? { status: rawStatus as TopicStatus } : {}),
@@ -283,7 +317,21 @@ export async function handleTopicsHubRoutes(
       throw new HttpApiError(404, `Unknown topic: ${topicId}`, "NOT_FOUND");
     }
     const counts = topicsStore.countMessagesByTopic();
-    sendJson(res, 200, { topic: { ...updated, messageCount: counts.get(updated.id) ?? 0 } });
+    const monologueEnabled = readMonologueEnabled(runtime);
+    const enteredDelegated =
+      updated.ownershipMode === "delegated" &&
+      updated.status === "active" &&
+      (previous?.ownershipMode !== "delegated" || previous?.status !== "active");
+    if (enteredDelegated && monologueEnabled && isDelegatedCheckDue(updated)) {
+      monologueControllerFor(runtime)?.nudgeForDelegatedProject(updated.id);
+    }
+    sendJson(res, 200, {
+      topic: { ...updated, messageCount: counts.get(updated.id) ?? 0 },
+      monologueEnabled,
+      ...(updated.ownershipMode === "delegated" && updated.status === "active" && !monologueEnabled
+        ? { monologueWarning: MONOLOGUE_DISABLED_WARNING }
+        : {}),
+    });
     return true;
   }
 

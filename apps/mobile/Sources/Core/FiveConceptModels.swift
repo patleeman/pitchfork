@@ -78,7 +78,8 @@ public enum ProjectPresentation {
 
     public static func statusBlurb(
         for topic: Topic,
-        threads: [String: ThreadSummary]
+        threads: [String: ThreadSummary],
+        monologueEnabled: Bool? = nil
     ) -> (text: String, tone: BlurbTone) {
         let status = topic.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if status == "parked" {
@@ -106,6 +107,7 @@ public enum ProjectPresentation {
             return (nextAction.isEmpty ? "Stalled" : nextAction, .warning)
         }
         if topic.isDelegated {
+            if monologueEnabled == false { return ("Monologue paused", .warning) }
             if !nextAction.isEmpty { return (nextAction, .normal) }
             let cadence = formatCadenceShort(minutes: topic.checkIntervalMinutes)
             if !cadence.isEmpty { return ("Running, next update in \(cadence)", .normal) }

@@ -76,7 +76,16 @@ pub fn render_main_view(
     let header_toggle_rect = render_header(frame, chunks[0], state, theme, server_badge);
 
     let strip_area = if let Some(topic) = state.active_topic() {
-        render_project_header_strip(frame, chunks[1], topic, theme, goal_editing, goal_draft);
+        render_project_header_strip(
+            frame,
+            chunks[1],
+            topic,
+            theme,
+            goal_editing,
+            goal_draft,
+            now_ms,
+            state.monologue_enabled,
+        );
         Some(chunks[1])
     } else {
         None
@@ -201,6 +210,7 @@ fn render_header(
     header_toggle_rect
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_project_header_strip(
     frame: &mut Frame,
     area: Rect,
@@ -208,8 +218,11 @@ fn render_project_header_strip(
     theme: &Theme,
     goal_editing: bool,
     goal_draft: &str,
+    now_ms: i64,
+    monologue_enabled: Option<bool>,
 ) {
     let status = topic_status_label(&topic.status);
+    let status_lower = topic.status.to_ascii_lowercase();
     let delegated = topic.ownership_mode == Some(OwnershipMode::Delegated);
     let mode_label = if delegated {
         "Delegated: ON"
@@ -223,7 +236,7 @@ fn render_project_header_strip(
     };
     let cadence = if delegated {
         let c = format_cadence_short(topic.check_interval_minutes);
-        if c.is_empty() { "12h".to_string() } else { c }
+        if c.is_empty() { "6h".to_string() } else { c }
     } else {
         String::new()
     };
@@ -250,6 +263,35 @@ fn render_project_header_strip(
         format!(" Prio:{prio_label}"),
         Style::default().fg(theme.muted).bg(theme.surface),
     ));
+    if delegated {
+        if status_lower == "parked" || status_lower == "queued" {
+            row1.push(Span::styled(
+                format!(" · Paused while {status_lower}"),
+                Style::default().fg(theme.subtle).bg(theme.surface),
+            ));
+        } else if monologue_enabled == Some(false) {
+            row1.push(Span::styled(
+                " · Monologue paused (Alt+B enable)",
+                Style::default().fg(theme.warning).bg(theme.surface),
+            ));
+        } else if let Some(iso) = topic.last_reconciled_at.as_deref() {
+            let rel = relative_time(iso, now_ms);
+            let label = if rel.is_empty() {
+                " · Not checked yet".to_string()
+            } else {
+                format!(" · Checked {rel}")
+            };
+            row1.push(Span::styled(
+                label,
+                Style::default().fg(theme.subtle).bg(theme.surface),
+            ));
+        } else {
+            row1.push(Span::styled(
+                " · Not checked yet",
+                Style::default().fg(theme.subtle).bg(theme.surface),
+            ));
+        }
+    }
 
     let goal_text = if goal_editing {
         format!("{goal_draft}_")

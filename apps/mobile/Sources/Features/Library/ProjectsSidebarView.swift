@@ -314,7 +314,7 @@ public struct ProjectsSidebarView: View {
 
     private func projectRow(_ topic: Topic, isMuted: Bool) -> some View {
         let isSelected = store.activeTopicId == topic.id
-        let blurb = ProjectPresentation.statusBlurb(for: topic, threads: store.threadsById)
+        let blurb = ProjectPresentation.statusBlurb(for: topic, threads: store.threadsById, monologueEnabled: store.monologueEnabled)
         let latestISO = ProjectPresentation.latestActivityISO(for: topic, threads: store.threadsById)
         let hasUnreadQuiet = (topic.unreadQuietCount ?? 0) > 0
 

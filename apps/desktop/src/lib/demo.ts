@@ -869,9 +869,10 @@ export function createDemoBackend(options?: DemoBackendOptions): DemoBackend {
       ownershipMode: "delegated",
       delegationState: "healthy",
       standingBar: "Run Atlas Docs daily updates and fix broken builds",
-      checkIntervalMinutes: 720,
+      checkIntervalMinutes: 360,
+      lastReconciledAt: nowIso(-14),
       summary: "Daily card sync and build monitor.",
-      nextAction: "Running, next update in 12h",
+      nextAction: null,
       ledgerSeq: 19070,
       threadIds: ["thr_scrollbar_branch"],
       pageIds: ["pg_review_notes"],
@@ -1312,7 +1313,10 @@ Select any sentence in this document to trigger the **floating selection bubble 
         command: "",
       },
       monologue: {
-        enabled: true,
+        enabled: !(
+          typeof window !== "undefined" &&
+          new URLSearchParams(window.location.search).get("monologue") === "paused"
+        ),
         dayIntervalMinutes: 20,
         nightIntervalMinutes: 120,
         dayStartHour: 8,
@@ -2793,7 +2797,7 @@ Select any sentence in this document to trigger the **floating selection bubble 
           ).length;
           return { ...t, designIds: t.designIds ?? [], messageCount };
         });
-        return json({ topics: enriched });
+        return json({ topics: enriched, monologueEnabled: buildDemoMonologueStatus().enabled });
       }
 
       if (p === "/api/v1/topics" && req.method === "POST") {
@@ -2806,7 +2810,7 @@ Select any sentence in this document to trigger the **floating selection bubble 
           summary: String(body.summary ?? ""),
           standingBar: typeof body.standingBar === "string" ? body.standingBar : null,
           checkIntervalMinutes:
-            typeof body.checkIntervalMinutes === "number" ? body.checkIntervalMinutes : 720,
+            typeof body.checkIntervalMinutes === "number" ? body.checkIntervalMinutes : 360,
           threadIds: [],
           pageIds: [],
           designIds: [],
@@ -2852,7 +2856,10 @@ Select any sentence in this document to trigger the **floating selection bubble 
           updatedAt: new Date().toISOString(),
         };
         topics[idx] = updated;
-        return json({ topic: updated });
+        return json({
+          topic: updated,
+          monologueEnabled: buildDemoMonologueStatus().enabled,
+        });
       }
 
       if (p === "/api/v1/skills") {

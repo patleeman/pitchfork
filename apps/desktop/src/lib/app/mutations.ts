@@ -10,6 +10,8 @@ import {
   type ThreadRecord,
 } from "../types";
 import {
+  applyMonologueEnabledIfLatest,
+  claimMonologueStatusSeq,
   notifyTourDecisionResolved,
   refreshAttention,
   refreshStatusBoard,
@@ -954,12 +956,17 @@ export async function updateProject(
   },
 ): Promise<boolean> {
   const gen = connRef.connectGeneration;
+  const monoSeq = claimMonologueStatusSeq();
   const res = await attempt("Could not update project", () => api().patchTopic(id, patch));
   if (!res || gen !== connRef.connectGeneration) return false;
   data.set((s) => ({
     topics: s.topics.map((t) => (t.id === id ? { ...t, ...res.topic } : t)),
   }));
+  applyMonologueEnabledIfLatest(gen, monoSeq, res.monologueEnabled);
   scheduleStatusBoardRefresh();
+  if (res.monologueWarning) {
+    notify(res.monologueWarning);
+  }
   return true;
 }
 

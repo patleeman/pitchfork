@@ -334,7 +334,7 @@ struct MainTopicStrip: View {
                                 Button {
                                     Task { _ = await store.patchProject(topicId: topic.id, checkIntervalMinutes: .some(mins)) }
                                 } label: {
-                                    if (topic.checkIntervalMinutes ?? 720) == mins {
+                                    if (topic.checkIntervalMinutes ?? 360) == mins {
                                         Label(label, systemImage: "checkmark")
                                     } else {
                                         Text(label)
@@ -342,7 +342,7 @@ struct MainTopicStrip: View {
                                 }
                             }
                         } label: {
-                            let label = ProjectPresentation.formatCadenceShort(minutes: topic.checkIntervalMinutes ?? 720)
+                            let label = ProjectPresentation.formatCadenceShort(minutes: topic.checkIntervalMinutes ?? 360)
                             chipLabel("Every \(label)", chevron: true)
                         }
                     }
@@ -427,6 +427,49 @@ struct MainTopicStrip: View {
                 }
             }
 
+            if topic.effectiveOwnershipMode == .delegated {
+                if currentStatus == "parked" || currentStatus == "queued" {
+                    Text("Paused while \(currentStatus)")
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.inkMuted)
+                        .accessibilityIdentifier("project-delegated-inactive")
+                } else if store.monologueEnabled == false {
+                    HStack(spacing: 8) {
+                        Text("Monologue paused")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(palette.warning)
+                        Button {
+                            PitchforkHaptics.selection()
+                            Task { _ = await store.enableMonologue() }
+                        } label: {
+                            Text(store.isEnablingMonologue ? "Enabling…" : "Enable Monologue")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(palette.warning)
+                                .padding(.horizontal, 9)
+                                .frame(minHeight: 26)
+                                .background(palette.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                        .strokeBorder(palette.warning.opacity(0.35), lineWidth: 0.75)
+                                )
+                                .padding(.vertical, 6)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(store.isEnablingMonologue)
+                        .accessibilityIdentifier("project-enable-monologue")
+                        Spacer(minLength: 0)
+                    }
+                    .accessibilityIdentifier("project-monologue-paused")
+                } else {
+                    Text(Topic.formatLastCheckedLabel(iso: topic.lastReconciledAt))
+                        .font(.system(size: 11))
+                        .tabularDigits()
+                        .foregroundStyle(palette.inkMuted)
+                        .accessibilityIdentifier("project-last-checked")
+                }
+            }
+
             if showGoalEditor {
                 HStack(spacing: 6) {
                     TextField(
@@ -490,6 +533,11 @@ struct MainTopicStrip: View {
         .background(palette.bg)
         .overlay(alignment: .bottom) {
             Rectangle().fill(palette.line).frame(height: 0.5)
+        }
+        .task(id: topic.effectiveOwnershipMode == .delegated) {
+            if topic.effectiveOwnershipMode == .delegated && store.monologueEnabled == nil {
+                await store.refreshMonologueStatus()
+            }
         }
         .onChange(of: topic.id) { _, _ in
             showGoalEditor = false

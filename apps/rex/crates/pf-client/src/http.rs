@@ -429,10 +429,17 @@ impl FkdClient {
     }
 
     pub async fn patch_topic(&self, id: &str, patch: &TopicPatch) -> Result<Topic, ClientError> {
-        let env: TopicEnvelope = self
-            .patch_json(&format!("/api/v1/topics/{}", encode_segment(id)), patch)
-            .await?;
+        let env = self.patch_topic_envelope(id, patch).await?;
         Ok(env.topic)
+    }
+
+    pub async fn patch_topic_envelope(
+        &self,
+        id: &str,
+        patch: &TopicPatch,
+    ) -> Result<TopicEnvelope, ClientError> {
+        self.patch_json(&format!("/api/v1/topics/{}", encode_segment(id)), patch)
+            .await
     }
 
     pub async fn merge_topics(

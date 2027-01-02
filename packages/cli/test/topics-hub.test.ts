@@ -410,4 +410,88 @@ describe("Universal asset auto-tagging and Topic Hub API", () => {
       fs.rmSync(dataDir, { recursive: true, force: true });
     }
   });
+
+  it("emits live updates from markTopicReconciled and exposes monologueEnabled on /api/v1/topics", async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-topics-reconcile-"));
+    const providers = new ProviderRegistry();
+    providers.register(new MockProviderAdapter("mock"));
+
+    const daemon = await startPitchforkDaemon({
+      config: loadDaemonConfig({
+        dataDir,
+        host: "127.0.0.1",
+        port: 0,
+        apiToken: "test",
+        defaultProvider: "mock",
+      }),
+      providers,
+    });
+    const events: string[] = [];
+    const unsub = daemon.runtime.onEvent((ev) => {
+      if (ev.type === "extension_updated" && ev.extensionId === "topics") {
+        events.push("topics");
+      } else if (ev.type === "status_board_updated") {
+        events.push("status_board");
+      }
+    });
+    try {
+      const topicsStore = topicsStoreFor(daemon.runtime)!;
+      const created = topicsStore.upsertTopic({
+        title: "Ops Monitor",
+        ownershipMode: "delegated",
+        delegationState: "moving",
+      });
+
+      const ts = "2027-01-02T15:00:00.000Z";
+      const updated = topicsStore.markTopicReconciled(created.id, ts, {
+        delegationState: "healthy",
+        nextAction: "All green",
+      });
+      expect(updated?.lastReconciledAt).toBe(ts);
+      expect(updated?.delegationState).toBe("healthy");
+      expect(updated?.nextAction).toBe("All green");
+      expect(events).toContain("topics");
+      expect(events).toContain("status_board");
+
+      const listRes = await fetch(`${daemon.baseUrl}/api/v1/topics`, {
+        headers: { Authorization: "Bearer test" },
+      });
+      expect(listRes.status).toBe(200);
+      const listJson = (await listRes.json()) as {
+        topics: TopicRecord[];
+        monologueEnabled?: boolean;
+      };
+      expect(listJson.monologueEnabled).toBe(false);
+
+      // Invalid wikiPaths are rejected on POST and PATCH with 400.
+      const badPost = await fetch(`${daemon.baseUrl}/api/v1/topics`, {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer test",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          title: "Traversal Project",
+          wikiPaths: ["../secret.md"],
+        }),
+      });
+      expect(badPost.status).toBe(400);
+
+      const badPatch = await fetch(`${daemon.baseUrl}/api/v1/topics/${created.id}`, {
+        method: "PATCH",
+        headers: {
+          Authorization: "Bearer test",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          wikiPaths: ["/projects/Bad Name.md"],
+        }),
+      });
+      expect(badPatch.status).toBe(400);
+    } finally {
+      unsub();
+      await daemon.close();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
 });

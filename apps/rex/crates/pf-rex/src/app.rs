@@ -62,6 +62,13 @@ fn is_plain_char(key: KeyEvent) -> Option<char> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TopicPatchField {
+    OwnershipMode,
+    StandingBar,
+    CheckIntervalMinutes,
+}
+
 pub enum AsyncAction {
     QuietReadFailed {
         generation: u64,
@@ -72,6 +79,30 @@ pub enum AsyncAction {
     TopicUpserted {
         generation: u64,
         topic: Box<pf_core::Topic>,
+    },
+    TopicPatched {
+        generation: u64,
+        topic_id: String,
+        field: TopicPatchField,
+        seq: u64,
+        mono_seq: u64,
+        topic: Box<pf_core::Topic>,
+        monologue_enabled: Option<bool>,
+    },
+    TopicPatchFailed {
+        generation: u64,
+        topic_id: String,
+        field: TopicPatchField,
+        seq: u64,
+        prev_ownership_mode: Option<OwnershipMode>,
+        prev_standing_bar: Option<Option<String>>,
+        prev_check_interval_minutes: Option<Option<i32>>,
+        error: String,
+    },
+    MonologueEnabledUpdated {
+        generation: u64,
+        mono_seq: u64,
+        enabled: Option<bool>,
     },
     Toast {
         generation: u64,
@@ -293,6 +324,10 @@ pub struct App {
     wiki_node_req_seq: u64,
     wiki_tree_req_seq: u64,
     cull_req_seq: u64,
+    next_topic_mutation_seq: u64,
+    topic_field_seq: std::collections::HashMap<(String, TopicPatchField), u64>,
+    monologue_enabled_seq: u64,
+    applied_monologue_enabled_seq: u64,
 
     /// Shared `~/.config/pitchfork/servers.json` profiles (empty = legacy mode).
     pub server_store: ServerStore,
@@ -370,6 +405,10 @@ impl App {
             wiki_node_req_seq: 0,
             wiki_tree_req_seq: 0,
             cull_req_seq: 0,
+            next_topic_mutation_seq: 0,
+            topic_field_seq: std::collections::HashMap::new(),
+            monologue_enabled_seq: 0,
+            applied_monologue_enabled_seq: 0,
             // Demo mode is offline and isolated: never read or write the user's
             // real `~/.config/pitchfork/servers.json` unless a caller opts in.
             server_store: ServerStore::default(),
@@ -470,6 +509,10 @@ impl App {
             wiki_node_req_seq: 0,
             wiki_tree_req_seq: 0,
             cull_req_seq: 0,
+            next_topic_mutation_seq: 0,
+            topic_field_seq: std::collections::HashMap::new(),
+            monologue_enabled_seq: 0,
+            applied_monologue_enabled_seq: 0,
             server_store,
             servers_path,
             servers_error,
@@ -562,11 +605,13 @@ impl App {
             }
             self.state.set_attention_snapshot(snap.items);
         }
+        let hydrate_mono_seq = self.bump_monologue_enabled_seq();
         if let Ok(topics) = client.topics(true).await {
             if !self.is_current_connection(client, generation) {
                 return;
             }
             self.state.topics = topics.topics;
+            self.apply_monologue_enabled_if_latest(hydrate_mono_seq, topics.monologue_enabled);
         }
         if let Ok(skills) = client.skills().await {
             if !self.is_current_connection(client, generation) {
@@ -743,6 +788,9 @@ impl App {
         self.wiki_node_req_seq = 0;
         self.wiki_tree_req_seq = 0;
         self.cull_req_seq = 0;
+        self.topic_field_seq.clear();
+        self.monologue_enabled_seq = 0;
+        self.applied_monologue_enabled_seq = 0;
         self.latest_seq_atomic.store(0, Ordering::SeqCst);
         self.refresh_timeline();
         self.state.dirty_timeline = true;
@@ -1303,6 +1351,79 @@ impl App {
             }
             AsyncAction::TopicUpserted { generation, topic } if generation == active_gen => {
                 self.state.upsert_topic(*topic);
+            }
+            AsyncAction::TopicPatched {
+                generation,
+                topic_id,
+                field,
+                seq,
+                mono_seq,
+                topic,
+                monologue_enabled,
+            } if generation == active_gen => {
+                if self.is_latest_topic_field_seq(&topic_id, field, seq) {
+                    self.apply_monologue_enabled_if_latest(mono_seq, monologue_enabled);
+                    if let Some(existing) = self.state.topics.iter_mut().find(|t| t.id == topic_id)
+                    {
+                        match field {
+                            TopicPatchField::OwnershipMode => {
+                                existing.ownership_mode = topic.ownership_mode;
+                            }
+                            TopicPatchField::StandingBar => {
+                                existing.standing_bar = topic.standing_bar;
+                            }
+                            TopicPatchField::CheckIntervalMinutes => {
+                                existing.check_interval_minutes = topic.check_interval_minutes;
+                            }
+                        }
+                        if topic.last_reconciled_at.is_some() {
+                            existing.last_reconciled_at = topic.last_reconciled_at;
+                        }
+                        existing.updated_at = topic.updated_at;
+                    } else {
+                        self.state.upsert_topic(*topic);
+                    }
+                }
+            }
+            AsyncAction::TopicPatchFailed {
+                generation,
+                topic_id,
+                field,
+                seq,
+                prev_ownership_mode,
+                prev_standing_bar,
+                prev_check_interval_minutes,
+                error,
+            } if generation == active_gen => {
+                if self.is_latest_topic_field_seq(&topic_id, field, seq) {
+                    if let Some(t) = self.state.topics.iter_mut().find(|t| t.id == topic_id) {
+                        match field {
+                            TopicPatchField::OwnershipMode => {
+                                if let Some(mode) = prev_ownership_mode {
+                                    t.ownership_mode = Some(mode);
+                                }
+                            }
+                            TopicPatchField::StandingBar => {
+                                if let Some(bar) = prev_standing_bar {
+                                    t.standing_bar = bar;
+                                }
+                            }
+                            TopicPatchField::CheckIntervalMinutes => {
+                                if let Some(interval) = prev_check_interval_minutes {
+                                    t.check_interval_minutes = interval;
+                                }
+                            }
+                        }
+                    }
+                    self.state.notify(error, ToastLevel::Error);
+                }
+            }
+            AsyncAction::MonologueEnabledUpdated {
+                generation,
+                mono_seq,
+                enabled,
+            } if generation == active_gen => {
+                self.apply_monologue_enabled_if_latest(mono_seq, enabled);
             }
             AsyncAction::Toast {
                 generation,
@@ -2234,6 +2355,14 @@ impl App {
                 }
                 KeyCode::Char('d') => {
                     self.toggle_active_project_delegated();
+                    return;
+                }
+                KeyCode::Char('c') => {
+                    self.cycle_active_project_cadence();
+                    return;
+                }
+                KeyCode::Char('b') => {
+                    self.enable_monologue();
                     return;
                 }
                 KeyCode::Char('g') => {
@@ -4005,6 +4134,36 @@ impl App {
         }
     }
 
+    fn bump_topic_field_seq(&mut self, topic_id: &str, field: TopicPatchField) -> u64 {
+        self.next_topic_mutation_seq = self.next_topic_mutation_seq.wrapping_add(1);
+        let seq = self.next_topic_mutation_seq;
+        self.topic_field_seq
+            .insert((topic_id.to_string(), field), seq);
+        seq
+    }
+
+    fn is_latest_topic_field_seq(&self, topic_id: &str, field: TopicPatchField, seq: u64) -> bool {
+        self.topic_field_seq
+            .get(&(topic_id.to_string(), field))
+            .copied()
+            == Some(seq)
+    }
+
+    fn bump_monologue_enabled_seq(&mut self) -> u64 {
+        self.monologue_enabled_seq = self.monologue_enabled_seq.wrapping_add(1);
+        self.monologue_enabled_seq
+    }
+
+    fn apply_monologue_enabled_if_latest(&mut self, mono_seq: u64, enabled: Option<bool>) {
+        if mono_seq < self.applied_monologue_enabled_seq {
+            return;
+        }
+        if let Some(val) = enabled {
+            self.applied_monologue_enabled_seq = mono_seq;
+            self.state.monologue_enabled = Some(val);
+        }
+    }
+
     fn handle_goal_edit_key(&mut self, key: KeyEvent) {
         match key.code {
             KeyCode::Esc => self.goal_editing = false,
@@ -4016,6 +4175,14 @@ impl App {
                 self.goal_editing = false;
                 if let Some(topic_id) = self.state.active_topic().map(|t| t.id.clone()) {
                     let next_goal = (!clean.is_empty()).then_some(clean);
+                    let prev_goal = self
+                        .state
+                        .topics
+                        .iter()
+                        .find(|t| t.id == topic_id)
+                        .map(|t| t.standing_bar.clone());
+                    let seq = self.bump_topic_field_seq(&topic_id, TopicPatchField::StandingBar);
+                    let mono_seq = self.bump_monologue_enabled_seq();
                     if let Some(t) = self.state.topics.iter_mut().find(|t| t.id == topic_id) {
                         t.standing_bar = next_goal.clone();
                     }
@@ -4027,12 +4194,30 @@ impl App {
                                 standing_bar: Some(next_goal),
                                 ..TopicPatch::default()
                             };
-                            if let Err(err) = client.patch_topic(&topic_id, &patch).await {
-                                let _ = tx.send(AsyncAction::Toast {
-                                    generation,
-                                    message: format!("Could not update goal: {err}"),
-                                    level: ToastLevel::Error,
-                                });
+                            match client.patch_topic_envelope(&topic_id, &patch).await {
+                                Ok(env) => {
+                                    let _ = tx.send(AsyncAction::TopicPatched {
+                                        generation,
+                                        topic_id,
+                                        field: TopicPatchField::StandingBar,
+                                        seq,
+                                        mono_seq,
+                                        topic: Box::new(env.topic),
+                                        monologue_enabled: env.monologue_enabled,
+                                    });
+                                }
+                                Err(err) => {
+                                    let _ = tx.send(AsyncAction::TopicPatchFailed {
+                                        generation,
+                                        topic_id,
+                                        field: TopicPatchField::StandingBar,
+                                        seq,
+                                        prev_ownership_mode: None,
+                                        prev_standing_bar: prev_goal,
+                                        prev_check_interval_minutes: None,
+                                        error: format!("Could not update goal: {err}"),
+                                    });
+                                }
                             }
                         });
                     }
@@ -4047,12 +4232,14 @@ impl App {
     }
 
     fn toggle_active_project_delegated(&mut self) {
-        let Some((id, next_mode)) = self.state.active_topic().map(|t| {
+        let Some((id, prev_mode, next_mode)) = self.state.active_topic().map(|t| {
             let cur = t.ownership_mode.unwrap_or(OwnershipMode::Pairing);
-            (t.id.clone(), cur.toggle())
+            (t.id.clone(), cur, cur.toggle())
         }) else {
             return;
         };
+        let seq = self.bump_topic_field_seq(&id, TopicPatchField::OwnershipMode);
+        let mono_seq = self.bump_monologue_enabled_seq();
         if let Some(t) = self.state.topics.iter_mut().find(|t| t.id == id) {
             t.ownership_mode = Some(next_mode);
         }
@@ -4064,15 +4251,133 @@ impl App {
                     ownership_mode: Some(next_mode),
                     ..TopicPatch::default()
                 };
-                if let Err(err) = client.patch_topic(&id, &patch).await {
-                    let _ = tx.send(AsyncAction::Toast {
-                        generation,
-                        message: format!("Could not toggle delegated mode: {err}"),
-                        level: ToastLevel::Error,
-                    });
+                match client.patch_topic_envelope(&id, &patch).await {
+                    Ok(env) => {
+                        let enabled = env.monologue_enabled;
+                        let _ = tx.send(AsyncAction::TopicPatched {
+                            generation,
+                            topic_id: id,
+                            field: TopicPatchField::OwnershipMode,
+                            seq,
+                            mono_seq,
+                            topic: Box::new(env.topic),
+                            monologue_enabled: enabled,
+                        });
+                        if next_mode == OwnershipMode::Delegated && enabled == Some(false) {
+                            let _ = tx.send(AsyncAction::Toast {
+                                generation,
+                                message:
+                                    "Monologue paused — press Alt+B to enable automatic checks"
+                                        .to_string(),
+                                level: ToastLevel::Info,
+                            });
+                        }
+                    }
+                    Err(err) => {
+                        let _ = tx.send(AsyncAction::TopicPatchFailed {
+                            generation,
+                            topic_id: id,
+                            field: TopicPatchField::OwnershipMode,
+                            seq,
+                            prev_ownership_mode: Some(prev_mode),
+                            prev_standing_bar: None,
+                            prev_check_interval_minutes: None,
+                            error: format!("Could not toggle delegated mode: {err}"),
+                        });
+                    }
                 }
             });
         }
+    }
+
+    fn cycle_active_project_cadence(&mut self) {
+        const CADENCES: [i32; 5] = [60, 180, 360, 720, 1440];
+        let Some((id, prev_interval, next_interval)) = self.state.active_topic().and_then(|t| {
+            if t.ownership_mode != Some(OwnershipMode::Delegated) {
+                return None;
+            }
+            let cur = t.check_interval_minutes.unwrap_or(360);
+            let idx = CADENCES.iter().position(|&c| c == cur).unwrap_or(2);
+            let next = CADENCES[(idx + 1) % CADENCES.len()];
+            Some((t.id.clone(), t.check_interval_minutes, next))
+        }) else {
+            return;
+        };
+        let seq = self.bump_topic_field_seq(&id, TopicPatchField::CheckIntervalMinutes);
+        let mono_seq = self.bump_monologue_enabled_seq();
+        if let Some(t) = self.state.topics.iter_mut().find(|t| t.id == id) {
+            t.check_interval_minutes = Some(next_interval);
+        }
+        if let Some(client) = self.client.clone() {
+            let generation = client.current_generation();
+            let tx = self.action_tx.clone();
+            tokio::spawn(async move {
+                let patch = TopicPatch {
+                    check_interval_minutes: Some(Some(next_interval)),
+                    ..TopicPatch::default()
+                };
+                match client.patch_topic_envelope(&id, &patch).await {
+                    Ok(env) => {
+                        let _ = tx.send(AsyncAction::TopicPatched {
+                            generation,
+                            topic_id: id,
+                            field: TopicPatchField::CheckIntervalMinutes,
+                            seq,
+                            mono_seq,
+                            topic: Box::new(env.topic),
+                            monologue_enabled: env.monologue_enabled,
+                        });
+                    }
+                    Err(err) => {
+                        let _ = tx.send(AsyncAction::TopicPatchFailed {
+                            generation,
+                            topic_id: id,
+                            field: TopicPatchField::CheckIntervalMinutes,
+                            seq,
+                            prev_ownership_mode: None,
+                            prev_standing_bar: None,
+                            prev_check_interval_minutes: Some(prev_interval),
+                            error: format!("Could not update cadence: {err}"),
+                        });
+                    }
+                }
+            });
+        }
+    }
+
+    fn enable_monologue(&mut self) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let generation = client.current_generation();
+        let mono_seq = self.bump_monologue_enabled_seq();
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            let patch = serde_json::json!({
+                "extensions": { "monologue": { "enabled": true } }
+            });
+            match client.patch_settings(&patch).await {
+                Ok(_) => {
+                    let _ = tx.send(AsyncAction::MonologueEnabledUpdated {
+                        generation,
+                        mono_seq,
+                        enabled: Some(true),
+                    });
+                    let _ = tx.send(AsyncAction::Toast {
+                        generation,
+                        message: "Background Monologue enabled".to_string(),
+                        level: ToastLevel::Info,
+                    });
+                }
+                Err(err) => {
+                    let _ = tx.send(AsyncAction::Toast {
+                        generation,
+                        message: format!("Could not enable Monologue: {err}"),
+                        level: ToastLevel::Error,
+                    });
+                }
+            }
+        });
     }
 
     fn refresh_attention(&self) {
@@ -5433,5 +5738,122 @@ mod attention_tests {
         assert!(remaining_ids.contains(&"att_mismatch_id".to_string()));
         assert!(remaining_ids.contains(&"att_mismatch_status".to_string()));
         assert!(app.state.attention_pending.is_empty());
+    }
+
+    #[test]
+    fn stale_topic_patch_responses_and_failures_do_not_clobber_newer_edits() {
+        let mut app = demo();
+        let generation = app.active_generation();
+        let id = "top_seq_test".to_string();
+        app.state.topics.push(pf_core::Topic {
+            id: id.clone(),
+            title: "Seq Test".to_string(),
+            status: "active".to_string(),
+            ownership_mode: Some(OwnershipMode::Delegated),
+            check_interval_minutes: Some(360),
+            standing_bar: Some("Initial".to_string()),
+            ..pf_core::Topic::default()
+        });
+        app.state.focus_project(Some(id.clone()));
+
+        // Rapid cadence 360 -> 720 (seq1) -> 1440 (seq2)
+        let seq1 = app.bump_topic_field_seq(&id, TopicPatchField::CheckIntervalMinutes);
+        let seq2 = app.bump_topic_field_seq(&id, TopicPatchField::CheckIntervalMinutes);
+        if let Some(t) = app.state.topics.iter_mut().find(|t| t.id == id) {
+            t.check_interval_minutes = Some(1440);
+        }
+
+        // seq2 succeeds, then stale seq1 fails -> MUST stay 1440!
+        let mono_seq2 = app.bump_monologue_enabled_seq();
+        let mut server_topic_2 = app
+            .state
+            .topics
+            .iter()
+            .find(|t| t.id == id)
+            .unwrap()
+            .clone();
+        server_topic_2.check_interval_minutes = Some(1440);
+        app.apply_async_action(AsyncAction::TopicPatched {
+            generation,
+            topic_id: id.clone(),
+            field: TopicPatchField::CheckIntervalMinutes,
+            seq: seq2,
+            mono_seq: mono_seq2,
+            topic: Box::new(server_topic_2),
+            monologue_enabled: Some(true),
+        });
+        app.apply_async_action(AsyncAction::TopicPatchFailed {
+            generation,
+            topic_id: id.clone(),
+            field: TopicPatchField::CheckIntervalMinutes,
+            seq: seq1,
+            prev_ownership_mode: None,
+            prev_standing_bar: None,
+            prev_check_interval_minutes: Some(Some(360)),
+            error: "stale failure".to_string(),
+        });
+        let after = app
+            .state
+            .topics
+            .iter()
+            .find(|t| t.id == id)
+            .unwrap()
+            .clone();
+        assert_eq!(after.check_interval_minutes, Some(1440));
+        assert_eq!(app.state.monologue_enabled, Some(true));
+
+        // Overlapping slow goal edit must NOT overwrite newer cadence, ownership_mode, OR newer Alt+B enable!
+        let goal_seq = app.bump_topic_field_seq(&id, TopicPatchField::StandingBar);
+        let stale_mono_seq = app.bump_monologue_enabled_seq();
+        let newer_enable_seq = app.bump_monologue_enabled_seq();
+        app.apply_async_action(AsyncAction::MonologueEnabledUpdated {
+            generation,
+            mono_seq: newer_enable_seq,
+            enabled: Some(true),
+        });
+        let mut stale_snapshot = after;
+        stale_snapshot.standing_bar = Some("New goal".to_string());
+        stale_snapshot.ownership_mode = Some(OwnershipMode::Pairing);
+        stale_snapshot.check_interval_minutes = Some(60);
+        app.apply_async_action(AsyncAction::TopicPatched {
+            generation,
+            topic_id: id.clone(),
+            field: TopicPatchField::StandingBar,
+            seq: goal_seq,
+            mono_seq: stale_mono_seq,
+            topic: Box::new(stale_snapshot),
+            monologue_enabled: Some(false),
+        });
+        let final_topic = app
+            .state
+            .topics
+            .iter()
+            .find(|t| t.id == id)
+            .unwrap()
+            .clone();
+        assert_eq!(final_topic.standing_bar.as_deref(), Some("New goal"));
+        assert_eq!(final_topic.ownership_mode, Some(OwnershipMode::Delegated));
+        assert_eq!(final_topic.check_interval_minutes, Some(1440));
+        assert_eq!(
+            app.state.monologue_enabled,
+            Some(true),
+            "Stale TopicPatched monologue_enabled:false must not overwrite newer Alt+B enable"
+        );
+
+        // A genuinely newer false update (seq > newer_enable_seq) DOES apply cleanly.
+        let latest_false_seq = app.bump_monologue_enabled_seq();
+        app.apply_async_action(AsyncAction::MonologueEnabledUpdated {
+            generation,
+            mono_seq: latest_false_seq,
+            enabled: Some(false),
+        });
+        assert_eq!(app.state.monologue_enabled, Some(false));
+        let blurb = pf_core::projects::project_row_blurb_with_monologue(
+            &final_topic,
+            &app.state.threads,
+            app.state.monologue_enabled,
+        );
+        assert_eq!(blurb.text, "Monologue paused");
+        assert_eq!(blurb.tone, pf_core::ProjectBlurbTone::Warning);
     }
 }

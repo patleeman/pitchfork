@@ -112,6 +112,7 @@ export interface DataState {
   modelsError: Record<string, string>;
   autoAdvance: boolean;
   topics: Topic[];
+  monologueEnabled: boolean | null;
   installedSkills: InstalledSkill[];
   extensions: ExtensionManifest[];
   extensionsRegistryError: string;
@@ -262,6 +263,7 @@ export const data = createStore<DataState>({
   modelsError: {},
   autoAdvance: true,
   topics: [],
+  monologueEnabled: null,
   installedSkills: [],
   extensions: [],
   extensionsRegistryError: "",

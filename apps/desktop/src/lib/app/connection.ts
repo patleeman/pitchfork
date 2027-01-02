@@ -152,6 +152,8 @@ export function resetServerScopedState(nextBaseUrl: string): void {
   connRef.branchReqGen += 1;
   connRef.extensionsReqGen += 1;
   tourBeatReqGen += 1;
+  monologueStatusSeq += 1;
+  appliedMonologueStatusSeq = monologueStatusSeq;
   activeTourPlayer?.destroy();
   activeTourPlayer = null;
   activeTourBackend = null;
@@ -207,6 +209,7 @@ export function resetServerScopedState(nextBaseUrl: string): void {
     modelsError: {},
     autoAdvance: true,
     topics: [],
+    monologueEnabled: null,
     installedSkills: [],
     extensions: [],
     extensionsRegistryError: "",
@@ -1030,13 +1033,80 @@ export async function refreshTasks(generation = connRef.connectGeneration) {
   }
 }
 
+let monologueStatusSeq = 0;
+let appliedMonologueStatusSeq = 0;
+
+export function claimMonologueStatusSeq(): number {
+  monologueStatusSeq += 1;
+  return monologueStatusSeq;
+}
+
+export function applyMonologueEnabledIfLatest(
+  generation: number,
+  seq: number,
+  enabled: boolean | undefined,
+): boolean {
+  if (generation !== connRef.connectGeneration) return false;
+  if (typeof enabled !== "boolean") return false;
+  if (seq < appliedMonologueStatusSeq) return false;
+  appliedMonologueStatusSeq = seq;
+  data.set({ monologueEnabled: enabled });
+  return true;
+}
+
 export async function refreshTopics(generation = connRef.connectGeneration) {
+  const monoSeq = claimMonologueStatusSeq();
   try {
-    const topics = await api().topics();
+    const out = await api().topicsWithMeta();
     if (generation !== connRef.connectGeneration) return;
-    data.set({ topics });
+    data.set({ topics: out.topics });
+    applyMonologueEnabledIfLatest(generation, monoSeq, out.monologueEnabled);
   } catch {
     // The topics extension may be disabled.
+  }
+}
+
+export async function refreshMonologueStatus(generation = connRef.connectGeneration) {
+  const monoSeq = claimMonologueStatusSeq();
+  try {
+    const status = await api().monologueStatus();
+    if (generation !== connRef.connectGeneration) return;
+    applyMonologueEnabledIfLatest(generation, monoSeq, Boolean(status.enabled));
+  } catch (err) {
+    if (generation !== connRef.connectGeneration || monoSeq < appliedMonologueStatusSeq) return;
+    if (!isMissingRoute(err)) console.debug("refreshMonologueStatus failed:", err);
+  }
+}
+
+export async function enableMonologue(): Promise<boolean> {
+  const generation = connRef.connectGeneration;
+  try {
+    await api().updateMonologueConfig({ enabled: true });
+    if (generation !== connRef.connectGeneration) {
+      return false;
+    }
+    const confirmSeq = claimMonologueStatusSeq();
+    const status = await api().monologueStatus();
+    if (generation !== connRef.connectGeneration || confirmSeq < appliedMonologueStatusSeq) {
+      return false;
+    }
+    const enabled = Boolean(status.enabled);
+    applyMonologueEnabledIfLatest(generation, confirmSeq, enabled);
+    notify(
+      enabled
+        ? "Background Monologue enabled"
+        : "Could not confirm Background Monologue is enabled",
+    );
+    return enabled;
+  } catch (err) {
+    if (generation !== connRef.connectGeneration) {
+      return false;
+    }
+    notify(
+      `Could not enable Monologue: ${err instanceof Error ? err.message : String(err)}`,
+      "error",
+    );
+    return false;
   }
 }
 

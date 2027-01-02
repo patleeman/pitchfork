@@ -717,7 +717,11 @@ export class FkdClient {
     checkIntervalMinutes?: number | null;
     ownershipMode?: "pairing" | "delegated";
   }) {
-    return this.post<{ topic: Topic }>("/api/v1/topics", input);
+    return this.post<{
+      topic: Topic;
+      monologueEnabled?: boolean;
+      monologueWarning?: string;
+    }>("/api/v1/topics", input);
   }
 
   patchTopic(
@@ -734,7 +738,11 @@ export class FkdClient {
       nextAction?: string | null;
     },
   ) {
-    return this.call<{ topic: Topic }>("PATCH", `/api/v1/topics/${encodeURIComponent(id)}`, patch);
+    return this.call<{
+      topic: Topic;
+      monologueEnabled?: boolean;
+      monologueWarning?: string;
+    }>("PATCH", `/api/v1/topics/${encodeURIComponent(id)}`, patch);
   }
 
   dismissStatus(target: {
@@ -1491,22 +1499,32 @@ export class FkdClient {
     return out;
   }
 
-  async topics(includeClosed = true): Promise<Topic[]> {
+  async topicsWithMeta(
+    includeClosed = true,
+  ): Promise<{ topics: Topic[]; monologueEnabled?: boolean }> {
     try {
       const qs = includeClosed ? "?include_closed=1" : "";
-      const out = await this.get<{ topics: Topic[] }>(`/api/v1/topics${qs}`);
-      return out.topics ?? [];
+      const out = await this.get<{ topics: Topic[]; monologueEnabled?: boolean }>(
+        `/api/v1/topics${qs}`,
+      );
+      return {
+        topics: out.topics ?? [],
+        ...(typeof out.monologueEnabled === "boolean"
+          ? { monologueEnabled: out.monologueEnabled }
+          : {}),
+      };
     } catch (err) {
       if (!isMissingRoute(err)) throw err;
-      return (
-        (
-          await this.mcp<{ topics: Topic[] }>(
-            "topics_list",
-            includeClosed ? { include_closed: true } : {},
-          )
-        ).topics ?? []
+      const out = await this.mcp<{ topics: Topic[] }>(
+        "topics_list",
+        includeClosed ? { include_closed: true } : {},
       );
+      return { topics: out.topics ?? [] };
     }
+  }
+
+  async topics(includeClosed = true): Promise<Topic[]> {
+    return (await this.topicsWithMeta(includeClosed)).topics;
   }
 
   topicHub(id: string): Promise<TopicHubResponse> {

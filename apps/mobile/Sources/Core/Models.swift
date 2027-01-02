@@ -897,11 +897,8 @@ public struct Topic: Codable, Sendable, Identifiable, Equatable {
         self.lastReconciledAt = lastReconciledAt
     }
 
-    /// Returns a copy with an updated ownership mode and adjusted quiet state dot.
+    /// Returns a copy with an updated ownership mode without inventing a daemon-confirmed delegation state.
     public func withOwnershipMode(_ mode: TopicOwnershipMode) -> Topic {
-        let nextState: String = mode == .delegated
-            ? TopicDelegationState.healthy.rawValue
-            : TopicDelegationState.moving.rawValue
         return Topic(
             id: id,
             title: title,
@@ -919,11 +916,24 @@ public struct Topic: Codable, Sendable, Identifiable, Equatable {
             updatedAt: updatedAt,
             lastTouchedAt: lastTouchedAt,
             ownershipMode: mode.rawValue,
-            delegationState: nextState,
+            delegationState: delegationState,
             standingBar: standingBar,
             checkIntervalMinutes: checkIntervalMinutes,
             lastReconciledAt: lastReconciledAt
         )
+    }
+
+    public static func formatLastCheckedLabel(iso: String?, now: Date = Date()) -> String {
+        guard let iso, !iso.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let date = PitchforkTime.parse(iso) else {
+            return "Not checked yet"
+        }
+        let diffMinutes = max(0, Int(floor(now.timeIntervalSince(date) / 60)))
+        if diffMinutes < 1 { return "Last checked just now" }
+        if diffMinutes < 60 { return "Last checked \(diffMinutes)m ago" }
+        let diffHours = diffMinutes / 60
+        if diffHours < 24 { return "Last checked \(diffHours)h ago" }
+        return "Last checked \(diffHours / 24)d ago"
     }
 
     public func withUnreadQuietCount(_ count: Int) -> Topic {

@@ -4,11 +4,18 @@ import os
 private let libraryLogger = Logger(subsystem: "pitchfork.mobile", category: "library")
 
 extension FkdClient {
-    public func listTopics(includeClosed: Bool = true) async throws -> [Topic] {
-        struct Wrap: Decodable, Sendable { let topics: [Topic] }
+    public func listTopicsWithMeta(includeClosed: Bool = true) async throws -> (topics: [Topic], monologueEnabled: Bool?) {
+        struct Wrap: Decodable, Sendable {
+            let topics: [Topic]
+            let monologueEnabled: Bool?
+        }
         let flag = includeClosed ? "1" : "0"
         let res: Wrap = try await get("/api/v1/topics?include_closed=\(flag)")
-        return res.topics
+        return (res.topics, res.monologueEnabled)
+    }
+
+    public func listTopics(includeClosed: Bool = true) async throws -> [Topic] {
+        try await listTopicsWithMeta(includeClosed: includeClosed).topics
     }
 }
 
@@ -35,10 +42,12 @@ extension PitchforkStore {
     public func loadAllTopics() async {
         guard !settings.demoMode, let client else { return }
         let expectedGeneration = connectionGeneration
+        let monoSeq = claimMonologueStatusSeq()
         do {
-            let fetched = try await client.listTopics(includeClosed: true)
+            let fetched = try await client.listTopicsWithMeta(includeClosed: true)
             guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
-            topics = fetched
+            topics = fetched.topics
+            applyMonologueEnabledIfLatest(seq: monoSeq, enabled: fetched.monologueEnabled, generation: expectedGeneration, client: client)
         } catch let err as FkdAPIError where err.isMissingRoute {
             // Older daemons may not expose /api/v1/topics yet.
         } catch {
@@ -49,10 +58,11 @@ extension PitchforkStore {
     func refreshSnapshotSidecars(client: FkdClient) async {
         let expectedGeneration = connectionGeneration
         let startAttentionEpoch = attentionMutationEpoch
+        let monoSeq = claimMonologueStatusSeq()
         async let provTask = try? client.providers()
         async let extTask = try? client.extensions()
         async let attentionTask = try? client.listAttention(status: "open")
-        async let topicsTask = try? client.listTopics(includeClosed: true)
+        async let topicsTask = try? client.listTopicsWithMeta(includeClosed: true)
         async let skillsTask = try? client.skills()
         async let cullTask = try? client.wikiCullBatches()
         let needLibrarySeed = pages.isEmpty && designs.isEmpty
@@ -71,7 +81,8 @@ extension PitchforkStore {
         }
         if let allTopics = await topicsTask {
             guard self.connectionGeneration == expectedGeneration, self.client === client else { return }
-            self.topics = allTopics
+            self.topics = allTopics.topics
+            applyMonologueEnabledIfLatest(seq: monoSeq, enabled: allTopics.monologueEnabled, generation: expectedGeneration, client: client)
         }
         if let skills = await skillsTask {
             guard self.connectionGeneration == expectedGeneration, self.client === client else { return }
@@ -288,7 +299,7 @@ extension PitchforkStore {
                 ownershipMode: ownershipMode.rawValue,
                 delegationState: ownershipMode == .delegated ? TopicDelegationState.healthy.rawValue : TopicDelegationState.moving.rawValue,
                 standingBar: standingBar,
-                checkIntervalMinutes: checkIntervalMinutes ?? (ownershipMode == .delegated ? 720 : nil)
+                checkIntervalMinutes: checkIntervalMinutes ?? (ownershipMode == .delegated ? 360 : nil)
             )
             topics.insert(created, at: 0)
             showToast("Created project \(clean)")

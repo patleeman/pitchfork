@@ -105,6 +105,15 @@ pub fn format_cadence_short(minutes: Option<i32>) -> String {
 
 /// Concise second-line status blurb for a Project row in the left rail.
 pub fn project_row_blurb(topic: &Topic, threads: &HashMap<String, ThreadRecord>) -> ProjectBlurb {
+    project_row_blurb_with_monologue(topic, threads, None)
+}
+
+/// Concise second-line status blurb aware of whether Background Monologue is enabled.
+pub fn project_row_blurb_with_monologue(
+    topic: &Topic,
+    threads: &HashMap<String, ThreadRecord>,
+    monologue_enabled: Option<bool>,
+) -> ProjectBlurb {
     let status = topic.status.to_ascii_lowercase();
     if status == "parked" {
         let text = non_empty(&topic.summary).unwrap_or("Put aside").to_string();
@@ -163,6 +172,12 @@ pub fn project_row_blurb(topic: &Topic, threads: &HashMap<String, ThreadRecord>)
     }
 
     if topic.ownership_mode == Some(OwnershipMode::Delegated) {
+        if monologue_enabled == Some(false) {
+            return ProjectBlurb {
+                text: "Monologue paused".to_string(),
+                tone: ProjectBlurbTone::Warning,
+            };
+        }
         if let Some(next) = topic.next_action.as_deref().and_then(non_empty) {
             return ProjectBlurb {
                 text: next.to_string(),

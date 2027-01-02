@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import appSource from "../src/App.tsx?raw";
 import benchHeaderSource from "../src/components/BenchHeader.tsx?raw";
 import connectionSettingsSource from "../src/components/ConnectionSettingsSection.tsx?raw";
@@ -20,7 +20,16 @@ import {
 import pairMobileSource from "../src/components/PairMobileCard.tsx?raw";
 import serverSwitcherSource from "../src/components/ServerSwitcherPopover.tsx?raw";
 import titlebarSource from "../src/components/Titlebar.tsx?raw";
-import { api, data, resetServerScopedState } from "../src/lib/app";
+import {
+  api,
+  applyMonologueEnabledIfLatest,
+  claimMonologueStatusSeq,
+  connRef,
+  data,
+  enableMonologue,
+  refreshTopics,
+  resetServerScopedState,
+} from "../src/lib/app";
 import connectionSource from "../src/lib/app/connection.ts?raw";
 import { buildMainTimeline } from "../src/lib/timeline";
 import type { LedgerEntry, LedgerTag, Topic } from "../src/lib/types";
@@ -632,5 +641,63 @@ describe("EA Desktop 1-line seams & state helpers", () => {
     });
     expect(activeReject).toBe(false);
     expect(notified).toEqual(["URL: https://host-a.example.ts.net:4790"]);
+  });
+
+  it("ignores stale monologueEnabled responses across overlapping topics/status/enable requests", () => {
+    const gen = connRef.connectGeneration;
+    data.set({ monologueEnabled: false });
+
+    const staleTopicsSeq = claimMonologueStatusSeq();
+    const newerEnableSeq = claimMonologueStatusSeq();
+
+    expect(applyMonologueEnabledIfLatest(gen, newerEnableSeq, true)).toBe(true);
+    expect(data.get().monologueEnabled).toBe(true);
+
+    // Stale refreshTopics() returning false MUST NOT clobber newer enableMonologue() true.
+    expect(applyMonologueEnabledIfLatest(gen, staleTopicsSeq, false)).toBe(false);
+    expect(data.get().monologueEnabled).toBe(true);
+
+    // A genuinely newer false update DOES apply cleanly.
+    const latestFalseSeq = claimMonologueStatusSeq();
+    expect(applyMonologueEnabledIfLatest(gen, latestFalseSeq, false)).toBe(true);
+    expect(data.get().monologueEnabled).toBe(false);
+
+    // Wrong generation is ignored even with a newer seq.
+    const nextSeq = claimMonologueStatusSeq();
+    expect(applyMonologueEnabledIfLatest(gen - 1, nextSeq, true)).toBe(false);
+    expect(data.get().monologueEnabled).toBe(false);
+  });
+
+  it("confirms enableMonologue even when refreshTopics returns false while PATCH is pending", async () => {
+    data.set({ monologueEnabled: false });
+    let resolvePatch!: () => void;
+    const patchPromise = new Promise<{ settings: Record<string, unknown> }>((resolve) => {
+      resolvePatch = () => resolve({ settings: {} });
+    });
+    const client = api();
+    const patchSpy = vi.spyOn(client, "updateMonologueConfig").mockReturnValue(patchPromise);
+    const topicsSpy = vi
+      .spyOn(client, "topicsWithMeta")
+      .mockResolvedValue({ topics: [], monologueEnabled: false });
+    const statusSpy = vi
+      .spyOn(client, "monologueStatus")
+      .mockResolvedValue({ enabled: true } as Awaited<ReturnType<typeof client.monologueStatus>>);
+
+    try {
+      const enablePromise = enableMonologue();
+      // refreshTopics starts and resolves false while PATCH is still in flight.
+      await refreshTopics();
+      expect(data.get().monologueEnabled).toBe(false);
+
+      resolvePatch();
+      const ok = await enablePromise;
+      expect(ok).toBe(true);
+      expect(statusSpy).toHaveBeenCalledTimes(1);
+      expect(data.get().monologueEnabled).toBe(true);
+    } finally {
+      patchSpy.mockRestore();
+      topicsSpy.mockRestore();
+      statusSpy.mockRestore();
+    }
   });
 });

@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import XCTest
 @testable import PitchforkMobile
 
@@ -422,5 +423,259 @@ final class FiveConceptParityTests: XCTestCase {
         let designResult = await store.addDesignPin(designId: "dsn_1", screenId: "scr_1", body: "stale pin", anchor: DesignPoint(x: 0.5, y: 0.5))
         XCTAssertNil(designResult, "Stale design pin from old host must be ignored after host switch")
         XCTAssertTrue(store.designDetails["dsn_1"]?.comments.isEmpty ?? false)
+    }
+
+    @MainActor
+    func testDelegatedMonologuePausedBlurbAndNoOptimisticHealthy() async {
+        let base = Topic(
+            id: "top_delegated_test",
+            title: "Atlas Docs",
+            status: "active",
+            priority: 1,
+            summary: "Daily build monitor",
+            nextAction: nil,
+            ledgerSeq: nil,
+            threadIds: [],
+            pageIds: [],
+            designIds: [],
+            ownershipMode: TopicOwnershipMode.pairing.rawValue,
+            delegationState: TopicDelegationState.moving.rawValue,
+            standingBar: "Keep builds green",
+            checkIntervalMinutes: 360,
+            lastReconciledAt: PitchforkTime.isoString(Date().addingTimeInterval(-14 * 60))
+        )
+        let toggled = base.withOwnershipMode(.delegated)
+        XCTAssertEqual(toggled.delegationState, TopicDelegationState.moving.rawValue)
+        XCTAssertEqual(Topic.formatLastCheckedLabel(iso: nil), "Not checked yet")
+        XCTAssertEqual(Topic.formatLastCheckedLabel(iso: toggled.lastReconciledAt), "Last checked 14m ago")
+
+        let pausedBlurb = ProjectPresentation.statusBlurb(for: toggled, threads: [:], monologueEnabled: false)
+        XCTAssertEqual(pausedBlurb.text, "Monologue paused")
+        XCTAssertEqual(pausedBlurb.tone, .warning)
+
+        let activeBlurb = ProjectPresentation.statusBlurb(for: toggled, threads: [:], monologueEnabled: true)
+        XCTAssertEqual(activeBlurb.text, "Running, next update in 6h")
+        XCTAssertEqual(activeBlurb.tone, .normal)
+
+        // Stale enableMonologue() completion after host switch must not clear newer host's state or toast.
+        final class DelayedMonologueProtocol: URLProtocol {
+            nonisolated(unsafe) static var onPatchStarted: (() -> Void)?
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+            override func startLoading() {
+                let url = request.url!
+                if request.httpMethod == "PATCH" {
+                    Self.onPatchStarted?()
+                }
+                let body = #"{"enabled":true}"#.data(using: .utf8)!
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.08) { [weak self] in
+                    guard let self else { return }
+                    let res = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+                    self.client?.urlProtocol(self, didReceive: res, cacheStoragePolicy: .notAllowed)
+                    self.client?.urlProtocol(self, didLoad: body)
+                    self.client?.urlProtocolDidFinishLoading(self)
+                }
+            }
+            override func stopLoading() {}
+        }
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [DelayedMonologueProtocol.self]
+        let session = URLSession(configuration: cfg)
+        let store = PitchforkStore()
+        store.settings.demoMode = false
+        let hostA = FkdClient(config: FkdClientConfig(baseURL: "http://127.0.0.1:4790", token: ""), session: session)
+        let hostB = FkdClient(config: FkdClientConfig(baseURL: "http://127.0.0.1:4791", token: ""), session: session)
+        store.setClientForTesting(hostA)
+        DelayedMonologueProtocol.onPatchStarted = {
+            Task { @MainActor in
+                store.setClientForTesting(hostB)
+                store.isEnablingMonologue = true
+                store.monologueEnabled = false
+            }
+        }
+        let ok = await store.enableMonologue()
+        XCTAssertFalse(ok, "Stale enableMonologue from hostA must fail after host switch")
+        XCTAssertTrue(store.isEnablingMonologue, "Stale completion must not clear hostB's busy flag")
+        XCTAssertEqual(store.monologueEnabled, false, "Stale completion must not overwrite hostB's monologueEnabled")
+
+        // Verify GET /api/v1/topics hydrates monologueEnabled immediately AND stale fetch never overwrites newer enableMonologue().
+        final class TopicsRaceProtocol: URLProtocol {
+            nonisolated(unsafe) static var topicsGate: DispatchSemaphore?
+            nonisolated(unsafe) static var patchGate: DispatchSemaphore?
+            nonisolated(unsafe) static var onTopicsStarted: (() -> Void)?
+            nonisolated(unsafe) static var topicsEnabled = false
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+            override func startLoading() {
+                let url = request.url!
+                let body: Data
+                if url.path == "/api/v1/topics" {
+                    let gate = Self.topicsGate
+                    let onStart = Self.onTopicsStarted
+                    let enabled = Self.topicsEnabled
+                    body = #"{"topics":[],"monologueEnabled":\#(enabled ? "true" : "false")}"#.data(using: .utf8)!
+                    DispatchQueue.global().async { [weak self] in
+                        onStart?()
+                        gate?.wait()
+                        guard let self else { return }
+                        let res = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+                        self.client?.urlProtocol(self, didReceive: res, cacheStoragePolicy: .notAllowed)
+                        self.client?.urlProtocol(self, didLoad: body)
+                        self.client?.urlProtocolDidFinishLoading(self)
+                    }
+                    return
+                }
+                if url.path == "/api/v1/settings", let gate = Self.patchGate {
+                    body = #"{"enabled":true}"#.data(using: .utf8)!
+                    DispatchQueue.global().async { [weak self] in
+                        gate.wait()
+                        guard let self else { return }
+                        let res = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+                        self.client?.urlProtocol(self, didReceive: res, cacheStoragePolicy: .notAllowed)
+                        self.client?.urlProtocol(self, didLoad: body)
+                        self.client?.urlProtocolDidFinishLoading(self)
+                    }
+                    return
+                }
+                body = #"{"enabled":true}"#.data(using: .utf8)!
+                let res = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+                client?.urlProtocol(self, didReceive: res, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: body)
+                client?.urlProtocolDidFinishLoading(self)
+            }
+            override func stopLoading() {}
+        }
+
+        let raceCfg = URLSessionConfiguration.ephemeral
+        raceCfg.protocolClasses = [TopicsRaceProtocol.self]
+        let raceStore = PitchforkStore()
+        raceStore.settings.demoMode = false
+        raceStore.setClientForTesting(FkdClient(config: FkdClientConfig(baseURL: "http://127.0.0.1:4792", token: ""), session: URLSession(configuration: raceCfg)))
+
+        // 1) Initial loadAllTopics hydrates monologueEnabled: false directly without opening a project header.
+        TopicsRaceProtocol.topicsGate = nil
+        TopicsRaceProtocol.onTopicsStarted = nil
+        TopicsRaceProtocol.topicsEnabled = false
+        await raceStore.loadAllTopics()
+        XCTAssertEqual(raceStore.monologueEnabled, false)
+
+        // 2) Stale in-flight loadAllTopics (returning false) cannot overwrite newer enableMonologue() (true).
+        let gate = DispatchSemaphore(value: 0)
+        TopicsRaceProtocol.topicsGate = gate
+        TopicsRaceProtocol.onTopicsStarted = nil
+        let staleTopicsTask = Task { await raceStore.loadAllTopics() }
+        try? await Task.sleep(for: .milliseconds(50))
+        let enabledOk = await raceStore.enableMonologue()
+        XCTAssertTrue(enabledOk)
+        XCTAssertFalse(raceStore.isEnablingMonologue, "enableMonologue must clear its busy flag after succeeding")
+        XCTAssertEqual(raceStore.monologueEnabled, true)
+        gate.signal()
+        await staleTopicsTask.value
+        XCTAssertEqual(raceStore.monologueEnabled, true, "Stale loadAllTopics must not overwrite newer enableMonologue()")
+
+        // 3) If loadAllTopics returns false while enableMonologue() PATCH is pending, post-PATCH confirmation still runs and sets true.
+        let patchGate = DispatchSemaphore(value: 0)
+        TopicsRaceProtocol.topicsGate = nil
+        TopicsRaceProtocol.topicsEnabled = false
+        TopicsRaceProtocol.patchGate = patchGate
+        let enableTask = Task { await raceStore.enableMonologue() }
+        try? await Task.sleep(for: .milliseconds(50))
+        await raceStore.loadAllTopics()
+        XCTAssertEqual(raceStore.monologueEnabled, false)
+        patchGate.signal()
+        let confirmedOk = await enableTask.value
+        TopicsRaceProtocol.patchGate = nil
+        XCTAssertTrue(confirmedOk, "enableMonologue must still confirm status after PATCH even if topics returned false mid-PATCH")
+        XCTAssertFalse(raceStore.isEnablingMonologue, "enableMonologue must clear its busy flag after succeeding")
+        XCTAssertEqual(raceStore.monologueEnabled, true)
+    }
+
+    @MainActor
+    func testCaptureDelegatedHeaderAndRailRenders() throws {
+        guard let outDir = ProcessInfo.processInfo.environment["PF_RENDER_OUT"], !outDir.isEmpty else {
+            return
+        }
+        try FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
+
+        let delegatedTopic = Topic(
+            id: "top_atlas",
+            title: "Atlas Docs",
+            status: "active",
+            priority: 1,
+            summary: "Daily card sync and build monitor.",
+            nextAction: nil,
+            ledgerSeq: 19070,
+            threadIds: [],
+            pageIds: [],
+            designIds: [],
+            ownershipMode: TopicOwnershipMode.delegated.rawValue,
+            delegationState: TopicDelegationState.healthy.rawValue,
+            standingBar: "Run Atlas Docs daily updates and fix broken builds",
+            checkIntervalMinutes: 360,
+            lastReconciledAt: PitchforkTime.isoString(Date().addingTimeInterval(-14 * 60))
+        )
+
+        func renderShot(name: String, theme: ColorScheme, monologueEnabled: Bool) throws {
+            let store = PitchforkStore()
+            store.settings.demoMode = true
+            store.topics = [delegatedTopic]
+            store.monologueEnabled = monologueEnabled
+            store.activeTopicId = delegatedTopic.id
+            let palette: PitchforkPalette = theme == .dark ? .dark : .light
+            let view = VStack(alignment: .leading, spacing: 14) {
+                MainTopicStrip(
+                    topic: delegatedTopic,
+                    compact: true,
+                    showWorkers: false,
+                    onSelectMode: { _ in },
+                    onToggleWorkers: {},
+                    onShowAll: {}
+                )
+                .padding(.horizontal, 12)
+                Divider().overlay(palette.line)
+                ProjectsSidebarView(onSelectProject: nil)
+                    .padding(.horizontal, 12)
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 16)
+            .frame(width: 382, height: 500)
+            .background(palette.bg)
+            .environment(store)
+            .environment(\.palette, palette)
+            .environment(\.colorScheme, theme)
+
+            let size = CGSize(width: 382, height: 520)
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: CGRect(origin: .zero, size: size))
+            window.frame = CGRect(origin: .zero, size: size)
+            window.overrideUserInterfaceStyle = theme == .dark ? .dark : .light
+            let host = UIHostingController(rootView: view)
+            host.overrideUserInterfaceStyle = theme == .dark ? .dark : .light
+            host.view.backgroundColor = UIColor(palette.bg)
+            host.safeAreaRegions = []
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            host.view.frame = window.bounds
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+            host.view.layoutIfNeeded()
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 2
+            let renderer = UIGraphicsImageRenderer(size: size, format: format)
+            let img = renderer.image { _ in
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            }
+            let url = URL(fileURLWithPath: outDir).appendingPathComponent("\(name).png")
+            try img.pngData()?.write(to: url, options: .atomic)
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        try renderShot(name: "mobile-active-dark", theme: .dark, monologueEnabled: true)
+        try renderShot(name: "mobile-active-light", theme: .light, monologueEnabled: true)
+        try renderShot(name: "mobile-paused-dark", theme: .dark, monologueEnabled: false)
+        try renderShot(name: "mobile-paused-light", theme: .light, monologueEnabled: false)
     }
 }

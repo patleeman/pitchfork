@@ -1627,12 +1627,16 @@ pub struct ModelsResponse {
 pub struct TopicsResponse {
     #[serde(default)]
     pub topics: Vec<Topic>,
+    #[serde(default)]
+    pub monologue_enabled: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct TopicEnvelope {
     pub topic: Topic,
+    #[serde(default)]
+    pub monologue_enabled: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

@@ -95,6 +95,7 @@ export function formatCadenceShort(minutes?: number | null): string {
 export function projectRowBlurb(
   topic: Topic,
   threads: Readonly<Record<string, ThreadRecord>>,
+  monologueEnabled?: boolean | null,
 ): { text: string; tone: "default" | "warning" | "muted" } {
   const status = (topic.status || "active").toLowerCase();
   if (status === "parked") {
@@ -121,6 +122,9 @@ export function projectRowBlurb(
     return { text: topic.nextAction?.trim() || "Stalled", tone: "warning" };
   }
   if (topic.ownershipMode === "delegated") {
+    if (monologueEnabled === false) {
+      return { text: "Monologue paused", tone: "warning" };
+    }
     if (topic.nextAction?.trim()) return { text: topic.nextAction.trim(), tone: "default" };
     const cadence = formatCadenceShort(topic.checkIntervalMinutes);
     if (cadence) return { text: `Running, next update in ${cadence}`, tone: "default" };
@@ -271,6 +275,7 @@ export function EaLeftRail({ overlay = false, onNavigate, onClose }: EaLeftRailP
 
   const topics = useStore(data, (s) => s.topics);
   const threads = useStore(data, (s) => s.threads);
+  const monologueEnabled = useStore(data, (s) => s.monologueEnabled);
   const providerUpdateCount = useStore(data, (s) => s.providerUpdateCount);
   const tourMode = wantsTourMode();
   const tourReducedMotion = useStore(tourState, (s) => s.reducedMotion);
@@ -295,7 +300,7 @@ export function EaLeftRail({ overlay = false, onNavigate, onClose }: EaLeftRailP
     const hasUnreadQuiet = (topic.unreadQuietCount ?? 0) > 0;
     const iso = latestProjectActivityIso(topic, threads);
     const rel = iso ? relativeTime(iso) : "";
-    const blurb = projectRowBlurb(topic, threads);
+    const blurb = projectRowBlurb(topic, threads, monologueEnabled);
 
     return (
       <button

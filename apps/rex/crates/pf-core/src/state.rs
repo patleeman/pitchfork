@@ -114,6 +114,7 @@ pub struct AppState {
     pub ledger_tags: HashMap<u64, LedgerTag>,
     pub threads: HashMap<String, ThreadRecord>,
     pub topics: Vec<Topic>,
+    pub monologue_enabled: Option<bool>,
     pub approvals: Vec<ApprovalRecord>,
     pub attention: Vec<AttentionItem>,
     pub attention_pending: std::collections::HashSet<String>,

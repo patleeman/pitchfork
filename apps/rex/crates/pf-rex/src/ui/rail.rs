@@ -6,7 +6,8 @@
 use pf_core::state::{ConnectionMode, WsState};
 use pf_core::{
     AppState, MainSurface, ProjectBlurbTone, Topic, effective_topic_filters, is_delegated_project,
-    latest_project_activity_iso, partition_and_sort_projects, project_row_blurb, relative_time,
+    latest_project_activity_iso, partition_and_sort_projects, project_row_blurb_with_monologue,
+    relative_time,
 };
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -244,7 +245,8 @@ fn push_project_row(ctx: &mut ProjectRowCtx<'_, '_>, topic: &Topic, muted: bool)
     let rel = latest_project_activity_iso(topic, &ctx.state.threads)
         .map(|iso| relative_time(iso, ctx.now_ms))
         .unwrap_or_default();
-    let blurb = project_row_blurb(topic, &ctx.state.threads);
+    let blurb =
+        project_row_blurb_with_monologue(topic, &ctx.state.threads, ctx.state.monologue_enabled);
 
     let glyph = if delegated { "↻ " } else { "  " };
     let dot = if has_unread { "● " } else { "" };

@@ -228,6 +228,11 @@ public final class PitchforkStore {
             trayStateVersion &+= 1
         }
     }
+    public var monologueEnabled: Bool? = nil
+    public var isEnablingMonologue: Bool = false
+    private var monologueStatusSeq: UInt64 = 0
+    private var appliedMonologueStatusSeq: UInt64 = 0
+    private var enableMonologueReqSeq: UInt64 = 0
     public var ledgerTags: [Int: LedgerTag] = [:] {
         didSet { timelineVersion &+= 1 }
     }
@@ -1184,6 +1189,11 @@ public final class PitchforkStore {
         hiddenStatusItemIds = []
         busyStatusItemIds = []
         topics = []
+        monologueEnabled = nil
+        isEnablingMonologue = false
+        monologueStatusSeq &+= 1
+        appliedMonologueStatusSeq = monologueStatusSeq
+        enableMonologueReqSeq &+= 1
         ledgerTags = [:]
         ledgerSummaries = [:]
         queuedMain = []
@@ -2063,6 +2073,8 @@ public final class PitchforkStore {
             } else if extId == "topics" {
                 Task { await loadAllTopics() }
                 scheduleStatusBoardRefresh()
+            } else if extId == "monologue" {
+                Task { await refreshMonologueStatus() }
             } else if extId == "tasks" {
                 scheduleStatusBoardRefresh()
             }
@@ -2916,6 +2928,80 @@ public final class PitchforkStore {
     @discardableResult
     public func updateTopicOwnershipMode(topicId: String, mode: TopicOwnershipMode) async -> Bool {
         await patchProject(topicId: topicId, ownershipMode: mode)
+    }
+
+    func claimMonologueStatusSeq() -> UInt64 {
+        monologueStatusSeq &+= 1
+        return monologueStatusSeq
+    }
+
+    func applyMonologueEnabledIfLatest(seq: UInt64, enabled: Bool?, generation: UInt64, client: FkdClient) {
+        guard isCurrentConnection(generation: generation, client: client),
+              let enabled,
+              seq >= appliedMonologueStatusSeq else { return }
+        appliedMonologueStatusSeq = seq
+        monologueEnabled = enabled
+    }
+
+    public func refreshMonologueStatus() async {
+        struct MonologueStatusEnabledOnly: Decodable, Sendable {
+            let enabled: Bool
+        }
+        let seq = claimMonologueStatusSeq()
+        if settings.demoMode {
+            if monologueEnabled == nil { monologueEnabled = true }
+            return
+        }
+        guard let client else { return }
+        let expectedGeneration = connectionGeneration
+        do {
+            let status = try await client.get("/api/v1/monologue/status", as: MonologueStatusEnabledOnly.self)
+            applyMonologueEnabledIfLatest(seq: seq, enabled: status.enabled, generation: expectedGeneration, client: client)
+        } catch {
+            // Keep existing value untouched on transient failure so we don't falsely warn.
+        }
+    }
+
+    @discardableResult
+    public func enableMonologue() async -> Bool {
+        guard !isEnablingMonologue else { return false }
+        isEnablingMonologue = true
+        let busyReqSeq = enableMonologueReqSeq &+ 1
+        enableMonologueReqSeq = busyReqSeq
+        let expectedGeneration = connectionGeneration
+        let expectedClient = client
+        defer {
+            if enableMonologueReqSeq == busyReqSeq,
+               expectedClient == nil || (connectionGeneration == expectedGeneration && client === expectedClient) {
+                isEnablingMonologue = false
+            }
+        }
+        if settings.demoMode {
+            monologueEnabled = true
+            showToast("Background Monologue enabled")
+            return true
+        }
+        guard let client else { return false }
+        do {
+            try await client.patchSettings(["extensions": ["monologue": ["enabled": true]]])
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
+            let confirmSeq = claimMonologueStatusSeq()
+            struct MonologueStatusEnabledOnly: Decodable, Sendable { let enabled: Bool }
+            let status = try await client.get("/api/v1/monologue/status", as: MonologueStatusEnabledOnly.self)
+            guard isCurrentConnection(generation: expectedGeneration, client: client),
+                  confirmSeq >= appliedMonologueStatusSeq else { return false }
+            applyMonologueEnabledIfLatest(seq: confirmSeq, enabled: status.enabled, generation: expectedGeneration, client: client)
+            if monologueEnabled == true {
+                showToast("Background Monologue enabled")
+                return true
+            }
+            showToast("Could not confirm Background Monologue is enabled")
+            return false
+        } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
+            showToast("Couldn't enable Monologue: \(error.localizedDescription)")
+            return false
+        }
     }
 
     // MARK: - Unified Attention Queue (Slice 3)

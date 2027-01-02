@@ -1,9 +1,11 @@
 import { MoreHorizontal } from "lucide-react";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   data,
   effectiveTopicFilters,
+  enableMonologue,
   mergeProjects,
+  refreshMonologueStatus,
   setOverlayOpen,
   ui,
   updateProject,
@@ -12,6 +14,21 @@ import { useStore } from "../lib/store";
 import type { Topic } from "../lib/types";
 import { Row, Stack, Surface, Text } from "../ui";
 import { cn } from "./ui/utils";
+
+export const DEFAULT_DELEGATED_CADENCE_MINUTES = 360;
+
+export function formatLastCheckedLabel(iso: string | null | undefined, nowMs = Date.now()): string {
+  if (!iso) return "Not checked yet";
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "Not checked yet";
+  const diffMin = Math.max(0, Math.floor((nowMs - ms) / 60_000));
+  if (diffMin < 1) return "Last checked just now";
+  if (diffMin < 60) return `Last checked ${diffMin}m ago`;
+  const diffHours = Math.floor(diffMin / 60);
+  if (diffHours < 24) return `Last checked ${diffHours}h ago`;
+  const diffDays = Math.floor(diffHours / 24);
+  return `Last checked ${diffDays}d ago`;
+}
 
 const STATUS_OPTIONS = [
   { value: "active", label: "Active" },
@@ -98,7 +115,11 @@ const MergeMenuList = memo(function MergeMenuList({
 export function ProjectHeaderStrip({ topic }: { topic: Topic }) {
   const [goalDraft, setGoalDraft] = useState(topic.standingBar ?? "");
   const [menuOpen, setMenuOpen] = useState(false);
+  const monologueEnabled = useStore(data, (s) => s.monologueEnabled);
+  const [enablingMonologue, setEnablingMonologue] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+
+  const isDelegated = topic.ownershipMode === "delegated";
 
   useEffect(() => {
     // topic.id is a trigger only: switching projects must reset the draft
@@ -106,6 +127,22 @@ export function ProjectHeaderStrip({ topic }: { topic: Topic }) {
     void topic.id;
     setGoalDraft(topic.standingBar ?? "");
   }, [topic.id, topic.standingBar]);
+
+  useEffect(() => {
+    void topic.id;
+    if (!isDelegated) return;
+    void refreshMonologueStatus();
+  }, [isDelegated, topic.id]);
+
+  const handleEnableMonologue = useCallback(async () => {
+    if (enablingMonologue) return;
+    setEnablingMonologue(true);
+    try {
+      await enableMonologue();
+    } finally {
+      setEnablingMonologue(false);
+    }
+  }, [enablingMonologue]);
 
   useEffect(() => {
     setOverlayOpen("project-actions-menu", menuOpen);
@@ -125,10 +162,12 @@ export function ProjectHeaderStrip({ topic }: { topic: Topic }) {
     };
   }, [menuOpen]);
 
-  const isDelegated = topic.ownershipMode === "delegated";
   const currentStatus = (topic.status || "active").toLowerCase();
-  const currentCadence = topic.checkIntervalMinutes ?? 720;
+  const currentCadence = topic.checkIntervalMinutes ?? DEFAULT_DELEGATED_CADENCE_MINUTES;
   const currentPriority = (topic.priority ?? 0) >= 2 ? 2 : (topic.priority ?? 0) <= -1 ? -1 : 0;
+  const isInactiveDelegated =
+    isDelegated && (currentStatus === "parked" || currentStatus === "queued");
+  const isMonologuePaused = isDelegated && currentStatus === "active" && monologueEnabled === false;
 
   const commitGoal = () => {
     const clean = goalDraft.trim();
@@ -145,8 +184,8 @@ export function ProjectHeaderStrip({ topic }: { topic: Topic }) {
       data-project-header-strip={topic.id}
     >
       <Stack gap="xs" className="mx-auto max-w-[760px]">
-        <Row justify="between" gap="sm" wrap>
-          <Row gap="sm" wrap>
+        <Row justify="between" gap="sm" align="start" className="flex-nowrap">
+          <Row gap="sm" wrap className="min-w-0 flex-1">
             <select
               aria-label="Project status"
               value={
@@ -234,6 +273,40 @@ export function ProjectHeaderStrip({ topic }: { topic: Topic }) {
                 ))}
               </select>
             </Row>
+
+            {isMonologuePaused && (
+              <Row gap="xs" align="center" className="shrink-0" data-monologue-paused="">
+                <Text variant="micro" tone="warning" className="whitespace-nowrap">
+                  Monologue paused
+                </Text>
+                <button
+                  type="button"
+                  disabled={enablingMonologue}
+                  onClick={() => void handleEnableMonologue()}
+                  className="inline-flex h-6 cursor-pointer items-center whitespace-nowrap rounded-[5px] border border-[var(--sem-warning-border)] bg-[var(--sem-warning-surface)] px-2 text-[11px] font-medium text-[var(--sem-warning)] transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-60"
+                >
+                  {enablingMonologue ? "Enabling…" : "Enable Monologue"}
+                </button>
+              </Row>
+            )}
+
+            {isInactiveDelegated && (
+              <Text variant="micro" tone="subtle" data-delegated-inactive="">
+                Paused while {currentStatus}
+              </Text>
+            )}
+
+            {isDelegated && !isMonologuePaused && !isInactiveDelegated && (
+              <Text
+                variant="micro"
+                tone="subtle"
+                className="tabular-nums"
+                data-last-checked=""
+                title={topic.lastReconciledAt ?? undefined}
+              >
+                {formatLastCheckedLabel(topic.lastReconciledAt)}
+              </Text>
+            )}
           </Row>
 
           <div className="relative" ref={menuRef}>

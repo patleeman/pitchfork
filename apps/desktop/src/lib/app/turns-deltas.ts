@@ -6,6 +6,7 @@ import { handleDesktopBundleUpdated } from "../ui-bundle";
 import {
   refreshExtensions,
   refreshMonologueNotices,
+  refreshMonologueStatus,
   refreshTasks,
   refreshThreads,
   refreshTopics,
@@ -597,6 +598,7 @@ export function handleEvent(event: ServerEvent): void {
       }
       if (event.extensionId === "monologue") {
         void refreshMonologueNotices();
+        void refreshMonologueStatus();
       }
       break;
     case "monologue_proactive_updated":
