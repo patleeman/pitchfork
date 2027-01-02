@@ -168,7 +168,6 @@ describe("GitWikiStore property-based path and DAG invariants", () => {
             ),
           ],
         }));
-        const nodeMap = new Map(nodes.map((node) => [node.path, node]));
         for (const [index, node] of nodes.entries()) {
           const absolute = path.join(wiki.repoDir, node.path.slice(1));
           fs.mkdirSync(path.dirname(absolute), { recursive: true });
@@ -192,28 +191,63 @@ describe("GitWikiStore property-based path and DAG invariants", () => {
         const paths = bundle.nodes.map((node) => node.path);
         expect(new Set(paths).size).toBe(paths.length);
 
+        // Oracle mounts come from the real on-disk tree, so the bootstrapped /root.md
+        // mounts are traversed exactly like the store does instead of being skipped.
+        const readMounts = (absolute: string): string[] => {
+          const frontmatter = /^---\n([\s\S]*?)\n---/.exec(fs.readFileSync(absolute, "utf8"))?.[1];
+          if (!frontmatter) return [];
+          const mounts: string[] = [];
+          let inMounts = false;
+          for (const line of frontmatter.split("\n")) {
+            if (/^mounts:\s*$/.test(line)) {
+              inMounts = true;
+              continue;
+            }
+            if (!inMounts) continue;
+            const item = /^\s*-\s+(\S+)\s*$/.exec(line);
+            if (item) mounts.push(item[1]!);
+            else if (line.trim().length > 0) inMounts = false;
+          }
+          return mounts;
+        };
+        const nodeMap = new Map<string, readonly string[]>();
+        const walk = (dir: string): void => {
+          for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+            const absolute = path.join(dir, entry.name);
+            if (entry.isDirectory()) walk(absolute);
+            else if (entry.isFile() && entry.name.endsWith(".md")) {
+              const relative = path.relative(wiki.repoDir, absolute).split(path.sep).join("/");
+              nodeMap.set(`/${relative}`, readMounts(absolute));
+            }
+          }
+        };
+        walk(wiki.repoDir);
+
         const directPaths = new Set<string>();
         const queue: { readonly path: string; readonly depth: number }[] = [
           { path: "/root.md", depth: 0 },
         ];
         const queued = new Set(["/root.md"]);
         const reachable = new Set<string>();
+        const enqueue = (wikiPath: string, depth: number): void => {
+          if (queued.has(wikiPath)) return;
+          queued.add(wikiPath);
+          queue.push({ path: wikiPath, depth });
+        };
         for (const selectedPath of direct) {
-          for (const ancestor of getAncestorPaths(selectedPath)) directPaths.add(ancestor);
-        }
-        for (const selectedPath of direct) {
-          if (!queued.has(selectedPath)) {
-            queued.add(selectedPath);
-            queue.push({ path: selectedPath, depth: 0 });
+          for (const ancestor of getAncestorPaths(selectedPath)) {
+            directPaths.add(ancestor);
+            enqueue(ancestor, 0);
           }
+          enqueue(selectedPath, 0);
         }
         while (queue.length > 0) {
           const current = queue.shift()!;
           for (const ancestor of getAncestorPaths(current.path)) reachable.add(ancestor);
           if (current.depth >= MAX_MOUNT_DEPTH) continue;
-          const node = nodeMap.get(current.path);
-          if (!node) continue;
-          for (const mount of node.mounts) {
+          const mounts = nodeMap.get(current.path);
+          if (!mounts) continue;
+          for (const mount of mounts) {
             const targets = mount.endsWith("/*")
               ? wiki.listPaths().filter((candidate) => candidate.startsWith(mount.slice(0, -1)))
               : [mount];
@@ -293,10 +327,33 @@ describe("GitWikiStore property-based path and DAG invariants", () => {
 
     write("/domains/deep-base.md", "deep-pair", ["/domains/relaxed-mounted.md"]);
     write("/domains/relaxed-mounted.md", "hands-off");
-    expect(wiki.composeMountedNodes(["/domains/deep-base.md"]).effectiveInvolvement).toBe(
-      "deep-pair",
+    const deepBase = wiki.composeMountedNodes(["/domains/deep-base.md"]);
+    expect(deepBase.effectiveInvolvement).toBe("deep-pair");
+    // /root.md bootstraps /domains/engineering.md and /domains/writing-style.md, so the
+    // resolved set is the three fixture pages plus those two mounted starter pages.
+    expect(deepBase.nodes.map((node) => node.path).sort()).toEqual(
+      [
+        "/domains/deep-base.md",
+        "/domains/engineering.md",
+        "/domains/relaxed-mounted.md",
+        "/domains/writing-style.md",
+        "/root.md",
+      ].sort(),
     );
-    expect(wiki.composeMountedNodes(["/domains/deep-base.md"]).nodes).toHaveLength(3);
+    const strictness: Record<InvolvementLevel, number> = {
+      "hands-off": 0,
+      "check-in": 1,
+      "deep-pair": 2,
+    };
+    for (const node of deepBase.nodes) {
+      let inherited = 0;
+      for (const ancestor of deepBase.nodes) {
+        if (ancestor.path === node.path) continue;
+        if (!getAncestorPaths(node.path).includes(ancestor.path)) continue;
+        inherited = Math.max(inherited, strictness[ancestor.effectiveInvolvement]);
+      }
+      expect(strictness[node.effectiveInvolvement]).toBeGreaterThanOrEqual(inherited);
+    }
 
     write("/domains/relaxed-base.md", "hands-off", ["/domains/check-in-mounted.md"]);
     write("/domains/check-in-mounted.md", "check-in");
