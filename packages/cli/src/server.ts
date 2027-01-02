@@ -146,6 +146,7 @@ import {
   type DetectHarnessesOptions,
   detectInstalledAcpHarnesses,
   resolveInstalledBinary,
+  SUPPORTED_HARNESSES,
 } from "./setup.js";
 import { attachStatusBoardProgressListener, buildStatusBoard } from "./status-board.js";
 import {
@@ -449,34 +450,25 @@ function extractBearer(req: IncomingMessage, url: URL, allowQueryToken = false):
   return null;
 }
 
+const PROVIDER_LOGIN_HINTS: Readonly<Record<string, string>> = {
+  codex: "Sign in with the Codex CLI",
+  "claude-code": "Sign in with the Claude Code CLI",
+  opencode: "Authenticate OpenCode providers",
+  pi: "Configure API keys or models in Pi (~/.pi/agent/auth.json)",
+  antigravity: "Sign in with the Antigravity CLI",
+};
+
 const PROVIDER_LOGIN_META: Readonly<
   Record<string, { readonly loginHint: string; readonly loginCommand: string }>
-> = {
-  codex: {
-    loginHint: "Sign in with the Codex CLI",
-    loginCommand: "codex login",
-  },
-  claude: {
-    loginHint: "Sign in with the Claude Code CLI",
-    loginCommand: "claude login",
-  },
-  "claude-code": {
-    loginHint: "Sign in with the Claude Code CLI",
-    loginCommand: "claude login",
-  },
-  opencode: {
-    loginHint: "Authenticate OpenCode providers",
-    loginCommand: "opencode auth login",
-  },
-  pi: {
-    loginHint: "Configure API keys or models in Pi (~/.pi/agent/auth.json)",
-    loginCommand: "pi --help",
-  },
-  antigravity: {
-    loginHint: "Sign in with the Antigravity CLI",
-    loginCommand: "agy auth login",
-  },
-};
+> = Object.fromEntries(
+  SUPPORTED_HARNESSES.map((h) => [
+    h.id,
+    {
+      loginHint: PROVIDER_LOGIN_HINTS[h.id] ?? `Sign in with ${h.displayName}`,
+      loginCommand: h.loginCommand,
+    },
+  ]),
+);
 
 function loginMetaForProvider(
   id: string,
@@ -500,7 +492,9 @@ function normalizeProviderHealth(raw: {
       ? "ready"
       : raw.status === "auth_required" || raw.status === "needs_login"
         ? "needs_login"
-        : "unavailable";
+        : raw.status === "missing_executable"
+          ? "missing_executable"
+          : "unavailable";
   return {
     status,
     ...(raw.version !== undefined ? { version: raw.version } : {}),
@@ -577,6 +571,11 @@ export interface StartPitchforkDaemonOptions {
    * `<dataDir>/daemon.json` for client discovery, and cleans it up on shutdown.
    */
   readonly registerDiscovery?: boolean;
+  /**
+   * Fall back to an ephemeral loopback port (`0`) if binding `config.port` hits `EADDRINUSE`.
+   * Defaults to false so explicit `--port` / `PITCHFORK_PORT` / `settings.json` binds fail loudly.
+   */
+  readonly fallbackPortOnEaddrinuse?: boolean;
   /** Bind a Unix domain socket at `<dataDir>/fkd.sock` (default true on POSIX when registerDiscovery is true, or when explicitly set). */
   readonly enableUnixSocket?: boolean;
   /** Additional in-process extensions to register alongside built-ins and `<dataDir>/extensions/`. */
@@ -2874,6 +2873,52 @@ export async function startPitchforkDaemon(
         runtime.hasActiveTurn("main") || (tasksStore?.hasUnheldQueuedMessages("main") ?? false);
       const effectiveMainConcurrency = runtime.config.mainConcurrency ?? DEFAULT_MAIN_CONCURRENCY;
 
+      // Check harness availability BEFORE persisting, queueing, or dispatching a human turn
+      // in BOTH idle and busy paths, so missing harnesses return a calm 503 instead of `spawn ... ENOENT`.
+      {
+        const activeMainSeg = store.ledger.getActiveSegment("main");
+        const candidateProviderId = (
+          provider?.trim() ||
+          activeMainSeg?.provider ||
+          runtime.config.defaultProvider
+        ).trim();
+        const candidateAdapter = providers.get(candidateProviderId);
+        const candidateHealth = candidateAdapter
+          ? normalizeProviderHealth(
+              await candidateAdapter
+                .health()
+                .catch((err) => ({ status: "unavailable" as const, message: String(err) })),
+            )
+          : null;
+        if (!candidateAdapter || candidateHealth?.status === "missing_executable") {
+          const otherInstalled: string[] = [];
+          await Promise.all(
+            providers.list().map(async (p) => {
+              const pid = p.id();
+              if (pid === candidateProviderId) return;
+              const h = normalizeProviderHealth(
+                await p.health().catch(() => ({ status: "unavailable" as const })),
+              );
+              if (h.status !== "missing_executable" && h.status !== "unavailable") {
+                otherInstalled.push(pid);
+              }
+            }),
+          );
+          if (otherInstalled.length === 0) {
+            throw new HttpApiError(
+              503,
+              "No coding harness was found on this machine. Install Claude Code, Codex, or OpenCode, then run 'fk setup'.",
+              "NO_HARNESS_FOUND",
+            );
+          }
+          throw new HttpApiError(
+            503,
+            `Provider '${candidateProviderId}' is not installed on this machine. Install it, switch to an available provider (${otherInstalled.sort().join(", ")}), or run 'fk setup'.`,
+            "PROVIDER_NOT_INSTALLED",
+          );
+        }
+      }
+
       if (mode === "queue" && tasksStore) {
         const { item } = tasksStore.enqueueMessage("main", {
           text,
@@ -4736,10 +4781,26 @@ export async function startPitchforkDaemon(
     sendJson(res, 404, { error: `Unknown API route: ${method} ${pathname}` });
   }
 
+  const shouldFallbackPort =
+    isLoopbackHost(config.host) && config.port !== 0 && options.fallbackPortOnEaddrinuse === true;
   await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
+    const onInitialError = (err: NodeJS.ErrnoException) => {
+      if (shouldFallbackPort && err.code === "EADDRINUSE") {
+        process.stderr.write(
+          `fkd: port ${config.port} on ${config.host} is already in use; falling back to an ephemeral port.\n`,
+        );
+        server.once("error", reject);
+        server.listen(0, config.host, () => {
+          server.off("error", reject);
+          resolve();
+        });
+        return;
+      }
+      reject(err);
+    };
+    server.once("error", onInitialError);
     server.listen(config.port, config.host, () => {
-      server.off("error", reject);
+      server.off("error", onInitialError);
       resolve();
     });
   });

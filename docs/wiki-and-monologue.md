@@ -13,13 +13,15 @@ and when it applies:
 > Always run the test suite before landing. If a test fails, send the
 > work back and name the failing check.
 
-Main proposes a Wiki edit with `wiki_propose`. The edit goes to a
-review group. You approve or reject the group as a whole:
+Main proposes a Wiki edit with `wiki_propose`. Under `supervisor-auto`,
+owned-scope proposals lint and commit automatically without pausing for
+approval. Under review-gated scopes, the edit goes to a review group
+that you approve or reject as a whole:
 
 ```sh
 fk wiki pending
-fk wiki approve <id>
-fk wiki reject <id>
+fk wiki approve <id|--all>
+fk wiki reject <id|--all>
 ```
 
 Use `fk wiki lint` before a proposal lands. Use `fk wiki tree` and

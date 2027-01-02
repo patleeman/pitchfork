@@ -122,12 +122,13 @@ Projects track ongoing human workstreams. The tool family uses the \`topics_*\` 
 
 ## \`fk\` CLI Basics
 - \`fk daemon status | start | stop | restart | logs\`: Manage and inspect the local daemon.
+- \`fk setup [--auto] [--dry-run] [--force] [--json]\`: Detect installed coding harnesses and set \`defaultProvider\`.
 - \`fk thread list | read | fork | send | wait | land | discard\`: Inspect or manage threads from a shell.
-- \`fk wiki tree | read | lint | pending\`: Browse and lint the Tree Wiki.
+- \`fk wiki tree | read | lint | pending | approve | reject | migrate-frontmatter\`: Browse, lint, and manage the Tree Wiki.
 - \`fk topics\`: List or update Projects from a shell.
-- \`fk ext list | install | enable | disable | doctor\`: Manage extensions.
+- \`fk ext | extensions list | install | enable | disable | approve | uninstall | doctor | init | view | action | run | reload\`: Manage extensions.
 - \`fk settings [show | get | set]\`: Inspect or change configuration.
-- \`fk mcp tools | call <tool> [json]\`: List or invoke Pitchfork MCP tools directly.
+- \`fk mcp tools | call <tool> [--input <json> | '<json>']\`: List or invoke Pitchfork MCP tools directly.
 
 ## Skill Precedence
 1. User wiki override at \`/skills/pitchfork.md\` (highest precedence).

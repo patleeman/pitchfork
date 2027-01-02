@@ -17,8 +17,11 @@ layer. It dispatches over these channels:
 | `ntfy`        | Push relay                                                                                                                        |
 | `pushover`    | Push relay, token formatted as `<app_token>:<user_key>`                                                                           |
 | `webhook`     | JSON webhook                                                                                                                      |
-| `command`     | A local command, with `PITCHFORK_ALERT_SEVERITY` in the environment                                                               |
 | `freedesktop` | Linux `notify-send`; on macOS or iOS use APNs instead                                                                             |
+
+Global extension settings also support a local `command` hook (with
+`PITCHFORK_ALERT_SEVERITY` in the environment) and a default
+`webhookUrl`.
 
 Delivery is deduplicated per attention item and channel, so one item
 does not push twice. Approvals and urgent items break through quiet

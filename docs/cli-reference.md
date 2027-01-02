@@ -14,10 +14,11 @@ auto-starts `fkd` when needed.
 
 ```sh
 fk [--data-dir <dir>] [--url <url>] [--token <tok>] [--theme <dark|light>] [--demo]
+fk tui
 fk rex [doctor | bench ...]
 ```
 
-`--demo` opens sample data. `--theme` sets dark or light mode.
+`fk tui` is an alias for launching `fk-rex`. `--demo` opens sample data. `--theme` sets dark or light mode.
 `fk rex doctor` checks the client setup. `fk rex bench` runs a
 scale benchmark, for example
 `fk rex bench --entries 5000 --projects 200`.
@@ -34,9 +35,8 @@ fk --print="Review this change"
 
 Use `--provider` and `--model` to pick the agent. Use `--embedded`
 to start a private daemon instance for this run only. Piped input
-on standard input is not appended when you pass `-p`; it sends only
-the prompt string you provide. Standard input is read only when `-p`
-is omitted.
+on standard input is not read by `fk -p` or interactive `fk`; pass
+JSON over piped stdin to `fk mcp call <tool>` instead.
 
 ## Run the RPC mode
 
@@ -112,11 +112,11 @@ See [Configuration](configuration.md) for the key list.
 ## Work with the Wiki and attachments
 
 ```sh
-fk wiki tree | read <path> | lint | pending | approve <id> | reject <id>
+fk wiki tree | read <path> | lint | pending | approve <id|--all> | reject <id|--all> [reason] | migrate-frontmatter [--dir <path>] [--dry-run]
 fk attach <uri> --provider <p> --title <t> [--summary <s>]
 ```
 
-`wiki` reads, lints, and reviews Wiki changes. `attach` connects
+`wiki` reads, lints, migrates frontmatter, and reviews Wiki changes. `attach` connects
 an external session as a thread. See
 [Wiki and Monologue](wiki-and-monologue.md).
 
@@ -135,10 +135,10 @@ itself. See [Configuration](configuration.md) and
 ## Manage extensions
 
 ```sh
-fk ext list | install <dir> [--approve] | enable <id> | disable <id> | approve <id> | uninstall <id> | doctor | init <id> [--dir <path>] | view | action | run | reload
+fk ext|extensions list | install <dir> [--approve] | enable <id> | disable <id> | approve <id> | uninstall <id> | doctor | init <id> [--dir <path>] | view | action | run | reload
 ```
 
-`ext` manages installed extensions. `install` adds one from a
+`ext` (alias: `extensions`) manages installed extensions. `install` adds one from a
 directory. `--approve` trusts it at install time. `doctor` checks
 the extension setup. See [Extensions](extensions.md) and
 [Built-in Extensions](builtin-extensions.md).
@@ -162,21 +162,21 @@ command. `host sync` copies a directory to a host.
 ## Call the MCP tools
 
 ```sh
-fk mcp tools | call <tool> [json]
+fk mcp tools | call <tool> [--input <json> | '<json>']
 ```
 
 `tools` lists the MCP tools available to the current role.
-`call` runs one tool with JSON arguments. Scripts and
+`call` runs one tool with JSON arguments (positional JSON, `--input '<json>'`, or piped stdin). Scripts and
 automations use this instead of the interactive client. See
 [MCP and Tools](mcp-and-tools.md).
 
 ## Built-in extension commands
 
-These names run built-in extensions, or open them with `Ctrl+E`:
+These names run built-in extensions:
 
 ```sh
-fk accounts | alerts | automations | backup | comms | concurrency | git | hosts | keep-awake
-fk mcp-servers | monologue | notify | onboard | retries | routing | scheduled | secrets | skills
+fk accounts | automations | backup | comms | concurrency | git | hosts | keep-awake
+fk mcp-servers | notify | onboard | pact | retries | routing | scheduled | secrets | skills
 fk tailscale | tasks | topics | usage | workspaces
 ```
 

@@ -28,7 +28,7 @@ Registration order matters in two places: `account-pool` registers before `provi
   - **MCP:** `topics_list` (all roles); `topics_upsert`, `topics_update`, `topics_close`, `topics_merge` (supervisor only) · **CLI:** `fk topics`
   - **Surfaces:** Hooks `thread.before_fork`, `thread.after_seal`.
 - **`pages`** — Versioned Markdown pages and anchored comments.
-  - **MCP:** 17 tools, all `supervisorOnly: false`: `pages_list`, `pages_read`, `pages_create`, `pages_edit`, `pages_archive`, `pages_comments`, `pages_comment_add`, `pages_comment_update`, `pages_comment_delete`, `pages_comment_reply`, `pages_comment_resolve`, `pages_pin`, `pages_sync`, `pages_revisions`, `pages_diff`, `pages_restore`, `pages_send_to_agent`.
+  - **MCP:** 9 tools, all `supervisorOnly: false`: `pages_list`, `pages_read`, `pages_create`, `pages_edit`, `pages_archive`, `pages_comments`, `pages_comment_add`, `pages_comment_reply`, `pages_comment_resolve`.
   - **Surfaces:** Syncs the pages store on start and stop.
 - **`designs`** — Git-backed visual design boards, HTML screens, and pinned review comments.
   - **MCP:** 8 tools, all `supervisorOnly: false`: `designs_list`, `designs_read`, `designs_board_update`, `designs_create`, `designs_write_screen`, `designs_comments`, `designs_comment_reply`, `designs_comment_resolve`.
@@ -72,8 +72,8 @@ Registration order matters in two places: `account-pool` registers before `provi
 - **`push-notifications`** — Single merged push layer: direct HTTP/2 APNs, ntfy, Pushover, webhooks, command, quiet hours, and cooldown.
   - **MCP:** `notify_send` (supervisor only) · **CLI:** `fk notify`
   - **Surfaces:** View `main`; background service.
-- **`monologue`** — Periodic background supervisor hydrated from Main's ledger head that maintains `/monologue/`, sharpens the Field Manual, checks delegated projects, and queues anti-spam Hybrid `::next` pills.
-  - **MCP:** `monologue_status`, `monologue_dispatch`, `monologue_escalate_to_main`, `monologue_settle`, `monologue_run`, `monologue_resume` · **CLI:** None
+- **`monologue`** — Periodic background supervisor hydrated from Main's ledger head that maintains `/monologue/`, sharpens the Field Manual, checks delegated projects, and hands off quiet updates via `monologue_escalate_to_main`.
+  - **MCP:** `monologue_status` (all roles); `monologue_dispatch`, `monologue_escalate_to_main`, `monologue_settle`, `monologue_run`, `monologue_resume` (supervisor only) · **CLI:** None
   - **Surfaces:** No view. See [Monologue](monologue.md).
 
 ## Connectivity (3)
@@ -91,7 +91,7 @@ Registration order matters in two places: `account-pool` registers before `provi
 ## Operations (8)
 
 - **`settings`** — Inspect and edit single-file Pitchfork and extension settings with live reload.
-  - **MCP:** `settings_read`, `settings_set` (all roles) · **CLI:** None
+  - **MCP:** `settings_read` (all roles), `settings_set` (supervisor only) · **CLI:** None
   - **Surfaces:** `GET /ext/settings/schema`, `GET /ext/settings/resolved`; view `main`.
 - **`secrets`** — Collect credentials securely into dotenv files or worker environments without exposing values to agents.
   - **MCP:** `secrets_list` (supervisor only) · **CLI:** `fk secrets`
@@ -112,7 +112,7 @@ Registration order matters in two places: `account-pool` registers before `provi
   - **MCP:** None · **CLI:** None
   - **Surfaces:** Registers 7 decision providers (`llmgw`, `openai-compatible`, `ollama`, `openai`, `anthropic`, `gemini`, `heuristic`); `GET /ext/triage/decision-providers`, `POST /ext/triage/decision-providers/test`.
 - **`wiki-cull`** — Track SQLite wiki usage telemetry (reads, mounts, hints) and run a separate supervisor-owned wiki culling agent to inspect files and prepare deletions, merges, trims, and doctrine/domain promotions.
-  - **MCP:** `wiki_usage`, `wiki_cull_list`, `wiki_cull_run`, `wiki_cull_apply`, `wiki_cull_dismiss` (supervisor only) · **CLI:** None
+  - **MCP:** `wiki_usage` (all roles); `wiki_cull_list`, `wiki_cull_run`, `wiki_cull_apply`, `wiki_cull_dismiss` (supervisor only) · **CLI:** None
   - **Surfaces:** See [Wiki and Monologue](wiki-and-monologue.md).
 
 ## Next steps

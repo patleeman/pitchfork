@@ -12,16 +12,19 @@ Try the interactive demo and read the docs at **[pitchfork.work](https://pitchfo
 
 ## Quick start
 
-Requires Node.js 24 or newer and Git on macOS or Linux (`x86_64`).
+Requires Node.js `>= 24` and Git on macOS or Linux (`x86_64`).
 
 ### Install a release
 
-The POSIX `sh` installer validates the release tag, checks `SHA256SUMS.txt`, rejects unsafe archives, and installs transactionally with rollback:
+The POSIX `sh` installer validates the release tag, checks `SHA256SUMS.txt`, rejects unsafe archives, installs transactionally with rollback, and runs `fk setup --auto` to detect installed coding harnesses:
 
 ```sh
 curl -fsSL https://github.com/patleeman/pitchfork/releases/latest/download/install.sh | sh
+fk daemon start
 fk --demo
 ```
+
+Download the macOS app directly from `https://pitchfork.work/download/macos`, or point a coding agent at `https://pitchfork.work/llms.txt` for automated install steps. If no coding harness is installed yet, install Claude Code, Codex, or OpenCode, then run `fk setup`.
 
 Each GitHub Release also publishes platform tarballs, `Pitchfork-<version>.dmg` (unsigned on macOS unless signing secrets are set), `SHA256SUMS.txt`, and a rendered Homebrew formula (`pitchfork.rb`).
 
@@ -45,7 +48,7 @@ pnpm fk
 - **Immutable ledger.** `fkd` protects append-only ledger events in SQLite WAL tables with triggers that block updates and deletes, while per-thread JSONL logs store thread activity. Clients rebuild views from the ledger and share live state over HTTP, WebSocket, and SSE.
 - **Unified Attention Queue.** Items that need your answer (`decision`, `approval`, `secret`, or `notice`) appear in the **Attention Dock** right above the composer across Desktop, Mobile, and `fk-rex`. Routine updates reply `::silent` or stay in prose. **Discuss** attaches the selected item directly to the composer so you can reply in context, and secrets enter through a masked field straight to the `0600` vault. Pitchfork skips a global task pool; the composer holds a per-owner send-next queue.
 - **Tree Wiki and opt-in Monologue.** Markdown rules live in Git, inherit down a tree, and lint before proposals land. Internal Monologue starts disabled (`enabled: false`) on fresh installs; when enabled, it uses `monologue_escalate_to_main` for quiet handoffs and `ask_human` when you need to decide.
-- **Extensions and pluggable providers.** Build against `@pitchfork/sdk` with `pitchfork.json` capability manifests, fail-closed approval (HTTP `409` on escalation), Tier-A declarative views, and sandboxed Tier-B HTML panels (`<iframe sandbox="allow-scripts">`, `DOMParser`-enforced CSP). Agent adapters cover `codex`, `pi`, `opencode`, `claude-code`, `antigravity`, and `acp`; decision providers cover `llmgw`, `openai-compatible`, `ollama`, `openai`, `anthropic`, `gemini`, and `heuristic`.
+- **Extensions and pluggable providers.** Build against `@pitchfork/sdk` with `pitchfork.json` capability manifests, manage them with `fk ext` (alias: `fk extensions`), fail-closed approval (HTTP `409` on escalation), Tier-A declarative views (`list_detail`, `kv`, `table`, `markdown`), and sandboxed Tier-B HTML panels (`<iframe sandbox="allow-scripts">`, `DOMParser`-enforced CSP). Agent adapters cover `codex`, `pi`, `opencode`, `claude-code`, `antigravity`, and `acp`; decision providers cover `llmgw`, `openai-compatible`, `ollama`, `openai`, `anthropic`, `gemini`, and `heuristic`.
 - **Multi-server clients.** `fk` and `fk-rex` (`Ctrl+S`) share `~/.config/pitchfork/servers.json` (`0o600` atomic writes, FIFO/symlink-safe `tokenFile`). Desktop (Tauri/React, Mineral & Mist) keeps profiles in its preferences plus Keychain; Mobile (SwiftUI, QR pairing) keeps them in `UserDefaults` plus Keychain.
 - **Formal verification.** TLA+/TLC (`formal/PitchforkCore.tla`), `fast-check` property tests, and three Quint models (`AttentionQueue.qnt`, `TurnLifecycle.qnt`, `WorktreeMerge.qnt`) check core invariants with ITF traces replayed against real SQLite, runtime, and Git code.
 

@@ -42,23 +42,23 @@ Every top-level key is optional. Omit a key to use its default.
 Edit a key with `fk settings set <key> <value>` or edit the file
 directly.
 
-| Key                     | Meaning                                                                                     |
-| ----------------------- | ------------------------------------------------------------------------------------------- |
-| `defaultProvider`       | Agent provider for new threads. Default: auto-detected installed harness (fallback `codex`) |
-| `defaultModel`          | Model for new threads. Omit for the provider default                                        |
-| `defaultReasoningLevel` | Reasoning effort for new threads                                                            |
-| `pinnedModels`          | Saved provider and model pairs for quick picking                                            |
-| `providers`             | Per-provider settings: `enabled`, `defaultModel`, `baseUrl`, `apiKeyEnv`                    |
-| `theme`                 | Client theme: `auto`, `dark`, or `light`                                                    |
-| `runtime`               | Thread and wakeup limits. See below                                                         |
-| `daemon`                | Daemon bind settings. See below                                                             |
-| `attention`             | Inbox presentation limits. See below                                                        |
-| `triage`                | Decision routing. See below                                                                 |
-| `agentReplies`          | Controls optional `::next` context-note instructions in hydrated prompts                    |
-| `pact`                  | Policy guardrail mode. See below                                                            |
-| `mainConcurrency`       | `fork_and_merge` or `queue` for Main                                                        |
-| `sshHosts`              | Remote `fk-runner` hosts. See below                                                         |
-| `extensions`            | Per-extension settings, namespaced by extension id                                          |
+| Key                     | Meaning                                                                                                                                                                                  |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `defaultProvider`       | Agent provider for new threads. Default: auto-detected installed harness (`claude-code`, `codex`, `antigravity`, `opencode`, `pi`, `acp`, or detected `acp-*` presets; fallback `codex`) |
+| `defaultModel`          | Model for new threads. Omit for the provider default                                                                                                                                     |
+| `defaultReasoningLevel` | Reasoning effort for new threads                                                                                                                                                         |
+| `pinnedModels`          | Saved provider and model pairs for quick picking                                                                                                                                         |
+| `providers`             | Per-provider settings: `enabled`, `defaultModel`, `baseUrl`, `apiKeyEnv`                                                                                                                 |
+| `theme`                 | Client theme: `auto`, `dark`, or `light`                                                                                                                                                 |
+| `runtime`               | Thread and wakeup limits. See below                                                                                                                                                      |
+| `daemon`                | Daemon bind settings. See below                                                                                                                                                          |
+| `attention`             | Inbox presentation limits. See below                                                                                                                                                     |
+| `triage`                | Decision routing. See below                                                                                                                                                              |
+| `agentReplies`          | Controls optional `::next` context-note instructions in hydrated prompts                                                                                                                 |
+| `pact`                  | Policy guardrail mode. See below                                                                                                                                                         |
+| `mainConcurrency`       | `fork_and_merge` or `queue` for Main                                                                                                                                                     |
+| `sshHosts`              | Remote `fk-runner` hosts. See below                                                                                                                                                      |
+| `extensions`            | Per-extension settings, namespaced by extension id                                                                                                                                       |
 
 `$schema` points at the generated JSON schema. Run
 `fk settings schema` to print it. Extension settings live under
@@ -68,30 +68,30 @@ directly.
 
 The `runtime` section caps thread growth and wakeups.
 
-| Key                         | Default          | Meaning                              |
-| --------------------------- | ---------------- | ------------------------------------ |
-| `defaultCwd`                | none             | Starting directory for new threads   |
-| `defaultPermissionMode`     | `"full"`         | Permission mode for new threads      |
-| `maxDepth`                  | 6                | Deepest allowed thread nesting       |
-| `maxActiveThreads`          | built-in default | Active threads per owner             |
-| `maxDescendantsPerTree`     | built-in default | Descendants per tree                 |
-| `maxPeerMessagesPerSubtree` | built-in default | Peer messages per subtree            |
-| `autoWakeSupervisors`       | built-in default | Wake supervisors on new work         |
-| `wakeupDebounceMs`          | built-in default | Delay before waking a supervisor     |
-| `hydrationEntryLimit`       | built-in default | Max entries loaded into a new thread |
-| `hydrationCharBudget`       | built-in default | Character budget for thread context  |
+| Key                         | Default  | Meaning                              |
+| --------------------------- | -------- | ------------------------------------ |
+| `defaultCwd`                | none     | Starting directory for new threads   |
+| `defaultPermissionMode`     | `"full"` | Permission mode for new threads      |
+| `maxDepth`                  | 6        | Deepest allowed thread nesting       |
+| `maxActiveThreads`          | `16`     | Active threads per owner             |
+| `maxDescendantsPerTree`     | `32`     | Descendants per tree                 |
+| `maxPeerMessagesPerSubtree` | `20`     | Peer messages per subtree            |
+| `autoWakeSupervisors`       | `true`   | Wake supervisors on new work         |
+| `wakeupDebounceMs`          | `150`    | Delay before waking a supervisor     |
+| `hydrationEntryLimit`       | `40`     | Max entries loaded into a new thread |
+| `hydrationCharBudget`       | `48000`  | Character budget for thread context  |
 
 ## Daemon bind settings
 
 The `daemon` section controls how `fkd` listens. Changes need a
 daemon restart.
 
-| Key              | Default     | Meaning                                       |
-| ---------------- | ----------- | --------------------------------------------- |
-| `host`           | `127.0.0.1` | Address `fkd` binds. Loopback only by default |
-| `port`           | `0`         | Port for `fkd`. `0` picks a free port         |
-| `allowedOrigins` | none        | Browser origins allowed to connect            |
-| `desktopDistDir` | none        | Path to the desktop app build                 |
+| Key              | Default     | Meaning                                                                                                                   |
+| ---------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `host`           | `127.0.0.1` | Address `fkd` binds. Loopback only by default                                                                             |
+| `port`           | `4790`      | Port for `fkd`. Falls back to an ephemeral port on `EADDRINUSE` during loopback auto-start; set `0` to pick any free port |
+| `allowedOrigins` | none        | Browser origins allowed to connect                                                                                        |
+| `desktopDistDir` | none        | Path to the desktop app build                                                                                             |
 
 To bind a non-loopback address, also set an API token. Without
 a token, `fkd` refuses the bind. Use
@@ -144,9 +144,10 @@ hydrated agent prompts. Set it to `false` to omit those instructions.
 
 `pact` controls the policy guardrail. `mode` is `off`,
 `shadow`, or `enforce`. `engine` is `auto`, `blood-pact`, or
-`node`. `configDir`, `dbPath`, and `binaryPath` point at the
-Pact install. Leave them empty to use the auto-detected setup.
-See [Secrets and Guardrails](secrets-and-guardrails.md).
+`node`. `configDir`, `dbPath`, `stateDir`, `modulePath`, and
+`binaryPath` point at the Pact install. Leave them empty to use
+the auto-detected setup. See
+[Secrets and Guardrails](secrets-and-guardrails.md).
 
 `mainConcurrency` is `fork_and_merge` by default. It forks work
 in parallel and merges it back. `queue` runs Main tasks one at
@@ -197,10 +198,14 @@ behavior for tests and builds.
 | `PITCHFORK_MCP_PUBLIC_URL`                       | Public URL for the MCP endpoint              |
 | `PITCHFORK_SERVERS_FILE`                         | Path to `servers.json`                       |
 | `PITCHFORK_REX_BIN`                              | Path to the `fk-rex` binary                  |
-| `PITCHFORK_PACT_MODE`                            | Pact mode override                           |
-| `PITCHFORK_PACT_BIN`                             | Path to the Pact binary                      |
-| `PITCHFORK_PACT_CONFIG_DIR`                      | Pact config directory                        |
-| `PITCHFORK_PACT_STATE_DIR`                       | Pact state directory                         |
+| `PACT_BIN`                                       | Path to the `blood-pact` binary              |
+| `PACT_STATE_DIR`                                 | Pact state directory                         |
+| `PACT_MODULE_PATH`                               | Path to the Pact Node module                 |
+
+Note: `PITCHFORK_PACT_MODE`, `PITCHFORK_PACT_BIN`,
+`PITCHFORK_PACT_CONFIG_DIR`, and `PITCHFORK_PACT_STATE_DIR` are
+output environment variables injected by Pitchfork into provider
+hooks—they are not read as user configuration overrides.
 
 Secrets never come from `settings.json`. `PITCHFORK_API_TOKEN`
 and `PITCHFORK_API_TOKEN_FILE` are the only token sources for

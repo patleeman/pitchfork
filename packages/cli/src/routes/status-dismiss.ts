@@ -1,5 +1,11 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { InboxReplyAction, InboxReplyResult, ThreadId } from "@pitchfork/core";
+import type {
+  AttentionItem,
+  CanonicalInboxItem,
+  InboxReplyAction,
+  InboxReplyResult,
+  ThreadId,
+} from "@pitchfork/core";
 import { isApprovalId, isProposalId, isThreadId } from "@pitchfork/core";
 import { changeInbox } from "../attention-compat.js";
 import { tasksStoreFor } from "../extensions/tasks.js";
@@ -110,6 +116,7 @@ export async function dismissStatusTarget(
 
   const settled: string[] = [];
   const failed: DismissStepFailure[] = [];
+  const settledSourceIds = new Set<string>();
   let dismissedInboxItem: ReturnType<typeof changeInbox> | null = null;
 
   const recordFailure = (step: string, err: unknown) => {
@@ -117,8 +124,49 @@ export async function dismissStatusTarget(
     failed.push({ step, code: sanitized.code, message: sanitized.message });
   };
 
-  // Inspect and dismiss the canonical Inbox row first (if present).
+  // Inspect and dismiss matching unified attention_items row first (if present),
+  // falling back cleanly to legacy inbox_items rows for backward compatibility.
+  // Never inherit `threadId` from an attention item or silently discard a live thread!
   if (inboxId) {
+    try {
+      const existingAttention = store.ledger.getAttentionItem(inboxId);
+      if (existingAttention) {
+        if (existingAttention.status === "open") {
+          if (existingAttention.kind === "approval") {
+            await runtime.resolveAttention(existingAttention.id, "denied", {
+              decision: "deny",
+              reason: "Dismissed",
+              actor: "human",
+              method: "dismiss",
+            });
+          } else if (existingAttention.kind === "decision") {
+            await runtime.resolveAttention(existingAttention.id, "answered", {
+              text: "Dismissed",
+              actor: "human",
+              method: "dismiss",
+            });
+          } else if (existingAttention.kind === "secret") {
+            await runtime.resolveAttention(existingAttention.id, "cancelled", {
+              actor: "human",
+              method: "dismiss",
+            });
+          } else {
+            await runtime.ackAttention(existingAttention.id, {
+              actor: "human",
+              method: "dismiss",
+            });
+          }
+        }
+        settled.push(`attention:${existingAttention.id}`);
+        runtime.inboxChanged();
+        runtime.emitStatusBoardUpdated();
+        return { item: dismissedInboxItem, settled, failed };
+      }
+    } catch (err) {
+      recordFailure(`attention:${inboxId}`, err);
+      runtime.emitStatusBoardUpdated();
+      return { item: dismissedInboxItem, settled, failed };
+    }
     try {
       const existingInbox = store.ledger.getInboxItem(inboxId);
       if (existingInbox) {
@@ -165,8 +213,6 @@ export async function dismissStatusTarget(
   }
 
   if (proposalId) proposalIds.add(proposalId);
-
-  const settledSourceIds = new Set<string>();
 
   // 1. Settle pending approval or ask_human question cleanly.
   if (approvalId && isApprovalId(approvalId)) {
@@ -282,6 +328,49 @@ export async function dismissStatusTarget(
   return { item: dismissedInboxItem, settled, failed };
 }
 
+function attentionToLegacyReplyItem(item: AttentionItem): CanonicalInboxItem {
+  const priority: CanonicalInboxItem["priority"] =
+    item.urgent || item.kind === "approval"
+      ? 10
+      : item.kind === "decision" || item.source === "tasks"
+        ? 20
+        : 40;
+  return {
+    id: item.id,
+    sourceKind: item.kind === "approval" ? "approval" : item.source,
+    sourceId:
+      item.source === "tasks" && item.dedupeKey?.startsWith("task:")
+        ? item.dedupeKey.slice("task:".length)
+        : (item.legacyRef ?? item.id),
+    sourceVersion: item.updatedAt,
+    ownerId: item.threadKey,
+    priority,
+    wakeTier: item.urgent ? ("urgent" as const) : ("batched" as const),
+    replyTier:
+      item.blocking || item.kind === "approval" || item.kind === "decision"
+        ? ("needs_reply" as const)
+        : ("brief_update" as const),
+    title: item.title,
+    body: item.body,
+    payload: {
+      attentionId: item.id,
+      kind: item.kind,
+      source: item.source,
+      ...(item.topicId ? { topicId: item.topicId } : {}),
+      ...(item.threadId ? { threadId: item.threadId } : {}),
+      ...(item.options ? { options: item.options } : {}),
+      ...(item.action ? { action: item.action } : {}),
+      ...(item.secretMeta ? { secretMeta: item.secretMeta } : {}),
+      blocking: item.blocking,
+      urgent: item.urgent,
+    },
+    status: item.status === "open" ? ("queued" as const) : ("resolved" as const),
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt,
+    ...(item.resolvedAt ? { resolvedAt: item.resolvedAt, repliedAt: item.resolvedAt } : {}),
+  };
+}
+
 export async function handleStatusDismissRoutes(
   ctx: RouteContext,
   method: string,
@@ -319,6 +408,104 @@ export async function handleStatusDismissRoutes(
     }
 
     const store = ctx.runtime.store;
+    const existingAttention = store.ledger.getAttentionItem(id);
+    if (existingAttention) {
+      if (existingAttention.kind === "approval" && action !== "approve" && action !== "deny") {
+        throw new HttpApiError(
+          400,
+          "Approvals require explicit action: 'approve' or 'deny'.",
+          "EXPLICIT_APPROVAL_ACTION_REQUIRED",
+        );
+      }
+      if (existingAttention.kind === "secret") {
+        throw new HttpApiError(
+          400,
+          "Secret requests must be fulfilled via /api/v1/attention/:id/secret.",
+          "SECRET_ENDPOINT_REQUIRED",
+        );
+      }
+      if (
+        (existingAttention.kind === "decision" || existingAttention.kind === "notice") &&
+        (action === "approve" || action === "deny")
+      ) {
+        throw new HttpApiError(
+          400,
+          `${existingAttention.kind === "decision" ? "Decision" : "Notice"} items accept 'reply' or 'done', not '${action}'.`,
+          existingAttention.kind === "decision"
+            ? "INVALID_ACTION_FOR_DECISION"
+            : "INVALID_ACTION_FOR_NOTICE",
+        );
+      }
+      if (existingAttention.status !== "open") {
+        throw new HttpApiError(409, "Inbox item already handled", "CONFLICT");
+      }
+      if (!claimInFlightReply(ctx.runtime, id)) {
+        throw new HttpApiError(409, "Reply already in flight for this Inbox item", "CONFLICT");
+      }
+      let route: InboxReplyResult["route"] = "done";
+      let entrySeq: number | undefined;
+      let resolved: AttentionItem;
+      try {
+        if (existingAttention.kind === "approval") {
+          const decision = action === "approve" ? "allow" : "deny";
+          resolved = await ctx.runtime.approveAttention(id, {
+            decision,
+            reason: rawText || (decision === "allow" ? "Approved in Inbox" : "Denied in Inbox"),
+          });
+          route = "approval";
+        } else if (existingAttention.kind === "decision") {
+          resolved = await ctx.runtime.answerAttention(id, {
+            text: rawText || "Done",
+            actor: "human",
+            method: action === "done" ? "done" : "reply",
+          });
+          route = "ask_human";
+        } else {
+          resolved = await ctx.runtime.ackAttention(id, {
+            actor: "human",
+            method: action === "done" ? "done" : "reply",
+          });
+          if (rawText) {
+            const humanEntry = ctx.runtime.appendMainHumanEntry(
+              `[Re: ${existingAttention.title}] ${rawText}`,
+              existingAttention.topicId ? { topicId: existingAttention.topicId } : undefined,
+            );
+            entrySeq = humanEntry.seq;
+            route = "main";
+          } else {
+            route = "done";
+          }
+        }
+      } catch (err) {
+        if (err instanceof HttpApiError) throw err;
+        const sanitized = sanitizeStepError(err);
+        throw new HttpApiError(
+          sanitized.code === "CONFLICT" ? 409 : 400,
+          sanitized.message,
+          sanitized.code,
+        );
+      } finally {
+        releaseInFlightReply(ctx.runtime, id);
+      }
+      const nowIso = new Date().toISOString();
+      if (typeof ctx.runtime.recordHumanActivity === "function") {
+        ctx.runtime.recordHumanActivity({
+          at: nowIso,
+          ...(entrySeq !== undefined ? { seq: entrySeq } : {}),
+        });
+      }
+      ctx.runtime.inboxChanged();
+      ctx.runtime.emitStatusBoardUpdated();
+      const result: InboxReplyResult = {
+        ok: true,
+        item: attentionToLegacyReplyItem(resolved),
+        route,
+        ...(entrySeq !== undefined ? { entrySeq } : {}),
+      };
+      sendJson(res, 200, result);
+      return true;
+    }
+
     const existing = store.ledger.getInboxItem(id);
     if (!existing || existing.ownerId !== "main") {
       throw new HttpApiError(404, "Unknown Inbox item", "NOT_FOUND");
@@ -536,6 +723,47 @@ export async function handleStatusDismissRoutes(
       }
       const ok = result.failed.length === 0;
       sendJson(res, ok ? 200 : 207, { ok, ...result });
+      return true;
+    }
+    const existingAttention = ctx.runtime.store.ledger.getAttentionItem(id);
+    if (existingAttention) {
+      if (action === "snooze") {
+        throw new HttpApiError(
+          409,
+          "Unified attention items do not support snoozing; acknowledge or answer instead.",
+          "SNOOZE_UNSUPPORTED",
+        );
+      }
+      if (existingAttention.kind === "approval" || existingAttention.kind === "secret") {
+        throw new HttpApiError(
+          400,
+          `Cannot resolve '${existingAttention.kind}' item directly; use /reply with explicit action or /api/v1/attention/${id}/${existingAttention.kind === "approval" ? "approve" : "secret"}.`,
+          "EXPLICIT_APPROVAL_ACTION_REQUIRED",
+        );
+      }
+      try {
+        const resolved =
+          existingAttention.kind === "decision"
+            ? await ctx.runtime.resolveAttention(id, "answered", {
+                text: "Resolved",
+                actor: "human",
+                method: "resolve",
+              })
+            : await ctx.runtime.ackAttention(id, {
+                actor: "human",
+                method: "resolve",
+              });
+        ctx.runtime.inboxChanged();
+        ctx.runtime.emitStatusBoardUpdated();
+        sendJson(res, 200, { item: attentionToLegacyReplyItem(resolved) });
+      } catch (err) {
+        const sanitized = sanitizeStepError(err);
+        throw new HttpApiError(
+          sanitized.code === "NOT_FOUND" ? 404 : sanitized.code === "CONFLICT" ? 409 : 400,
+          sanitized.message,
+          sanitized.code,
+        );
+      }
       return true;
     }
     const status = action === "snooze" ? "snoozed" : "resolved";

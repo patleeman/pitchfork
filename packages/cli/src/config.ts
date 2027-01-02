@@ -35,7 +35,7 @@ export function defaultDataDir(): string {
   return path.join(base, "pitchfork");
 }
 
-export const DEFAULT_DAEMON_PORT = 0;
+export const DEFAULT_DAEMON_PORT = 4790;
 
 const CANONICAL_DECIMAL_OCTET = /^(0|[1-9]\d{0,2})$/;
 

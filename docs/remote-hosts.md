@@ -29,7 +29,8 @@ fk --server office ledger --limit 20
 | Tokens      | Plaintext `token` fields are rejected; use `--token-file` or `--token-env`                                           |
 | Token files | Read fail-closed: symlinks, FIFOs, non-regular files, oversized files, NUL bytes, or empty files are rejected        |
 
-The default daemon port is `4790`. Use a placeholder such as
+The default daemon port is `4790` (falling back to an ephemeral port on
+`EADDRINUSE` during loopback auto-start). Use a placeholder such as
 `100.64.0.10` (RFC 6598 shared address space) or `<host>` in examples;
 never publish a real host address.
 

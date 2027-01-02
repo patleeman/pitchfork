@@ -20,10 +20,25 @@ new terminal and run:
 fk --help
 ```
 
+## Download the macOS Desktop app
+
+Download the direct macOS `.dmg` from `https://pitchfork.work/download/macos`
+(or from the latest GitHub Release). Open the disk image and drag
+`Pitchfork.app` to Applications.
+
+## Agent-assisted install
+
+Coding agents can read `https://pitchfork.work/llms.txt` for copy-paste
+install, setup, and verification commands.
+
 ## Install on macOS or Linux with the script
 
+**Prerequisite:** Node.js `>= 24` must be on your `PATH` (for example
+`brew install node@24` on macOS, or `fnm` / `nvm` on Linux).
+
 The script installs to `$HOME/.local` by default. It downloads a
-release, checks its hash, and places the commands on your path.
+release, checks its hash, places the commands on your path, and runs
+`fk setup --auto`.
 
 ```sh
 curl -fsSL https://github.com/patleeman/pitchfork/releases/latest/download/install.sh | sh
@@ -122,19 +137,17 @@ fk setup --force    # replace an existing defaultProvider
 fk setup --json     # print machine-readable detection output
 ```
 
-Open Pitchfork. Guided onboarding walks you through six steps:
+Open Pitchfork and send a first message on Main. Guided onboarding runs
+conversationally through Main's `hydration.extend` hook (scanning your
+harnesses and repos, confirming defaults, suggesting a starter task, and
+setting involvement) once a working coding harness is available.
 
-1. Welcome. It explains Main, Branches, and Workers in one screen.
-2. Scan. It finds your installed providers and workspace repos. The
-   scan is read-only and does not read secret values.
-3. Confirm. You confirm the providers and repos it found.
-4. Pick a first task. It offers one safe task, such as scanning a repo
-   or summarizing a workspace.
-5. Set your involvement. It asks how much you want to approve.
-6. Go. Onboarding clears itself. You can say skip at any point.
+If no coding harness is installed yet, Pitchfork returns a clear setup
+error instead of starting a broken turn:
 
-Onboarding is resumable. Close the app and reopen it. It picks up at
-the same step.
+1. Install Claude Code, Codex, or OpenCode (or another supported CLI).
+2. Run `fk setup` to detect the new harness and set `defaultProvider`.
+3. Send your message again.
 
 ## Check the install
 
@@ -145,8 +158,14 @@ fk --help
 fk daemon status
 ```
 
-If `fk daemon status` fails, start the daemon and try again. See
-[Troubleshooting](troubleshooting.md) for the next steps.
+If `fk daemon status` reports `stopped`, start the daemon and check again:
+
+```sh
+fk daemon start
+fk daemon status
+```
+
+See [Troubleshooting](troubleshooting.md) for the next steps.
 
 ## Next steps
 

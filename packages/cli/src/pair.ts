@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import net from "node:net";
 import os from "node:os";
-import type { PitchforkDaemonConfig } from "./config.js";
+import { DEFAULT_DAEMON_PORT, type PitchforkDaemonConfig } from "./config.js";
 
 export type PairingTransport = "configured" | "tailscale" | "lan" | "loopback";
 
@@ -52,7 +52,7 @@ export interface QrMatrix {
   readonly modules: readonly (readonly boolean[])[];
 }
 
-const DEFAULT_PROXY_PORT = 4790;
+const DEFAULT_PROXY_PORT = DEFAULT_DAEMON_PORT;
 const TAILSCALE_TIMEOUT_MS = 1_500;
 const TCP_PROBE_TIMEOUT_MS = 250;
 const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
@@ -284,13 +284,20 @@ export async function discoverPairingEndpoints(
 
   const tailscale = await detectTailscale();
 
+  const hasExplicitProxyPort = Boolean(process.env["PITCHFORK_PROXY_PORT"]?.trim());
   const effectivePort = boundPort > 0 ? boundPort : config.port;
   let reachablePort: number | undefined;
   if (!isLoopbackHost(config.host)) {
     reachablePort = effectivePort > 0 ? effectivePort : undefined;
   } else if (tailscale.ipv4) {
     const proxyPort = readProxyPort();
-    if (await probeTcpOpen(tailscale.ipv4, proxyPort)) {
+    // Only probe the Tailscale proxy port when explicitly configured or when this
+    // daemon itself is bound to that same port, so an unrelated service on :4790
+    // is never advertised for a daemon listening on another port.
+    if (
+      (hasExplicitProxyPort || (effectivePort > 0 && effectivePort === proxyPort)) &&
+      (await probeTcpOpen(tailscale.ipv4, proxyPort))
+    ) {
       reachablePort = proxyPort;
     }
   }

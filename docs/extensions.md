@@ -15,6 +15,8 @@ By default, `fk ext install <local-dir>` installs in a fail-closed unapproved st
 
 ## Lifecycle commands
 
+`fk extensions` is an alias for `fk ext`.
+
 | Command                                  | Purpose                                              |
 | ---------------------------------------- | ---------------------------------------------------- |
 | `fk ext list`                            | List built-in and installed extensions with status   |
@@ -59,6 +61,7 @@ In `setup(api)`, an extension can use:
 - `api.registerPanel` for Tier-B sandboxed web panels.
 - `api.registerCommand` / `api.registerCliCommand` for commands.
 - `api.registerRoute` mounted at `/ext/<id>/<path>` (private by default).
+- `api.registerProvider` for custom provider adapters (`providers:register`).
 - `api.registerDecisionProvider` for pluggable decision providers.
 - `api.registerService` with `start()` and `stop()`.
 - `api.onHook` (`turn.before_dispatch`, `turn.after_finish`, `thread.before_fork`, `thread.before_land`, `thread.after_seal`, `hydration.extend`, `tool.before_call`).
@@ -78,7 +81,7 @@ Daemon management routes under `/api/v1/extensions*` (auth required):
 
 ## Two-tier UI model
 
-- **Tier A (declarative views):** JSON payloads (`kv`, `table`, `list-detail`, `markdown`) rendered natively in Desktop Workbench (`ExtensionViewTab`), `fk-rex`, and Mobile.
+- **Tier A (declarative views):** JSON payloads (`kv`, `table`, `list_detail`, `markdown`) rendered natively in Desktop Workbench (`ExtensionViewTab`) and inspectable via `fk ext view`.
 - **Tier B (sandboxed Web Panels):** Local HTML panels opened in Desktop Workbench (`ExtensionPanelTab`) inside `<iframe sandbox="allow-scripts">` (no `allow-same-origin`, opaque origin, `referrerPolicy="no-referrer"`). Desktop parses raw HTML with native `DOMParser`, strips attacker-supplied CSP `<meta>`, refresh `<meta>`, and `<base>` tags, and inserts a strict CSP `<meta>` as the very first child of `<head>` (`default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';`). It fails closed without a real `DOMParser`.
 
 ## Three reference examples

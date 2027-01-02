@@ -2,6 +2,7 @@
 import { spawn } from "node:child_process";
 import { loadDaemonConfig } from "./config.js";
 import { startPitchforkDaemon } from "./server.js";
+import { SettingsStore } from "./settings.js";
 
 /** Exit code matching EX_TEMPFAIL so systemd Restart=on-failure always restarts fkd cleanly. */
 const SYSTEMD_RESTART_EXIT_CODE = 75;
@@ -95,9 +96,15 @@ async function main(): Promise<void> {
     });
   };
 
+  const envPort = process.env["PITCHFORK_PORT"]?.trim();
+  const hasExplicitPort =
+    port !== undefined ||
+    Boolean(envPort) ||
+    new SettingsStore(config.dataDir).read().daemon?.port !== undefined;
   const daemon = await startPitchforkDaemon({
     config,
     registerDiscovery: true,
+    fallbackPortOnEaddrinuse: !hasExplicitPort,
     onRestart: performGracefulRestart,
   });
   daemonRef = daemon;

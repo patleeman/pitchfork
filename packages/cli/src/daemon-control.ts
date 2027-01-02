@@ -5,7 +5,8 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { defaultDataDir } from "./config.js";
+import { DEFAULT_DAEMON_PORT, defaultDataDir } from "./config.js";
+import { SettingsStore } from "./settings.js";
 
 export interface DaemonDiscoveryRecord {
   readonly pid: number;
@@ -290,6 +291,27 @@ function resolveDaemonBinPath(): string {
   );
 }
 
+function resolveDaemonBind(
+  dataDir: string,
+  hostOverride?: string,
+  portOverride?: number,
+): { readonly host: string; readonly port: number; readonly isExplicitPort: boolean } {
+  const disk = new SettingsStore(dataDir).read();
+  const host = hostOverride ?? process.env["PITCHFORK_HOST"] ?? disk.daemon?.host ?? "127.0.0.1";
+  const envPortRaw = process.env["PITCHFORK_PORT"]?.trim();
+  const envPort = envPortRaw && envPortRaw.length > 0 ? Number(envPortRaw) : undefined;
+  const hasEnvPort = envPort !== undefined && Number.isFinite(envPort);
+  const hasDiskPort = disk.daemon?.port !== undefined;
+  const isExplicitPort = portOverride !== undefined || hasEnvPort || hasDiskPort;
+  const port =
+    portOverride !== undefined
+      ? portOverride
+      : hasEnvPort
+        ? envPort!
+        : (disk.daemon?.port ?? DEFAULT_DAEMON_PORT);
+  return { host, port, isExplicitPort };
+}
+
 export interface EnsureDaemonOptions {
   readonly dataDir: string;
   readonly host?: string;
@@ -338,20 +360,17 @@ export async function ensureDaemonRunning(options: EnsureDaemonOptions): Promise
   const logFile = daemonLogPath(resolvedDir);
   const logFd = fs.openSync(logFile, "a", 0o600);
 
-  // Socket-first by default: claim zero fixed TCP port unless explicitly requested.
-  const targetPort = options.port ?? 0;
-  const targetHost = options.host ?? process.env["PITCHFORK_HOST"] ?? "127.0.0.1";
+  const {
+    host: targetHost,
+    port: targetPort,
+    isExplicitPort,
+  } = resolveDaemonBind(resolvedDir, options.host, options.port);
 
   const daemonBin = resolveDaemonBinPath();
-  const spawnArgs = [
-    daemonBin,
-    "--data-dir",
-    resolvedDir,
-    "--host",
-    targetHost,
-    "--port",
-    String(targetPort),
-  ];
+  const spawnArgs = [daemonBin, "--data-dir", resolvedDir, "--host", targetHost];
+  if (isExplicitPort) {
+    spawnArgs.push("--port", String(targetPort));
+  }
   if (options.defaultProvider) {
     spawnArgs.push("--provider", options.defaultProvider);
   }
@@ -475,8 +494,7 @@ export async function installDaemonService(
   options: InstallServiceOptions,
 ): Promise<{ readonly servicePath: string; readonly daemon: DaemonDiscoveryRecord }> {
   const resolvedDir = path.resolve(options.dataDir);
-  const host = options.host ?? process.env["PITCHFORK_HOST"] ?? "127.0.0.1";
-  const port = options.port ?? 0;
+  const { host, port } = resolveDaemonBind(resolvedDir, options.host, options.port);
   const daemonBin = resolveDaemonBinPath();
   const nodeBin = process.execPath;
 

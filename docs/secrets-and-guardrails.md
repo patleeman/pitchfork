@@ -24,7 +24,9 @@ The `pact` built-in (`packages/cli/src/extensions/pact.ts`) adds an optional pol
 
 - `off`: Pact does nothing. Hooks return early and no policy loads.
 - `shadow`: Pact observes and records, but never alters or blocks live turns, tool calls, or `thread_land`. Use shadow first to see what would be caught.
-- `enforce`: Pact rejects blocked MCP calls via `tool.before_call` and `thread.before_land`, and injects `blood-pact` `PreToolUse` hook config for provider adapters.
+- `enforce`: Pact rejects blocked MCP calls via `tool.before_call` and `thread.before_land`, and injects `PITCHFORK_PACT_*` hook env vars (consumed by `AntigravityProviderAdapter` for `blood-pact` `PreToolUse` hooks).
+
+Operator overrides use `PACT_BIN`, `PACT_STATE_DIR`, and `PACT_MODULE_PATH` (or `pact.binaryPath`, `pact.stateDir`, `pact.modulePath` in `settings.json`).
 
 Check live state with `fk pact` or the `pact_status` tool (supervisor only). It reports mode, engine, policy lint status, receipt counts, nag rate, recent caught events, friction relaxation candidates, pending unbolt graduation proposals, and context byte savings. The `GET /ext/pact/status` route returns the same data. The Pact view (`main`) shows mode, engine, and policy commit.
 

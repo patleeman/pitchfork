@@ -148,7 +148,7 @@ export const SUPPORTED_HARNESSES: readonly HarnessSpec[] = [
     id: "antigravity",
     displayName: "Antigravity",
     binary: "agy",
-    loginCommand: "agy auth login",
+    loginCommand: "agy login",
     installUrl: "https://antigravity.google",
     priority: 2,
     resolveConfigDirs: (home) => [path.join(home, ".gemini", "antigravity-cli")],
@@ -163,7 +163,7 @@ export const SUPPORTED_HARNESSES: readonly HarnessSpec[] = [
     id: "opencode",
     displayName: "OpenCode",
     binary: "opencode",
-    loginCommand: "opencode auth login",
+    loginCommand: "opencode providers login",
     installUrl: "https://opencode.ai",
     priority: 3,
     resolveConfigDirs: (home, env) => [

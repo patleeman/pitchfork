@@ -78,7 +78,20 @@ interface CommonFlags {
   readonly passthroughArgs: string[];
 }
 
-function parseFlags(argv: readonly string[]): CommonFlags {
+const EXT_OWN_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
+  "mcp-servers": new Set(["--url"]),
+  routing: new Set(["--provider", "--model"]),
+  concurrency: new Set(["--provider", "--model"]),
+  notify: new Set(["--token"]),
+};
+
+function parseFlags(
+  argv: readonly string[],
+  options: {
+    readonly isCoreBindCmd?: boolean;
+    readonly passthroughFlags?: ReadonlySet<string>;
+  } = {},
+): CommonFlags {
   let mode: string | undefined;
   let printPrompt: string | undefined;
   let dataDir: string | undefined;
@@ -106,10 +119,12 @@ function parseFlags(argv: readonly string[]): CommonFlags {
 
   const firstArg = argv[0];
   const isCoreBindCmd =
-    firstArg === undefined ||
-    firstArg.startsWith("-") ||
-    firstArg === "daemon" ||
-    firstArg === "serve";
+    options.isCoreBindCmd ??
+    (firstArg === undefined ||
+      firstArg.startsWith("-") ||
+      firstArg === "daemon" ||
+      firstArg === "serve");
+  const pass = options.passthroughFlags;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
@@ -129,13 +144,14 @@ function parseFlags(argv: readonly string[]): CommonFlags {
         throw new Error("Missing directory path for --data-dir.");
       }
       dataDir = value;
-    } else if (arg === "--provider" && argv[i + 1]) provider = argv[++i]!;
-    else if (arg === "--model" && argv[i + 1]) model = argv[++i]!;
-    else if (arg === "--url" && argv[i + 1]) url = argv[++i]!;
+    } else if (!pass?.has("--provider") && arg === "--provider" && argv[i + 1])
+      provider = argv[++i]!;
+    else if (!pass?.has("--model") && arg === "--model" && argv[i + 1]) model = argv[++i]!;
+    else if (!pass?.has("--url") && arg === "--url" && argv[i + 1]) url = argv[++i]!;
     else if (arg === "--server" && argv[i + 1]) server = argv[++i]!;
     else if (arg.startsWith("--server=")) server = arg.slice("--server=".length);
     else if (arg === "--socket" && argv[i + 1]) socket = argv[++i]!;
-    else if (arg === "--token" && argv[i + 1]) token = argv[++i]!;
+    else if (!pass?.has("--token") && arg === "--token" && argv[i + 1]) token = argv[++i]!;
     else if (isCoreBindCmd && arg === "--host" && argv[i + 1]) host = argv[++i]!;
     else if (isCoreBindCmd && arg === "--port" && argv[i + 1]) port = Number(argv[++i]!);
     else if (arg === "--embedded") embedded = true;
@@ -340,6 +356,7 @@ function printHelp(): void {
       "Usage:",
       "  fk [--data-dir <dir>] [--url <url>] [--token <tok>] [--theme <dark|light>] [--demo]",
       "                                                  Launch Rust fk-rex terminal client (auto-starts fkd)",
+      "  fk tui                                          Alias for launching fk-rex",
       "  fk rex [doctor | bench ...]                     Run fk-rex diagnostics or scale benchmark",
       "  fk --mode rpc [--data-dir <dir>] [--url <url>] [--embedded]",
       "                                                  Run stdio NDJSON RPC for embedding",
@@ -365,22 +382,23 @@ function printHelp(): void {
       "  fk inbox [list | approve | deny | answer]       Inspect and resolve pending inbox items",
       "  fk settings [show | path | get | set | unset | edit | validate | schema]",
       "                                                  Manage unified single-file settings.json",
-      "  fk wiki tree | read <path> | lint | pending | approve <id> | reject <id>",
+      "  fk wiki tree | read <path> | lint | pending | approve <id|--all> | reject <id|--all> [reason] | migrate-frontmatter [--dir <path>] [--dry-run]",
       "  fk attach <uri> --provider <p> --title <t> [--summary <s>]",
       "  fk --server <name> ...                          Target a saved server profile from servers.json",
       "  fk servers list | add <name> <url> [--token-file <path>] [--token-env <var>] [--use] | use <name-or-id> | remove <name-or-id>",
       "                                                  Manage saved daemon server profiles",
-      "  fk ext list | install <dir> [--approve] | enable <id> | disable <id> | approve <id> | uninstall <id> | doctor | init <id> [--dir <path>] | view | action | run | reload",
-      "  fk accounts | alerts | automations | backup | comms | concurrency | git | hosts | keep-awake",
-      "  fk mcp-servers | monologue | notify | onboard | retries | routing | scheduled | secrets | skills",
-      "  fk tailscale | tasks | topics | usage | workspaces       Built-in extension commands (or open Ctrl+E)",
+      "  fk ext|extensions list | install <dir> [--approve] | enable <id> | disable <id> | approve <id> | uninstall <id> | doctor | init <id> [--dir <path>] | view | action | run | reload",
+      "  fk accounts | automations | backup | comms | concurrency | git | hosts | keep-awake",
+      "  fk mcp-servers | notify | onboard | pact | retries | routing | scheduled | secrets | skills",
+      "  fk tailscale | tasks | topics | usage | workspaces       Built-in extension commands",
       "  fk host list | exec <host> [--cwd <dir>] [--timeout <ms>] [--script <file|->] [-- <command...>]",
       "                                                  Run shell commands or scripts on connected fk-runner hosts",
       "  fk host sync <host> <localDir> <remoteDir> [--exclude <pattern>]... [--timeout <ms>]",
       "                                                  Sync a directory to a connected fk-runner host",
       "  fk terminal run --host <host> [--cwd <dir>] [--timeout <ms>] [--script <file|->] [-- <command...>]",
       "                                                  Alias for fk host exec",
-      "  fk mcp tools | call <tool> [json]               Invoke Pitchfork MCP (interactive or automation scripts)",
+      "  fk mcp tools | call <tool> [--input <json> | '<json>']",
+      "                                                  Invoke Pitchfork MCP (interactive or automation scripts)",
       "",
     ].join("\n"),
   );
@@ -402,6 +420,7 @@ const KNOWN_SUBCOMMANDS = new Set([
   "settings",
   "attach",
   "ext",
+  "extensions",
   "servers",
   "mcp",
   "host",
@@ -417,8 +436,31 @@ async function readStdinIfPiped(): Promise<string> {
   return Buffer.concat(chunks).toString("utf8").trim();
 }
 
+function parseMcpCallRawArgs(argv: readonly string[]): string | undefined {
+  const rest = argv.slice(2);
+  let inputJson: string | undefined;
+  const positional: string[] = [];
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i]!;
+    if (arg === "--input") {
+      const next = rest[i + 1];
+      if (next === undefined) {
+        throw new Error("Missing JSON value for --input.");
+      }
+      inputJson = next;
+      i += 1;
+    } else if (arg.startsWith("--input=")) {
+      inputJson = arg.slice("--input=".length);
+    } else {
+      positional.push(arg);
+    }
+  }
+  return inputJson ?? positional[0];
+}
+
 async function handleMcpCommand(argv: readonly string[], flags: CommonFlags): Promise<void> {
-  const [sub, toolName, rawArgs] = argv;
+  const [sub, toolName] = argv;
+  const rawArgs = sub === "call" ? parseMcpCallRawArgs(argv) : undefined;
   const mcpUrl = process.env["PITCHFORK_MCP_URL"]?.trim();
   const mcpToken = process.env["PITCHFORK_MCP_TOKEN"]?.trim();
 
@@ -465,7 +507,7 @@ async function handleMcpCommand(argv: readonly string[], flags: CommonFlags): Pr
       return;
     }
 
-    throw new Error("Usage: fk mcp tools | fk mcp call <tool> [json-args]");
+    throw new Error("Usage: fk mcp tools | fk mcp call <tool> [--input <json> | '<json>']");
   }
 
   // Interactive shell fallback: connect to local `fkd` daemon directly.
@@ -486,7 +528,7 @@ async function handleMcpCommand(argv: readonly string[], flags: CommonFlags): Pr
       );
       return;
     }
-    throw new Error("Usage: fk mcp tools | fk mcp call <tool> [json-args]");
+    throw new Error("Usage: fk mcp tools | fk mcp call <tool> [--input <json> | '<json>']");
   } finally {
     await client.close();
   }
@@ -495,16 +537,21 @@ async function handleMcpCommand(argv: readonly string[], flags: CommonFlags): Pr
 async function handleHostOrTerminalCommand(
   cmd: "host" | "terminal",
   rawArgs: readonly string[],
+  leading?: {
+    readonly server?: string | undefined;
+    readonly url?: string | undefined;
+    readonly token?: string | undefined;
+  },
 ): Promise<void> {
   const dashDashIdx = rawArgs.indexOf("--");
   const optionArgs = dashDashIdx >= 0 ? rawArgs.slice(0, dashDashIdx) : rawArgs;
   const cmdArgs = dashDashIdx >= 0 ? rawArgs.slice(dashDashIdx + 1) : [];
 
   let dataDir: string | undefined;
-  let url: string | undefined;
-  let server: string | undefined;
+  let url: string | undefined = leading?.url;
+  let server: string | undefined = leading?.server;
   let socket: string | undefined;
-  let token: string | undefined;
+  let token: string | undefined = leading?.token;
   let embedded = false;
   let json = false;
   let host: string | undefined;
@@ -518,6 +565,8 @@ async function handleHostOrTerminalCommand(
     const arg = optionArgs[i]!;
     if (arg === "--data-dir" && optionArgs[i + 1]) dataDir = optionArgs[++i]!;
     else if (arg === "--url" && optionArgs[i + 1]) url = optionArgs[++i]!;
+    else if (arg === "--server" && optionArgs[i + 1]) server = optionArgs[++i]!;
+    else if (arg.startsWith("--server=")) server = arg.slice("--server=".length);
     else if (arg === "--socket" && optionArgs[i + 1]) socket = optionArgs[++i]!;
     else if (arg === "--token" && optionArgs[i + 1]) token = optionArgs[++i]!;
     else if (arg === "--embedded") embedded = true;
@@ -561,30 +610,53 @@ async function handleHostOrTerminalCommand(
       );
     }
     const cfg = loadDaemonConfig(dataDir !== undefined ? { dataDir } : {});
+    const explicitServer = resolveConfiguredServer(flags);
     const explicitSocket = socket ?? process.env["PITCHFORK_SOCKET"]?.trim();
     const explicitUrl = url ?? process.env["PITCHFORK_URL"]?.trim();
+    const activeServer =
+      !explicitServer && !explicitSocket && !explicitUrl && dataDir === undefined
+        ? resolveActiveServer(readServersConfig())
+        : null;
     const tok = apiToken(token);
-    const target = explicitSocket
-      ? { socketPath: explicitSocket, ...(tok !== undefined ? { apiToken: tok } : {}) }
-      : explicitUrl
-        ? { url: explicitUrl, ...(tok !== undefined ? { apiToken: tok } : {}) }
-        : await (async () => {
-            const discovered = await discoverRunningDaemon(cfg.dataDir);
-            if (!discovered) {
-              throw new Error(
-                `No running fkd daemon found for ${cfg.dataDir}. Start fkd or pass --url / --socket.`,
-              );
-            }
-            return {
-              ...(discovered.record.socketPath !== undefined
-                ? { socketPath: discovered.record.socketPath }
-                : {}),
-              url: discovered.record.url,
-              ...(tok !== undefined ? { apiToken: tok } : {}),
-            };
-          })();
-
-    const useRemoteArchive = Boolean(explicitUrl && !explicitSocket);
+    let useRemoteArchive = false;
+    let target: { readonly socketPath?: string; readonly url?: string; readonly apiToken?: string };
+    if (explicitServer) {
+      useRemoteArchive = true;
+      target = {
+        url: explicitServer.baseUrl,
+        ...(explicitServer.apiToken !== undefined ? { apiToken: explicitServer.apiToken } : {}),
+      };
+    } else if (explicitSocket) {
+      target = { socketPath: explicitSocket, ...(tok !== undefined ? { apiToken: tok } : {}) };
+    } else if (explicitUrl) {
+      useRemoteArchive = true;
+      target = { url: explicitUrl, ...(tok !== undefined ? { apiToken: tok } : {}) };
+    } else if (activeServer) {
+      const explicitCliToken = token?.trim();
+      const activeTok =
+        explicitCliToken && explicitCliToken.length > 0
+          ? explicitCliToken
+          : resolveServerToken(activeServer);
+      useRemoteArchive = true;
+      target = {
+        url: activeServer.url,
+        ...(activeTok !== undefined ? { apiToken: activeTok } : {}),
+      };
+    } else {
+      const discovered = await discoverRunningDaemon(cfg.dataDir);
+      if (!discovered) {
+        throw new Error(
+          `No running fkd daemon found for ${cfg.dataDir}. Start fkd or pass --url / --socket / --server.`,
+        );
+      }
+      target = {
+        ...(discovered.record.socketPath !== undefined
+          ? { socketPath: discovered.record.socketPath }
+          : {}),
+        url: discovered.record.url,
+        ...(tok !== undefined ? { apiToken: tok } : {}),
+      };
+    }
     let body: Record<string, unknown>;
     let localTmpDir: string | null = null;
     try {
@@ -1008,6 +1080,7 @@ async function handlePairCommand(flags: CommonFlags): Promise<void> {
     throw err;
   };
 
+  let liveDaemonPort: number | undefined;
   try {
     if (explicitSocket) {
       const resp = await requestPairInfoViaSocket(explicitSocket, reqPath, tok);
@@ -1025,6 +1098,7 @@ async function handlePairCommand(flags: CommonFlags): Promise<void> {
     } else {
       const daemon = await discoverRunningDaemon(cfg.dataDir);
       if (daemon) {
+        liveDaemonPort = daemon.record.port;
         if (daemon.record.socketPath && fs.existsSync(daemon.record.socketPath)) {
           const resp = await requestPairInfoViaSocket(daemon.record.socketPath, reqPath, tok);
           info = parseDaemonResponse(resp.status, resp.body);
@@ -1052,7 +1126,7 @@ async function handlePairCommand(flags: CommonFlags): Promise<void> {
   if (!info) {
     info = await discoverPairingEndpoints({
       config: cfg,
-      boundPort: cfg.port,
+      boundPort: liveDaemonPort ?? cfg.port,
       ...(tok !== undefined ? { apiToken: tok } : {}),
       ...(overrideUrl !== undefined ? { overrideUrl } : {}),
     });
@@ -1081,30 +1155,83 @@ async function handlePairCommand(flags: CommonFlags): Promise<void> {
   process.stdout.write(`${lines.join("\n")}\n`);
 }
 
+function resolveInvokedBinDir(): string | undefined {
+  const entry = process.argv[1];
+  if (!entry) return undefined;
+  const rexName = process.platform === "win32" ? "fk-rex.exe" : "fk-rex";
+  const resolvedDir = path.dirname(path.resolve(entry));
+  if (fs.existsSync(path.join(resolvedDir, rexName))) {
+    return resolvedDir;
+  }
+  try {
+    return path.dirname(fs.realpathSync(entry));
+  } catch {
+    return resolvedDir;
+  }
+}
+
 async function runCli(rawArgv: readonly string[]): Promise<void> {
   let leadingServer: string | undefined;
+  let leadingUrl: string | undefined;
+  let leadingToken: string | undefined;
   const argv: string[] = [];
+  let sawDashDash = false;
   for (let i = 0; i < rawArgv.length; i++) {
     const a = rawArgv[i]!;
-    if (a === "--server" && rawArgv[i + 1]) {
-      leadingServer = rawArgv[++i]!;
-    } else if (a.startsWith("--server=")) {
-      leadingServer = a.slice("--server=".length);
-    } else {
+    if (!sawDashDash && a === "--") {
+      sawDashDash = true;
       argv.push(a);
+      continue;
     }
+    if (!sawDashDash && argv.length === 0) {
+      if (a === "--server" && rawArgv[i + 1]) {
+        leadingServer = rawArgv[++i]!;
+        continue;
+      }
+      if (a.startsWith("--server=")) {
+        leadingServer = a.slice("--server=".length);
+        continue;
+      }
+      if (a === "--url" && rawArgv[i + 1]) {
+        leadingUrl = rawArgv[++i]!;
+        continue;
+      }
+      if (a.startsWith("--url=")) {
+        leadingUrl = a.slice("--url=".length);
+        continue;
+      }
+      if (a === "--token" && rawArgv[i + 1]) {
+        leadingToken = rawArgv[++i]!;
+        continue;
+      }
+      if (a.startsWith("--token=")) {
+        leadingToken = a.slice("--token=".length);
+        continue;
+      }
+    }
+    argv.push(a);
   }
+  const dashDashPos = argv.indexOf("--");
+  const argsBeforeDashDash = dashDashPos >= 0 ? argv.slice(0, dashDashPos) : argv;
   const first = argv[0];
-  if (first !== "rex" && (argv.includes("--help") || argv.includes("-h") || first === "help")) {
+  if (
+    first !== "rex" &&
+    (argsBeforeDashDash.includes("--help") || argsBeforeDashDash.includes("-h") || first === "help")
+  ) {
     printHelp();
     return;
   }
+  const applyLeadingFlags = (parsed: CommonFlags): CommonFlags => ({
+    ...parsed,
+    ...(leadingServer !== undefined && parsed.server === undefined
+      ? { server: leadingServer }
+      : {}),
+    ...(leadingUrl !== undefined && parsed.url === undefined ? { url: leadingUrl } : {}),
+    ...(leadingToken !== undefined && parsed.token === undefined ? { token: leadingToken } : {}),
+  });
   if (first === "mcp") {
     const mcpFlags = parseFlags(argv.slice(1));
-    await handleMcpCommand(
-      mcpFlags.passthroughArgs,
-      leadingServer !== undefined ? { ...mcpFlags, server: leadingServer } : mcpFlags,
-    );
+    await handleMcpCommand(mcpFlags.passthroughArgs, applyLeadingFlags(mcpFlags));
     return;
   }
   if (first === "servers") {
@@ -1113,17 +1240,25 @@ async function runCli(rawArgv: readonly string[]): Promise<void> {
     return;
   }
   if (first === "host" || first === "terminal") {
-    await handleHostOrTerminalCommand(first, argv.slice(1));
+    await handleHostOrTerminalCommand(first, argv.slice(1), {
+      server: leadingServer,
+      url: leadingUrl,
+      token: leadingToken,
+    });
     return;
   }
 
   const isSubcommand = first !== undefined && KNOWN_SUBCOMMANDS.has(first);
-  const cmd = isSubcommand ? first : undefined;
-  const parsedFlags = parseFlags(isSubcommand ? argv.slice(1) : argv);
-  const flags: CommonFlags =
-    leadingServer !== undefined && parsedFlags.server === undefined
-      ? { ...parsedFlags, server: leadingServer }
-      : parsedFlags;
+  const cmd = first === "extensions" ? "ext" : isSubcommand ? first : undefined;
+  const passthroughFlags = !cmd && first !== undefined ? EXT_OWN_FLAGS[first] : undefined;
+  const parsedFlags = parseFlags(isSubcommand ? argv.slice(1) : argv, {
+    isCoreBindCmd:
+      cmd === "daemon" ||
+      cmd === "serve" ||
+      (cmd === undefined && (first === undefined || first.startsWith("-"))),
+    ...(passthroughFlags !== undefined ? { passthroughFlags } : {}),
+  });
+  const flags: CommonFlags = applyLeadingFlags(parsedFlags);
 
   // 1. stdio NDJSON RPC mode (`fk --mode rpc`)
   if (flags.mode === "rpc") {
@@ -1193,15 +1328,20 @@ async function runCli(rawArgv: readonly string[]): Promise<void> {
           subCmd === "bench" ||
           flags.passthroughArgs.includes("--help") ||
           flags.passthroughArgs.includes("-h")));
+    const binDir = resolveInvokedBinDir();
+    const rexResolveOpts = binDir !== undefined ? { binDir } : {};
     if (skipDaemon) {
-      const code = await launchRexClient({
-        ...(flags.demo ? { demo: true } : {}),
-        ...(flags.url !== undefined ? { url: flags.url } : {}),
-        ...(flags.token !== undefined ? { token: flags.token } : {}),
-        ...(flags.dataDir !== undefined ? { dataDir: flags.dataDir } : {}),
-        ...(flags.theme !== undefined ? { theme: flags.theme } : {}),
-        ...(cmd === "rex" || cmd === "tui" ? { passthroughArgs: flags.passthroughArgs } : {}),
-      });
+      const code = await launchRexClient(
+        {
+          ...(flags.demo ? { demo: true } : {}),
+          ...(flags.url !== undefined ? { url: flags.url } : {}),
+          ...(flags.token !== undefined ? { token: flags.token } : {}),
+          ...(flags.dataDir !== undefined ? { dataDir: flags.dataDir } : {}),
+          ...(flags.theme !== undefined ? { theme: flags.theme } : {}),
+          ...(cmd === "rex" || cmd === "tui" ? { passthroughArgs: flags.passthroughArgs } : {}),
+        },
+        rexResolveOpts,
+      );
       if (code !== 0) process.exit(code);
       return;
     }
@@ -1258,13 +1398,16 @@ async function runCli(rawArgv: readonly string[]): Promise<void> {
       dataDir = cfg.dataDir;
     }
 
-    const code = await launchRexClient({
-      ...(url !== undefined ? { url } : {}),
-      ...(token !== undefined ? { token } : {}),
-      ...(dataDir !== undefined ? { dataDir } : {}),
-      ...(flags.theme !== undefined ? { theme: flags.theme } : {}),
-      ...(cmd === "rex" || cmd === "tui" ? { passthroughArgs: flags.passthroughArgs } : {}),
-    });
+    const code = await launchRexClient(
+      {
+        ...(url !== undefined ? { url } : {}),
+        ...(token !== undefined ? { token } : {}),
+        ...(dataDir !== undefined ? { dataDir } : {}),
+        ...(flags.theme !== undefined ? { theme: flags.theme } : {}),
+        ...(cmd === "rex" || cmd === "tui" ? { passthroughArgs: flags.passthroughArgs } : {}),
+      },
+      rexResolveOpts,
+    );
     if (code !== 0) process.exit(code);
     return;
   }
@@ -1304,7 +1447,16 @@ async function runCli(rawArgv: readonly string[]): Promise<void> {
       ...(flags.model !== undefined ? { defaultModel: flags.model } : {}),
       ...(flags.unsafeAllowUnauthenticatedNetwork ? { allowUnauthenticatedNetwork: true } : {}),
     });
-    const daemon = await startPitchforkDaemon({ config, registerDiscovery: true });
+    const envPort = process.env["PITCHFORK_PORT"]?.trim();
+    const hasExplicitPort =
+      flags.port !== undefined ||
+      Boolean(envPort) ||
+      new SettingsStore(config.dataDir).read().daemon?.port !== undefined;
+    const daemon = await startPitchforkDaemon({
+      config,
+      registerDiscovery: true,
+      fallbackPortOnEaddrinuse: !hasExplicitPort,
+    });
     process.stdout.write(
       `fkd listening on ${daemon.baseUrl} (pid ${process.pid}, data: ${config.dataDir})\n`,
     );

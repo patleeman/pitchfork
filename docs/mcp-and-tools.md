@@ -10,7 +10,7 @@ Eager loading skips a lazy schema-read round trip. Harnesses set tools to eager 
 
 ## Core MCP tools
 
-`packages/runtime/src/mcp.ts` registers 15 core tools. Eight are worker-accessible (`supervisorOnly: false`); seven are supervisor-only.
+`packages/runtime/src/mcp.ts` registers 15 core tools. Seven are worker-accessible (`supervisorOnly: false`); eight are supervisor-only.
 
 | Tool             | Scope           | What it does                                       |
 | ---------------- | --------------- | -------------------------------------------------- |
@@ -38,16 +38,28 @@ Worker eager tools (`CORE_WORKER_EAGER_MCP_TOOLS`, 8): `wiki_read`, `thread_read
 
 The worker list keeps local models under their active-tool target alongside native built-in tools. Two supervisor eager tools (`topics_upsert`, `topics_close`) and four worker eager tools (`pages_read`, `pages_create`, `pages_edit`, `board_post`) come from built-in extensions, not the core registry. All other tools load lazily.
 
+## Daemon-level MCP tools
+
+`packages/cli/src/server.ts` registers 3 additional daemon-level tools directly on the MCP server:
+
+| Tool             | Scope           | What it does                                                |
+| ---------------- | --------------- | ----------------------------------------------------------- |
+| `visual_store`   | All roles       | Store a PNG/JPEG/WebP image or MP4/WebM clip for `::visual` |
+| `audio_store`    | All roles       | Store an M4A/MP4/MP3/WAV/OGG/WebM audio clip for `::audio`  |
+| `daemon_restart` | Supervisor only | Schedule a graceful `fkd` self-restart                      |
+
 ## Built-in extension tools
 
 Built-ins register tools in `packages/cli/src/extensions/`. The full catalog is in [Built-in Extensions](builtin-extensions.md). Key groups:
 
-- **Pages:** `pages_list`, `pages_read`, `pages_create`, `pages_edit`, `pages_archive`, `pages_comments`, `pages_comment_add`, `pages_comment_update`, `pages_comment_delete`, `pages_comment_reply`, `pages_comment_resolve`, `pages_pin`, `pages_sync`, `pages_revisions`, `pages_diff`, `pages_restore`, `pages_send_to_agent` — all `supervisorOnly: false`, generated from `packages/cli/src/pages-api.ts`.
+- **Pages (9 MCP tools):** `pages_list`, `pages_read`, `pages_create`, `pages_edit`, `pages_archive`, `pages_comments`, `pages_comment_add`, `pages_comment_reply`, `pages_comment_resolve` — all `supervisorOnly: false`, generated from `packages/cli/src/pages-api.ts` (other page operations remain HTTP/client-only methods).
 - **Topics:** `topics_list` (`supervisorOnly: false`), `topics_upsert`, `topics_update`, `topics_close`, `topics_merge` (supervisor only).
 - **Comms board:** `board_post`, `board_read` (`supervisorOnly: false`).
 - **Designs:** `designs_list`, `designs_read`, `designs_board_update`, `designs_create`, `designs_write_screen`, `designs_comments`, `designs_comment_reply`, `designs_comment_resolve` (`supervisorOnly: false`).
 - **Workbench and browser:** `workbench_state`, `workbench_open`, `workbench_focus`, `browser_state`, `browser_navigate`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_eval`, `browser_screenshot`, `designs_screenshot` (`supervisorOnly: false`).
-- **Supervisor-only management tools:** `accounts_list`, `backup_run`, `backup_list`, `backup_config`, `backup_verify`, `concurrency_config`, `retries_config`, `routing_list`, `routing_set`, `routing_delete`, `hosts_list`, `host_exec`, `host_sync`, `tailscale_status`, `notify_send`, `pact_status`, `secrets_list`, `usage_summary`, `usage_config`, `schedule_message`, `drafts_save`, `automation_create`, `automation_list`, `automation_get`, `automation_update`, `automation_delete`, `automation_run`, `automation_runs`, `wiki_usage`, `wiki_cull_list`, `wiki_cull_run`, `wiki_cull_apply`, `wiki_cull_dismiss`, `monologue_status`, `monologue_dispatch`, `monologue_escalate_to_main`, `monologue_settle`, `monologue_run`, `monologue_resume`, `skills_import`, `mcp_servers_list`, `mcp_servers_add`, `mcp_servers_sync`, `mcp_servers_remove`, and `workspaces_list`. Exceptions: `settings_read` and `settings_set` are `supervisorOnly: false`, as are `skills_list` and `git_status`, `git_diff`, `git_pr_status`.
+- **Onboarding (7 MCP tools):** `onboard_status`, `onboard_guided` (Main-only runtime guard), `onboard_read_artifact` (`supervisorOnly: false`); `onboard_scan`, `onboard_import_skill`, `onboard_mine_sessions`, `onboard_learn` (supervisor only).
+- **Supervisor-only management tools:** `accounts_list`, `backup_run`, `backup_list`, `backup_config`, `backup_verify`, `concurrency_config`, `retries_config`, `routing_list`, `routing_set`, `routing_delete`, `hosts_list`, `host_exec`, `host_sync`, `tailscale_status`, `notify_send`, `pact_status`, `secrets_list`, `settings_set`, `usage_summary`, `usage_config`, `schedule_message`, `drafts_save`, `automation_create`, `automation_list`, `automation_get`, `automation_update`, `automation_delete`, `automation_run`, `automation_runs`, `wiki_cull_list`, `wiki_cull_run`, `wiki_cull_apply`, `wiki_cull_dismiss`, `monologue_dispatch`, `monologue_escalate_to_main`, `monologue_settle`, `monologue_run`, `monologue_resume`, `skills_import`, `mcp_servers_list`, `mcp_servers_add`, `mcp_servers_sync`, `mcp_servers_remove`, and `workspaces_list`.
+- **All-role read/inspection tools:** `settings_read`, `wiki_usage`, `monologue_status`, `skills_list`, `git_status`, `git_diff`, `git_pr_status`.
 
 ## External MCP servers
 
@@ -69,7 +81,9 @@ Upstream tools are namespaced as `<server>__<tool>` with non-alphanumeric charac
 Call a tool through the daemon from a script or CLI:
 
 ```sh
+fk mcp call <tool> '<json>'
 fk mcp call <tool> --input '<json>'
+echo '<json>' | fk mcp call <tool>
 ```
 
 Automations scripts receive `PITCHFORK_MCP_URL` and a scoped `PITCHFORK_MCP_TOKEN` revoked on exit. See [Automations](automations.md).
