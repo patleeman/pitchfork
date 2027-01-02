@@ -2,6 +2,8 @@
 
 Mobile is a zero-dependency native SwiftUI iOS app in `apps/mobile/`.
 It builds with XcodeGen and talks to `fkd` over HTTP and WebSocket.
+Join the public beta on [TestFlight](https://pitchfork.work/testflight)
+or read the [Privacy Policy](https://pitchfork.work/privacy/).
 Use it to approve, discuss, and steer work from anywhere. Pairing is
 the one setup step; everything else mirrors Desktop and `fk-rex`.
 
@@ -115,6 +117,24 @@ Signing stays generic in this repository. Copy
 `Local.xcconfig.example` to the untracked `Local.xcconfig` and set your
 own team and bundle identifier there. Never commit a real bundle or
 team ID.
+
+### TestFlight distribution
+
+`apps/mobile/scripts/testflight.sh` archives, signs, and uploads a
+build. Pass `--distribute` to wait for Apple processing (`VALID`) and
+attach the build to an external beta group via
+`apps/mobile/scripts/testflight-distribute.mjs` (default group:
+`Public Beta`):
+
+```sh
+TESTFLIGHT_ENV=~/.config/pitchfork/testflight.env \
+  apps/mobile/scripts/testflight.sh --distribute --submit-review
+```
+
+Optional flags: `--external-group <name>`, `--ensure-group`,
+`--submit-review`, and `--timeout-minutes <N>`. Run
+`node apps/mobile/scripts/testflight-distribute.mjs --help` for the
+standalone helper and `--dry-run` validation mode.
 
 ## Push notifications
 

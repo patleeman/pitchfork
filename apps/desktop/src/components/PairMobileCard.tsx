@@ -1,6 +1,7 @@
-import { AlertTriangle, Check, Copy, Link2, RefreshCw } from "lucide-react";
+import { AlertTriangle, Check, Copy, ExternalLink, Link2, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, data, getPrefs, notify } from "../lib/app";
+import { openExternalUrl } from "../lib/native";
 import {
   encodeQrMatrix,
   isLoopbackUrl,
@@ -13,6 +14,7 @@ import { Button } from "./ui/button";
 import { cn } from "./ui/utils";
 
 const QUIET_ZONE = 4;
+const IOS_TESTFLIGHT_URL = "https://pitchfork.work/testflight";
 
 /** Identity key tying cached pairing state to one exact host/mode/token snapshot. */
 export function makePairingConnectionKey(input: {
@@ -418,7 +420,23 @@ export function PairMobileCard({ className }: PairMobileCardProps) {
         )}
 
         <p className="text-[11px] leading-snug text-subtle-foreground">
-          Requires Tailscale on your phone.
+          Requires Tailscale on your phone.{" "}
+          <a
+            href={IOS_TESTFLIGHT_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-pair-testflight-link=""
+            onClick={(e) => {
+              e.preventDefault();
+              void openExternalUrl(IOS_TESTFLIGHT_URL).catch((err) =>
+                notify(err instanceof Error ? err.message : String(err)),
+              );
+            }}
+            className="inline-flex items-center gap-0.5 font-medium text-muted-foreground underline decoration-border-strong underline-offset-2 transition-colors hover:text-foreground"
+          >
+            <span>Get iOS beta (TestFlight)</span>
+            <ExternalLink className="size-2.5 shrink-0" strokeWidth={1.9} />
+          </a>
         </p>
       </div>
     </div>

@@ -5,6 +5,8 @@
 - Site: https://pitchfork.work/
 - Docs: https://pitchfork.work/docs/
 - macOS app download (.dmg): https://pitchfork.work/download/macos
+- iOS beta (TestFlight): https://pitchfork.work/testflight
+- Privacy Policy: https://pitchfork.work/privacy/
 - Releases: https://github.com/patleeman/pitchfork/releases/latest
 - Repository: https://github.com/patleeman/pitchfork
 
@@ -40,6 +42,7 @@ Follow these steps in order to install and verify Pitchfork on the user's machin
 
 5. Optional clients:
    - macOS Desktop app (direct `.dmg` download): https://pitchfork.work/download/macos
+   - iOS Mobile beta (TestFlight): https://pitchfork.work/testflight
    - Terminal UI (installed automatically unless `--skip-tui` was passed): `fk-rex`
 
 ## Safety Guardrails

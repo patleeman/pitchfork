@@ -1,0 +1,154 @@
+---
+import TridentMark from "../components/TridentMark.astro";
+import "../styles/orbit.css";
+
+const RELEASE_URL = "https://github.com/patleeman/pitchfork/releases/latest";
+const REPO_URL = "https://github.com/patleeman/pitchfork";
+const TESTFLIGHT_URL = "/testflight";
+---
+
+<html lang="en" data-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <meta name="theme-color" content="#F8F9FA" />
+    <meta
+      name="description"
+      content="Pitchfork Privacy Policy. Pitchfork Mobile is local-first, connects directly to your self-hosted daemon, and collects no analytics, tracking, or ads."
+    />
+    <title>Privacy Policy — Pitchfork</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="canonical" href="https://pitchfork.work/privacy/" />
+  </head>
+  <body class="pf-shell">
+    <header class="pf-header">
+      <div class="pf-nav">
+        <a class="pf-brand" href="/" aria-label="Pitchfork home">
+          <TridentMark size={26} idSuffix="privacy-nav" />
+          <span>Pitchfork</span>
+        </a>
+
+        <nav class="pf-nav__links" aria-label="Primary">
+          <a href="/#walkthrough">Walkthrough</a>
+          <a href="/#why-pitchfork">Why Pitchfork</a>
+          <a href="/#compare">Compare</a>
+          <a href="/docs/">Docs</a>
+          <a href={REPO_URL}>GitHub</a>
+          <a class="pf-btn pf-btn--primary pf-btn--nav pf-nav__cta" href="/#install">
+            Install
+          </a>
+        </nav>
+
+        <details class="pf-mobile-nav">
+          <summary aria-label="Open navigation menu">Menu</summary>
+          <nav class="pf-mobile-nav__panel" aria-label="Mobile navigation">
+            <a href="/#walkthrough">Walkthrough</a>
+            <a href="/#why-pitchfork">Why Pitchfork</a>
+            <a href="/#compare">Compare</a>
+            <a href="/docs/">Docs</a>
+            <a href={REPO_URL}>GitHub</a>
+            <a href="/#install">Install</a>
+          </nav>
+        </details>
+      </div>
+    </header>
+
+    <main class="pf-privacy-main">
+      <article class="pf-privacy-doc">
+        <span class="pf-eyebrow">Privacy Policy</span>
+        <h1>Local-first by design</h1>
+        <p class="pf-privacy-lede">
+          Pitchfork Mobile connects directly to your own self-hosted Pitchfork daemon.
+          We do not run a hosted backend, collect telemetry, track you across apps, or show ads.
+        </p>
+
+        <section class="pf-privacy-section">
+          <h2>What data stays on your devices</h2>
+          <p>
+            Your conversations, projects, Wiki pages, files, and ledger history live on the machine
+            running your Pitchfork daemon (<code>fkd</code>). Pitchfork Mobile talks directly to
+            that daemon over your configured network, such as Tailscale or a local network.
+          </p>
+          <p>
+            Server profiles and pairing bearer tokens are stored locally in the iOS Keychain,
+            isolated per server profile. Tokens are sent over encrypted connections only to the
+            self-hosted Pitchfork daemon you configure to authenticate your API requests—never to
+            Pitchfork's authors or third-party trackers.
+          </p>
+        </section>
+
+        <section class="pf-privacy-section">
+          <h2>Try Demo mode</h2>
+          <p>
+            When you tap <strong>Try Demo</strong> on first launch, Pitchfork Mobile loads local
+            sample data inside the app. Demo mode works offline and does not contact any server.
+          </p>
+        </section>
+
+        <section class="pf-privacy-section">
+          <h2>Data we do not collect</h2>
+          <ul class="pf-privacy-list">
+            <li>No usage analytics or behavioral tracking</li>
+            <li>No advertising identifiers or third-party ad SDKs</li>
+            <li>No hosted copy of your prompts, code, or documents (your self-hosted daemon may send prompts and context to whichever third-party AI model providers or coding harnesses you configure on it, under those providers' own policies)</li>
+            <li>No sale or sharing of personal data with third parties</li>
+          </ul>
+        </section>
+
+        <section class="pf-privacy-section">
+          <h2>Apple TestFlight diagnostics and feedback</h2>
+          <p>
+            If you install Pitchfork Mobile through <a href={TESTFLIGHT_URL}>Apple TestFlight</a>,
+            Apple may collect crash logs, diagnostic metrics, and feedback that you choose to submit
+            through the TestFlight app. Apple handles that data under its own TestFlight terms and
+            privacy policy.
+          </p>
+        </section>
+
+        <section class="pf-privacy-section">
+          <h2>Optional push notifications</h2>
+          <p>
+            If you explicitly turn on push notifications on both your self-hosted daemon and your
+            device, your daemon sends alert payloads through Apple Push Notification service (APNs)
+            so you receive approvals and halt alerts. You can turn off notifications at any time in
+            iOS Settings or inside the app.
+          </p>
+        </section>
+
+        <section class="pf-privacy-section">
+          <h2>Open source and updates</h2>
+          <p>
+            Pitchfork is MIT licensed. You can inspect the source code and submit privacy questions
+            or issues in the <a href={REPO_URL}>GitHub repository</a>. If this policy changes, we
+            will update this page with the new version.
+          </p>
+        </section>
+      </article>
+    </main>
+
+    <div class="pf-footer-bar pf-footer-bar--plain">
+      <footer class="pf-footer">
+        <div class="pf-footer__left">
+          <TridentMark size={22} idSuffix="privacy-footer" />
+          <span>Pitchfork · MIT licensed</span>
+        </div>
+        <nav class="pf-footer__links" aria-label="Footer">
+          <a href="/docs/">Docs</a>
+          <a href="/privacy/" aria-current="page">Privacy</a>
+          <a href={RELEASE_URL}>Releases</a>
+          <a href={REPO_URL}>GitHub</a>
+        </nav>
+      </footer>
+    </div>
+
+    <script>
+      const mobileNav = document.querySelector(".pf-mobile-nav");
+      mobileNav?.querySelectorAll("a").forEach((link) => {
+        link.addEventListener("click", () => {
+          mobileNav.removeAttribute("open");
+        });
+      });
+    </script>
+  </body>
+</html>

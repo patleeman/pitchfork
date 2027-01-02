@@ -113,7 +113,8 @@ Install gives you the daemon and the terminal client. Pick a view:
   the Attention Dock.
 - [CLI and TUI](cli-and-tui.md): Terminal commands and the full-screen
   client.
-- [Mobile](mobile.md): iPhone access to the same workspace.
+- [Mobile](mobile.md): iPhone access to the same workspace (public beta:
+  `https://pitchfork.work/testflight`).
 
 You can use more than one. They all show the same workspace.
 

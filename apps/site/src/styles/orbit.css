@@ -1396,6 +1396,27 @@ body.pf-shell {
   font-size: 0.84em;
 }
 
+.pf-arch-client__link {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  margin-top: 0.25rem;
+  color: var(--pf-accent-text-dark);
+  font-size: 0.82rem;
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: var(--pf-accent-line-dark);
+  text-underline-offset: 2px;
+  transition:
+    color 140ms ease,
+    text-decoration-color 140ms ease;
+}
+
+.pf-arch-client__link:hover {
+  color: var(--pf-obsidian-ink);
+  text-decoration-color: var(--pf-obsidian-ink);
+}
+
 .pf-arch-notes {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1819,6 +1840,111 @@ body.pf-shell {
   width: 100%;
 }
 
+.pf-closing-btns {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.7rem;
+}
+
+/* ============================================================================
+ * Privacy Policy Page (/privacy)
+ * ========================================================================= */
+
+.pf-privacy-main {
+  min-height: calc(100vh - 140px);
+  padding: 4.5rem 1.5rem 5rem;
+  background: var(--pf-paper);
+}
+
+.pf-privacy-doc {
+  max-width: 46rem;
+  margin: 0 auto;
+}
+
+.pf-privacy-doc h1 {
+  font-size: clamp(2.1rem, 4vw, 3.1rem);
+  line-height: 1.08;
+  margin-bottom: 1rem;
+  text-wrap: balance;
+}
+
+.pf-privacy-lede {
+  color: var(--pf-body);
+  font-size: 1.08rem;
+  line-height: 1.62;
+  max-width: 62ch;
+  margin-bottom: 2.5rem;
+}
+
+.pf-privacy-section {
+  padding: 1.75rem 0;
+  border-top: 1px solid var(--pf-border);
+}
+
+.pf-privacy-section h2 {
+  font-size: 1.48rem;
+  line-height: 1.2;
+  margin-bottom: 0.75rem;
+}
+
+.pf-privacy-section p {
+  color: var(--pf-body);
+  font-size: 0.98rem;
+  line-height: 1.66;
+  max-width: 66ch;
+}
+
+.pf-privacy-section p + p {
+  margin-top: 0.85rem;
+}
+
+.pf-privacy-section code {
+  padding: 0.08rem 0.34rem;
+  border: 1px solid var(--pf-border);
+  border-radius: 4px;
+  background: var(--pf-stone);
+  color: var(--pf-ink);
+  font-size: 0.86em;
+}
+
+.pf-privacy-section a {
+  color: var(--pf-accent-text);
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: var(--pf-accent-line);
+  text-underline-offset: 2px;
+}
+
+.pf-privacy-section a:hover {
+  color: var(--pf-ink);
+  text-decoration-color: var(--pf-ink);
+}
+
+.pf-privacy-list {
+  margin: 0;
+  padding-left: 1.25rem;
+  color: var(--pf-body);
+  font-size: 0.98rem;
+  line-height: 1.72;
+}
+
+.pf-privacy-list li + li {
+  margin-top: 0.35rem;
+}
+
+.pf-footer-bar--plain {
+  border-top-color: var(--pf-border);
+  background: var(--pf-stone);
+  backdrop-filter: none;
+}
+
+.pf-footer__links a[aria-current="page"] {
+  color: var(--pf-ink);
+  font-weight: 600;
+}
+
 .pf-footer-bar {
   position: relative;
   z-index: 2;
@@ -2102,7 +2228,12 @@ body.pf-shell {
     width: 100%;
   }
 
-  .pf-hero-actions .pf-btn {
+  .pf-hero-actions .pf-btn,
+  .pf-closing-btns .pf-btn {
+    width: 100%;
+  }
+
+  .pf-closing-btns {
     width: 100%;
   }
 }

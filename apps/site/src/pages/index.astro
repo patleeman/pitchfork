@@ -5,6 +5,7 @@ import "../styles/orbit.css";
 const AGENT_INSTALL_PROMPT = "Install Pitchfork by following https://pitchfork.work/llms.txt";
 const INSTALL_CMD = "curl -fsSL https://pitchfork.work/install.sh | sh";
 const MACOS_DOWNLOAD_URL = "/download/macos";
+const IOS_TESTFLIGHT_URL = "/testflight";
 const RELEASE_URL = "https://github.com/patleeman/pitchfork/releases/latest";
 const REPO_URL = "https://github.com/patleeman/pitchfork";
 const DEMO_BASE = "/demo-app/index.html";
@@ -543,6 +544,9 @@ const glyphFor = (status: CellStatus) =>
                   <div class="pf-arch-client">
                     <strong>iPhone</strong>
                     <span>Native mobile app</span>
+                    <a class="pf-arch-client__link" href={IOS_TESTFLIGHT_URL}>
+                      Join TestFlight beta →
+                    </a>
                   </div>
                 </div>
               </div>
@@ -803,9 +807,14 @@ const glyphFor = (status: CellStatus) =>
         <div class="pf-container pf-closing-inner">
           <h2 id="install-heading">One Agent. Start talking</h2>
           <div class="pf-closing-actions">
-            <a class="pf-btn pf-btn--primary" href={MACOS_DOWNLOAD_URL}>
-              Download for macOS
-            </a>
+            <div class="pf-closing-btns">
+              <a class="pf-btn pf-btn--primary" href={MACOS_DOWNLOAD_URL}>
+                Download for macOS
+              </a>
+              <a class="pf-btn pf-btn--secondary" href={IOS_TESTFLIGHT_URL}>
+                Get iOS beta (TestFlight)
+              </a>
+            </div>
             <div class="pf-agent-install">
               <div
                 class="pf-install-box pf-install-box--agent"
@@ -837,6 +846,7 @@ const glyphFor = (status: CellStatus) =>
             </div>
             <nav class="pf-footer__links" aria-label="Footer">
               <a href="/docs/">Docs</a>
+              <a href="/privacy/">Privacy</a>
               <a href={RELEASE_URL}>Releases</a>
               <a href={REPO_URL}>GitHub</a>
             </nav>
