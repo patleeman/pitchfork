@@ -142,7 +142,6 @@ describe("/monologue/ wiki namespace & clean wiki_usage", () => {
       "/roles/worker.md",
       "/roles/supervisor.md",
       "/roles/reviewer.md",
-      "/skills/wiki-maintenance.md",
       "/monologue/roster.md",
       "/monologue/notes.md",
     ]) {
@@ -1151,21 +1150,37 @@ describe("Monologue wake-up recovery, legacy seeding & retired loops", () => {
     }
   });
 
-  it("seeds missing /roles/* and /monologue/* nodes on existing wikis without overwriting existing files", async () => {
+  it("seeds missing /roles/* and /monologue/* nodes on legacy wikis without overwriting edits or resurrecting deletions", async () => {
     const dataDir = makeTmpDir("pf-mono-seed-");
-    const wiki = new GitWikiStore(path.join(dataDir, "wiki"));
-    wiki.applyCommit("delete", "/roles/worker.md", undefined, {
-      reason: "simulate legacy wiki missing roles",
-      sourceEntries: ["system:test"],
-    });
-    wiki.applyCommit("delete", "/monologue/notes.md", undefined, {
-      reason: "simulate legacy wiki missing notes",
-      sourceEntries: ["system:test"],
-    });
+    const wikiDir = path.join(dataDir, "wiki");
+    fs.mkdirSync(path.join(wikiDir, "monologue"), { recursive: true });
+    fs.writeFileSync(
+      path.join(wikiDir, "root.md"),
+      "---\ntitle: Legacy Root\nsummary: Minimal legacy wiki.\n---\n\n## Rules\n- Keep it simple.\n",
+      "utf8",
+    );
     const customRoster =
       "---\ntitle: Custom Roster\nsummary: Keep this untouched.\n---\n\n## Todo\n- Custom item.\n";
-    wiki.applyCommit("upsert", "/monologue/roster.md", customRoster, {
-      reason: "customize roster",
+    fs.writeFileSync(path.join(wikiDir, "monologue", "roster.md"), customRoster, "utf8");
+    const { execFileSync } = await import("node:child_process");
+    execFileSync("git", ["init", "-b", "main"], { cwd: wikiDir, stdio: "ignore" });
+    execFileSync("git", ["add", "-A"], { cwd: wikiDir, stdio: "ignore" });
+    execFileSync(
+      "git",
+      ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "legacy init"],
+      { cwd: wikiDir, stdio: "ignore" },
+    );
+
+    const wiki = new GitWikiStore(wikiDir);
+    // Simulate a node that DID exist in history and was intentionally deleted by the user.
+    wiki.applyCommit(
+      "upsert",
+      "/roles/supervisor.md",
+      "---\ntitle: Supervisor\nsummary: Temp.\n---\n\n## Rules\n- Temp.\n",
+      { reason: "add temp supervisor", sourceEntries: ["system:test"] },
+    );
+    wiki.applyCommit("delete", "/roles/supervisor.md", undefined, {
+      reason: "user deleted supervisor role",
       sourceEntries: ["system:test"],
     });
 
@@ -1177,6 +1192,37 @@ describe("Monologue wake-up recovery, legacy seeding & retired loops", () => {
       expect(daemon.runtime.wiki.readRaw("/roles/worker.md")).not.toBeNull();
       expect(daemon.runtime.wiki.readRaw("/monologue/notes.md")).not.toBeNull();
       expect(daemon.runtime.wiki.readRaw("/monologue/roster.md")).toContain("Custom item.");
+      expect(daemon.runtime.wiki.readRaw("/roles/supervisor.md")).toBeNull();
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  it("omits deleted starter skills from the Monologue wake prompt", async () => {
+    const dataDir = makeTmpDir("pf-mono-skill-del-");
+    const seenPrompts: string[] = [];
+    const capturedTokens = new Map<string, string>();
+    const providers = makeCapturingProviders(capturedTokens, (text) => {
+      seenPrompts.push(text);
+      return "::silent";
+    });
+    const mono = createMonologueExtension({ checkIntervalMs: 60_000 });
+    const daemon = await startTestDaemon({ dataDir, providers, extensions: [mono] });
+    try {
+      daemon.runtime.wiki.applyCommit("delete", "/skills/pitchfork-monologue.md", undefined, {
+        reason: "User deletes monologue skill",
+        sourceEntries: ["system:test"],
+      });
+      daemon.runtime.wiki.applyCommit("delete", "/skills/pitchfork-wiki.md", undefined, {
+        reason: "User deletes wiki skill",
+        sourceEntries: ["system:test"],
+      });
+      const ctrl = monologueControllerFor(daemon.runtime)!;
+      const run = await ctrl.triggerRun({ trigger: "manual", reason: "test-deleted-skills" });
+      expect(run.ok).toBe(true);
+      await expect.poll(() => seenPrompts.length).toBeGreaterThanOrEqual(1);
+      expect(seenPrompts[0]).not.toContain("/skills/pitchfork-monologue.md");
+      expect(seenPrompts[0]).not.toContain("/skills/pitchfork-wiki.md");
     } finally {
       await daemon.close();
     }

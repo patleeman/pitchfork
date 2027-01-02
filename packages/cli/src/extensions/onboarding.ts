@@ -1952,7 +1952,7 @@ export function createOnboardingExtension(
             goal: "Inspect global docs, mined sessions, skills, and active repos to draft initial Tree Wiki proposals.",
             role: "worker",
             prompt,
-            wikiPaths: ["/root.md", "/skills/wiki-maintenance.md"],
+            wikiPaths: ["/root.md"],
           },
         );
         return thread;

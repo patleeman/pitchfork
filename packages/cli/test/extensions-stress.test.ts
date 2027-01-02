@@ -385,6 +385,7 @@ describe("Extensions & Automations adversarial stress suite", () => {
         "pact",
         "pages",
         "provider-retry",
+        "providers",
         "push-notifications",
         "reconciler",
         "routing",

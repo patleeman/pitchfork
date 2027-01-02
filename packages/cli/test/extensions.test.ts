@@ -241,6 +241,7 @@ export default {
         "pact",
         "pages",
         "provider-retry",
+        "providers",
         "push-notifications",
         "reconciler",
         "routing",
@@ -386,7 +387,7 @@ console.log(JSON.stringify({ wikiPaths: tree.entries.map((e) => e.path), forkedI
         wikiPaths: string[];
         forkedId: string;
       };
-      expect(scriptOut.wikiPaths).toContain("/skills/wiki-maintenance.md");
+      expect(scriptOut.wikiPaths).toContain("/root.md");
       expect(scriptOut.forkedId).toMatch(/^thr_/);
 
       // Verify the forked worker thread exists and completed on fkd!
@@ -453,6 +454,7 @@ console.log(JSON.stringify({ wikiPaths: tree.entries.map((e) => e.path), forkedI
         "pact",
         "pages",
         "provider-retry",
+        "providers",
         "push-notifications",
         "reconciler",
         "routing",

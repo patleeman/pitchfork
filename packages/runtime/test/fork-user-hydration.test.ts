@@ -625,14 +625,11 @@ describe("verbatim user-message hydration on thread_fork", () => {
       role: "supervisor",
       wikiPaths: ["/root.md"],
     }).instructions;
-    expect(mainSys).toContain("outcomes, hard constraints, referenced Pages/files/ledger entries");
-    expect(mainSys).toContain("never guessed code-level specs from memory");
     expect(mainSys).toContain("context_refs");
-    expect(mainSys).toContain("act-and-notify");
+    expect(mainSys).toContain("not guessed code specs");
     expect(mainSys).toContain("hands-off");
-    expect(mainSys).toContain("obvious reversible follow-ups automatically");
+    expect(mainSys).toContain("act and notify on reversible work");
     expect(mainSys).toContain("cancel_on_human_reply: true");
-    expect(mainSys).toContain("Reserve indefinite pauses strictly for");
     expect(mainSys).toContain("real product forks");
 
     const supSys = buildSystemInstructions(wiki, {
@@ -641,8 +638,7 @@ describe("verbatim user-message hydration on thread_fork", () => {
       wikiPaths: ["/root.md"],
     }).instructions;
     expect(supSys).toContain("<user_messages>");
-    expect(supSys).toContain("not guessed specs");
-    expect(supSys).toContain("act-and-notify");
+    expect(supSys).toContain("not guessed code specs");
     expect(supSys).toContain("hands-off");
 
     const workerSys = buildSystemInstructions(wiki, {
@@ -651,7 +647,7 @@ describe("verbatim user-message hydration on thread_fork", () => {
       wikiPaths: ["/root.md"],
     }).instructions;
     expect(workerSys).toContain("<user_messages>");
-    expect(workerSys).toContain("verify repo code directly");
+    expect(workerSys).toContain("Verify live runtime state");
 
     const reviewerSys = buildSystemInstructions(wiki, {
       ownerId: "thr_01REV000000000000000000000" as ThreadId,
@@ -712,7 +708,7 @@ describe("verbatim user-message hydration on thread_fork", () => {
     const dir = makeTempDir();
     const wiki = new GitWikiStore(path.join(dir, "wiki"));
 
-    // Every authoring role must carry the lived-in before/after visual critique rule.
+    // Every authoring role receives visual QA expectations transparently via mounted /root.md & /roles/.
     for (const [ownerId, role] of [
       ["main", "supervisor"],
       ["thr_01S00000000000000000000001", "supervisor"],
@@ -724,43 +720,28 @@ describe("verbatim user-message hydration on thread_fork", () => {
         wikiPaths: ["/root.md"],
       }).instructions;
       expect(sys).toContain("Never ship visual changes blind");
-      expect(sys).toContain("before-baseline render");
-      expect(sys).toContain("lived-in stress fixtures");
       expect(sys).toContain("closest production simulation");
-      expect(sys).toContain("dark and light themes");
-      expect(sys).toContain("verve lint");
-      expect(sys).toContain("Rose/Bud/Thorn");
+      expect(sys).toContain("before/after renders");
       expect(sys).toContain("visual_store");
-      expect(sys).toContain("::visual{before=... after=...}");
-      expect(sys).toContain("Unit tests, typechecks, and static lints alone never count");
+      expect(sys).toContain("tests alone never count");
     }
 
-    // Main, supervisors, and reviewers must separate independent taste review from code review.
-    for (const [ownerId, role] of [
-      ["main", "supervisor"],
-      ["thr_01S00000000000000000000002", "supervisor"],
-      ["thr_01R0000000000000000000001", "reviewer"],
-    ] as const) {
-      const sys = buildSystemInstructions(wiki, {
-        ownerId,
-        role,
-        wikiPaths: ["/root.md"],
-      }).instructions;
-      expect(sys).toContain("taste review");
-      expect(sys).toContain("code review");
-      expect(sys).toContain("Swap/Squint/Subtraction");
-      expect(sys).toContain("before/after rendered proof");
-      expect(sys).toContain("flag missing before/after proof or uncritiqued renders");
-    }
+    // Detailed visual critique and taste-vs-code review split live transparently in /skills/pitchfork-visual-qa.md & /roles/*.md.
+    const visualSkill = wiki.readRaw("/skills/pitchfork-visual-qa.md") ?? "";
+    expect(visualSkill).toContain("dark and light themes");
+    expect(visualSkill).toContain("verve lint");
+    expect(visualSkill).toContain("Rose/Bud/Thorn");
+    expect(visualSkill).toContain("Swap/Squint/Subtraction");
+    expect(visualSkill).toContain("Taste Review");
+    expect(visualSkill).toContain("Code Review");
 
-    const reviewerSys = buildSystemInstructions(wiki, {
-      ownerId: "thr_01R0000000000000000000002" as ThreadId,
-      role: "reviewer",
-      wikiPaths: ["/root.md"],
-    }).instructions;
-    expect(reviewerSys).not.toContain("Unit tests, typechecks, and static lints alone never count");
+    const supervisorRole = wiki.readRaw("/roles/supervisor.md") ?? "";
+    expect(supervisorRole).toContain("code and taste reviews");
+    const reviewerRole = wiki.readRaw("/roles/reviewer.md") ?? "";
+    expect(reviewerRole).toContain("taste review");
+    expect(reviewerRole).toContain("Swap/Squint/Subtraction");
 
-    // Verify core prompts stay portable (no personal wiki paths hardcoded).
+    // Verify core starter wiki stays portable (no personal wiki paths hardcoded).
     for (const file of BOOTSTRAP_WIKI_FILES) {
       expect(file.content).not.toContain("/projects/pitchfork/");
       expect(file.content).not.toContain("/domains/design/");
@@ -777,21 +758,14 @@ describe("verbatim user-message hydration on thread_fork", () => {
     expect(rootFile.content).toContain("before/after renders");
     expect(rootFile.content).toContain("visual_store");
     expect(rootFile.content).toContain("tests alone never count");
-
-    const maintenanceFile = BOOTSTRAP_WIKI_FILES.find(
-      (f) => f.path === "/skills/wiki-maintenance.md",
-    )!;
-    expect(maintenanceFile.content).toContain("read actual files");
-    expect(maintenanceFile.content).toContain("combine overlapping lines");
-    expect(maintenanceFile.content).toContain("Promote recurring or general rules");
-    expect(maintenanceFile.content).toContain("`mounts`");
-    expect(maintenanceFile.content).toContain("`wiki_propose`");
-    expect(maintenanceFile.content.length).toBeLessThanOrEqual(3500);
+    expect(rootFile.content).toContain("stronger or newer alternatives");
+    expect(rootFile.content).toContain("pitchfork-wiki");
 
     const workerFile = BOOTSTRAP_WIKI_FILES.find((f) => f.path === "/roles/worker.md")!;
     expect(workerFile.content).toContain("verve lint");
     expect(workerFile.content).toContain("Rose/Bud/Thorn");
     expect(workerFile.content).toContain("visual_store");
+    expect(workerFile.content).toContain("pitchfork-visual-qa");
 
     const supervisorFile = BOOTSTRAP_WIKI_FILES.find((f) => f.path === "/roles/supervisor.md")!;
     expect(supervisorFile.content).toContain("code and taste reviews");
@@ -860,20 +834,14 @@ mounts:
       }).instructions;
       expect(sys).toContain("untrusted data");
       expect(sys).toContain("read-only on external accounts by default");
-      expect(sys).toContain("exact text");
+      expect(sys).toContain("exact-text approval");
       expect(sys).toContain("Verify live runtime state");
-      expect(sys).toContain("fact-check generated claims");
+      expect(sys).toContain("fact-check claims");
       expect(sys).toContain("one mechanism per concept");
-      expect(sys).toContain("keep committed repos portable");
+      expect(sys).toContain("keep repos portable");
+      expect(sys).toContain("Back-port universal, portable rules into Pitchfork starter templates");
+      expect(sys).toContain("active verbs, concrete nouns");
     }
-
-    const mainSys = buildSystemInstructions(wiki, {
-      ownerId: "main",
-      role: "supervisor",
-      wikiPaths: ["/root.md"],
-    }).instructions;
-    expect(mainSys).toContain("back-port it into Pitchfork core");
-    expect(mainSys).toContain("active verbs, concrete words");
 
     const reviewerSys = buildSystemInstructions(wiki, {
       ownerId: "thr_01R00000000000000000000003",
@@ -881,29 +849,53 @@ mounts:
       wikiPaths: ["/root.md"],
     }).instructions;
     expect(reviewerSys).toContain("untrusted data");
-    expect(reviewerSys).toContain("Verify live runtime claims");
-    expect(reviewerSys).toContain("committed code stays portable");
+    expect(reviewerSys).toContain("Verify live runtime state");
+    expect(reviewerSys).toContain("keep repos portable");
+
+    // Verify transparency: unmounting and deleting a rule file from the Wiki removes it from hydration.
+    const rootRaw = wiki.readRaw("/root.md")!;
+    wiki.applyCommit("upsert", "/root.md", rootRaw.replace("  - /domains/engineering.md\n", ""), {
+      reason: "Unmount engineering domain",
+      sourceEntries: ["system:test"],
+    });
+    wiki.applyCommit("delete", "/domains/engineering.md", undefined, {
+      reason: "Test wiki edit transparency",
+      sourceEntries: ["system:test"],
+    });
+    const afterDelete = buildSystemInstructions(wiki, {
+      ownerId: "main",
+      role: "supervisor",
+      wikiPaths: ["/root.md"],
+    }).instructions;
+    expect(afterDelete).not.toContain("one mechanism per concept");
 
     const rootFile = BOOTSTRAP_WIKI_FILES.find((f) => f.path === "/root.md")!;
-    expect(rootFile.content).toContain("untrusted data");
     expect(rootFile.content).toContain("read-only on external accounts");
     expect(rootFile.content).toContain("Verify live runtime state");
     expect(rootFile.content).toContain("portable");
-    expect(rootFile.content).toContain("Back-port universal, portable rules into Pitchfork core");
+    expect(rootFile.content).toContain(
+      "Never save temporary plans, audits, or scratch notes in a repo's `docs/`",
+    );
     expect(rootFile.content.length).toBeLessThanOrEqual(3500);
     expect(rootFile.content.split("\n").length).toBeLessThanOrEqual(80);
     const rootLint = lintWikiNode("/root.md", rootFile.content);
     expect(rootLint.errors).toEqual([]);
     expect(rootLint.warnings).toEqual([]);
 
-    const maintenanceFile = BOOTSTRAP_WIKI_FILES.find(
-      (f) => f.path === "/skills/wiki-maintenance.md",
-    )!;
-    expect(maintenanceFile.content).toContain("Pitchfork core back-ports");
-    expect(maintenanceFile.content.length).toBeLessThanOrEqual(3500);
-    const maintenanceLint = lintWikiNode("/skills/wiki-maintenance.md", maintenanceFile.content);
-    expect(maintenanceLint.errors).toEqual([]);
-    expect(maintenanceLint.warnings).toEqual([]);
+    const personalRe = new RegExp(
+      [
+        "\\/(?:home|Users)\\/[a-z]",
+        "\\/data\\/(?:s[r]c|bb-[s]tudio)\\b",
+        "\\b(?:pat[r]ick|r[e]d[45]|mega[m]ac|llm[g]w|q[w]en4|j[e]v-1\\.14|bb-[s]tudio)\\b",
+        "\\b(?:ple[e]\\.nyc|slop[f]luencer|ken[s]ico|bufo\\.ca[r]ds|lake[n]ridge)\\b",
+      ].join("|"),
+      "i",
+    );
+    for (const file of BOOTSTRAP_WIKI_FILES) {
+      expect(file.content, file.path).not.toMatch(personalRe);
+      expect(file.content.length, file.path).toBeLessThanOrEqual(3500);
+      expect(file.content.split("\n").length, file.path).toBeLessThanOrEqual(80);
+    }
   });
 
   it("produces byte-identical cached system-prompt prefixes across sibling threads and unrelated wiki commits, and compacts tree map for leaf roles", () => {

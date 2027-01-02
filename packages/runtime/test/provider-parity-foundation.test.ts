@@ -69,16 +69,21 @@ describe("Managed skills materializer", () => {
     );
     expect(formatted.content).toContain("# Release Check\n\n## Procedure");
 
-    // 1. Initial sync materializes built-in skills and bootstrap `/skills/wiki-maintenance.md`.
+    // 1. Initial sync materializes all starter wiki skills under /skills/*.md.
     const first = syncWikiSkills(wiki, dir);
     expect(first.changed).toBe(true);
     expect(first.rootDir).not.toBeNull();
     expect(first.skills.map((s) => s.slug)).toEqual([
       "pitchfork",
+      "pitchfork-delegation",
       "pitchfork-extension-authoring",
-      "wiki-maintenance",
+      "pitchfork-main",
+      "pitchfork-monologue",
+      "pitchfork-tools",
+      "pitchfork-visual-qa",
+      "pitchfork-wiki",
     ]);
-    const firstSkillFile = path.join(first.rootDir!, "wiki-maintenance", "SKILL.md");
+    const firstSkillFile = path.join(first.rootDir!, "pitchfork-wiki", "SKILL.md");
     expect(fs.existsSync(firstSkillFile)).toBe(true);
     expect(fs.existsSync(path.join(first.rootDir!, "pitchfork", "SKILL.md"))).toBe(true);
     const stat1 = fs.statSync(firstSkillFile);
@@ -117,11 +122,16 @@ describe("Managed skills materializer", () => {
     expect(third.skills.map((s) => s.slug)).toEqual([
       "alpha-audit",
       "pitchfork",
+      "pitchfork-delegation",
       "pitchfork-extension-authoring",
-      "wiki-maintenance",
+      "pitchfork-main",
+      "pitchfork-monologue",
+      "pitchfork-tools",
+      "pitchfork-visual-qa",
+      "pitchfork-wiki",
     ]);
     expect(fs.existsSync(path.join(third.rootDir!, "alpha-audit", "SKILL.md"))).toBe(true);
-    expect(fs.existsSync(path.join(third.rootDir!, "wiki-maintenance", "SKILL.md"))).toBe(true);
+    expect(fs.existsSync(path.join(third.rootDir!, "pitchfork-wiki", "SKILL.md"))).toBe(true);
     // Stale bundle dir is pruned so old bundles never accumulate.
     expect(fs.existsSync(first.rootDir!)).toBe(false);
 

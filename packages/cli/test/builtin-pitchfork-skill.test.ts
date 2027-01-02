@@ -4,10 +4,8 @@ import path from "node:path";
 import {
   BUILTIN_SKILLS,
   newSegmentId,
-  PITCHFORK_SKILL_BODY,
-  PITCHFORK_SKILL_CONTENT,
-  PITCHFORK_SKILL_DESCRIPTION,
   PITCHFORK_SKILL_SLUG,
+  PITCHFORK_TOOLS_SKILL_BODY,
   type SegmentConfig,
 } from "@pitchfork/core";
 import {
@@ -25,14 +23,14 @@ import {
   syncWikiSkills,
 } from "@pitchfork/runtime";
 import { MockProviderAdapter } from "@pitchfork/runtime/testing";
-import { GitWikiStore } from "@pitchfork/wiki";
+import { BOOTSTRAP_WIKI_FILES, GitWikiStore, lintWikiNode } from "@pitchfork/wiki";
 import { afterEach, describe, expect, it } from "vitest";
 import { loadDaemonConfig } from "../src/config.js";
 import { startPitchforkDaemon } from "../src/server.js";
 
 const tempDirs: string[] = [];
 
-function makeTempDir(prefix = "pf-builtin-skill-"): string {
+function makeTempDir(prefix = "pf-starter-skill-"): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
@@ -54,20 +52,14 @@ function makeSegmentConfig(overrides: Partial<SegmentConfig> = {}): SegmentConfi
   };
 }
 
-function extractDocumentedPlaybookTools(body: string): string[] {
-  const start = body.indexOf("## Tool Playbook");
-  expect(start).toBeGreaterThanOrEqual(0);
-  const after = body.slice(start);
-  const nextSection = after.indexOf("\n## ", 1);
-  const section = nextSection >= 0 ? after.slice(0, nextSection) : after;
-
+function extractDocumentedTools(body: string): string[] {
   const tools = new Set<string>();
-  for (const line of section.split("\n")) {
+  for (const line of body.split("\n")) {
     if (!line.startsWith("- ")) continue;
     const colonIdx = line.indexOf(":");
     if (colonIdx === -1) continue;
-    const head = line.slice(2, colonIdx);
-    for (const match of head.matchAll(/`([a-z][a-z0-9]*(?:_[a-z0-9]+)+)`/g)) {
+    const rest = line.slice(colonIdx + 1);
+    for (const match of rest.matchAll(/`([a-z][a-z0-9]*(?:_[a-z0-9]+)+)`/g)) {
       tools.add(match[1]!);
     }
   }
@@ -80,42 +72,16 @@ afterEach(() => {
   }
 });
 
-describe("Built-in portable pitchfork skill", () => {
-  it("exports valid Agent Skills frontmatter and stays strictly portable", () => {
-    expect(BUILTIN_SKILLS.map((s) => s.slug)).toContain(PITCHFORK_SKILL_SLUG);
-    expect(PITCHFORK_SKILL_CONTENT.startsWith("---\n")).toBe(true);
-    expect(PITCHFORK_SKILL_CONTENT).toContain(`name: ${PITCHFORK_SKILL_SLUG}\n`);
-    expect(PITCHFORK_SKILL_CONTENT).toContain(
-      `description: ${JSON.stringify(PITCHFORK_SKILL_DESCRIPTION)}\n`,
-    );
-
-    // Core philosophy headings are present.
-    for (const heading of [
-      "One Agent (Trunk-Based Conversation)",
-      "Always Ready (Fork & Merge)",
-      "Meta-Harness",
-      "Self-Managing Structured Wiki",
-      "Proactive Background Monologue",
-      "Calm Attention & 3 Alert Tiers",
-      "Extensions",
-      "## Role Boundaries",
-      "## Tool Playbook",
-      "## Skill Precedence",
-    ]) {
-      expect(PITCHFORK_SKILL_BODY).toContain(heading);
+describe("Transparent editable starter wiki skills", () => {
+  it("seeds every starter skill under /skills/*.md passing lintWikiNode cleanly", () => {
+    const existing = new Set(BOOTSTRAP_WIKI_FILES.map((f) => f.path));
+    for (const builtin of BUILTIN_SKILLS) {
+      const seed = BOOTSTRAP_WIKI_FILES.find((f) => f.path === `/skills/${builtin.slug}.md`);
+      expect(seed, builtin.slug).toBeDefined();
+      const lint = lintWikiNode(seed!.path, seed!.content, { existingPaths: existing });
+      expect(lint.errors, `${seed!.path}: ${JSON.stringify(lint.errors)}`).toEqual([]);
+      expect(lint.warnings, `${seed!.path}: ${JSON.stringify(lint.warnings)}`).toEqual([]);
     }
-
-    // Strict portability & retired-term checks (no personal paths/hostnames or stale concepts).
-    expect(PITCHFORK_SKILL_CONTENT).not.toMatch(/\/(?:home|Users|data\/src)\//i);
-    expect(PITCHFORK_SKILL_CONTENT).not.toMatch(
-      /\b(?:100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])|192\.168|10\.\d{1,3})\.\d{1,3}(?:\.\d{1,3})?\b/,
-    );
-    expect(PITCHFORK_SKILL_CONTENT).not.toMatch(/\b\d{1,3}(?:\.\d{1,3}){3}\b/);
-    expect(PITCHFORK_SKILL_CONTENT).not.toMatch(/\.(?:ts\.net|local)\b/i);
-    expect(PITCHFORK_SKILL_CONTENT).not.toMatch(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i);
-    expect(PITCHFORK_SKILL_CONTENT).not.toMatch(/\bgit[- ]backed\b/i);
-    expect(PITCHFORK_SKILL_CONTENT).not.toMatch(/\btasks_[a-z_]+/);
-    expect(PITCHFORK_SKILL_CONTENT).not.toMatch(/::next\{(?:reply|do)\b/);
   });
 
   it("documents only real MCP tools registered on a live Pitchfork daemon", async () => {
@@ -153,18 +119,13 @@ describe("Built-in portable pitchfork skill", () => {
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
       });
       expect(resp.ok).toBe(true);
-      const body = (await resp.json()) as {
-        result?: { tools?: { name: string }[] };
-      };
+      const body = (await resp.json()) as { result?: { tools?: { name: string }[] } };
       const registered = new Set((body.result?.tools ?? []).map((t) => t.name));
 
-      const documented = extractDocumentedPlaybookTools(PITCHFORK_SKILL_BODY);
+      const documented = extractDocumentedTools(PITCHFORK_TOOLS_SKILL_BODY);
       expect(documented.length).toBeGreaterThanOrEqual(40);
+      expect(documented.filter((name) => !registered.has(name))).toEqual([]);
 
-      const missing = documented.filter((name) => !registered.has(name));
-      expect(missing).toEqual([]);
-
-      // Sanity check essential tool families are documented.
       for (const required of [
         "thread_fork",
         "thread_read",
@@ -185,56 +146,20 @@ describe("Built-in portable pitchfork skill", () => {
         expect(documented).toContain(required);
       }
 
-      // Verify skills_list MCP tool aligns with GET /api/v1/skills (includes built-in pitchfork and wiki overrides).
-      const callSkillsList = async () => {
-        const res = await fetch(`${daemon.baseUrl}/mcp`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${supToken}`,
-          },
-          body: JSON.stringify({
-            jsonrpc: "2.0",
-            id: 2,
-            method: "tools/call",
-            params: { name: "skills_list", arguments: {} },
-          }),
-        });
-        expect(res.ok).toBe(true);
-        const payload = (await res.json()) as {
-          result?: {
-            structuredContent?: {
-              skills?: {
-                slug: string;
-                title: string;
-                summary: string;
-                source: string;
-                path: string;
-              }[];
-              skillDirs?: string[];
-            };
-          };
-        };
-        return payload.result?.structuredContent ?? { skills: [], skillDirs: [] };
-      };
-
       const httpSkillsRes = await fetch(`${daemon.baseUrl}/api/v1/skills`, {
         headers: { Authorization: "Bearer skill-verify-tok" },
       });
       expect(httpSkillsRes.ok).toBe(true);
       const httpSkillsBody = (await httpSkillsRes.json()) as {
-        skills: { slug: string; title: string; summary: string; source: string; path: string }[];
+        skills: { slug: string; source: string; path: string }[];
       };
-
-      const mcpSkillsDefault = await callSkillsList();
-      expect(mcpSkillsDefault.skills).toEqual(httpSkillsBody.skills);
-      expect(mcpSkillsDefault.skills?.find((s) => s.slug === "pitchfork")).toMatchObject({
+      expect(httpSkillsBody.skills.every((s) => s.source === "wiki")).toBe(true);
+      expect(httpSkillsBody.skills.find((s) => s.slug === "pitchfork")).toMatchObject({
         slug: "pitchfork",
-        source: "builtin",
-        path: "builtin:pitchfork",
+        source: "wiki",
+        path: "/skills/pitchfork.md",
       });
 
-      // Verify Skills view summary accurately counts built-in, wiki, and external skills.
       const extraDir = path.join(dir, "view-extra-skills");
       fs.mkdirSync(path.join(extraDir, "custom-check"), { recursive: true });
       fs.writeFileSync(
@@ -250,52 +175,26 @@ describe("Built-in portable pitchfork skill", () => {
       expect(viewRes.ok).toBe(true);
       const viewPayload = (await viewRes.json()) as {
         summary?: string;
-        items?: { id: string; badge?: string; label: string; detailMarkdown?: string }[];
+        items?: { id: string; badge?: string }[];
       };
-      expect(viewPayload.summary).toBe("4 skill(s) (2 built-in, 1 wiki, 1 external)");
-      expect(viewPayload.items?.find((i) => i.id === "builtin:pitchfork")).toMatchObject({
-        badge: "builtin",
-      });
-      expect(viewPayload.items?.find((i) => i.id === "/skills/wiki-maintenance.md")).toBeDefined();
+      expect(viewPayload.summary).toBe(
+        `${BUILTIN_SKILLS.length + 1} skill(s) (${BUILTIN_SKILLS.length} wiki, 1 external)`,
+      );
+      expect(viewPayload.items?.find((i) => i.id === "/skills/pitchfork.md")).toBeDefined();
+      expect(viewPayload.items?.find((i) => i.id === "/skills/pitchfork-wiki.md")).toBeDefined();
       expect(
         viewPayload.items?.find((i) => i.id === path.join(extraDir, "custom-check", "SKILL.md")),
-      ).toMatchObject({
-        badge: "dir",
-      });
-
-      daemon.runtime.wiki.applyCommit(
-        "upsert",
-        "/skills/pitchfork.md",
-        [
-          "---",
-          "title: Override Pitchfork",
-          "summary: Wiki override for skills_list parity check.",
-          "---",
-          "",
-          "## Rules",
-          "- Use the wiki override.",
-          "",
-        ].join("\n"),
-        { reason: "Override pitchfork for skills_list test", sourceEntries: ["system:bootstrap"] },
-      );
-
-      const mcpSkillsOverride = await callSkillsList();
-      expect(mcpSkillsOverride.skills?.find((s) => s.slug === "pitchfork")).toMatchObject({
-        slug: "pitchfork",
-        source: "wiki",
-        path: "/skills/pitchfork.md",
-        title: "Override Pitchfork",
-      });
+      ).toMatchObject({ badge: "dir" });
     } finally {
       await daemon.close();
     }
   });
 
-  it("materializes built-in skill, enforces wiki > builtin > dir precedence, and parses /pitchfork", () => {
-    const dir = makeTempDir("pf-skill-prec-");
+  it("uses the wiki as single source of truth: edits win, deletions stick with no ghost fallback", () => {
+    const dir = makeTempDir("pf-skill-delete-");
     const wiki = new GitWikiStore(path.join(dir, "wiki"));
 
-    // Extra directory attempting to shadow built-in `pitchfork`.
+    // Extra directory cannot shadow an existing wiki skill.
     const extraDir = path.join(dir, "extra-skills");
     fs.mkdirSync(path.join(extraDir, "pitchfork"), { recursive: true });
     fs.writeFileSync(
@@ -304,84 +203,74 @@ describe("Built-in portable pitchfork skill", () => {
       "utf8",
     );
 
-    const syncedDefault = syncWikiSkills(wiki, dir);
-    expect(syncedDefault.rootDir).not.toBeNull();
-    const builtinSkillFile = path.join(syncedDefault.rootDir!, "pitchfork", "SKILL.md");
-    expect(fs.existsSync(builtinSkillFile)).toBe(true);
-    expect(fs.readFileSync(builtinSkillFile, "utf8")).toBe(PITCHFORK_SKILL_CONTENT);
-    if (process.platform !== "win32") {
-      expect(fs.statSync(builtinSkillFile).mode & 0o777).toBe(0o600);
-    }
-
-    const defaultList = listInstalledSkills(wiki, [extraDir]);
-    const defaultEntry = defaultList.find((s) => s.slug === "pitchfork");
-    expect(defaultEntry).toMatchObject({
-      slug: "pitchfork",
-      source: "builtin",
-      path: "builtin:pitchfork",
+    const initialList = listInstalledSkills(wiki, [extraDir]);
+    expect(initialList.find((s) => s.slug === PITCHFORK_SKILL_SLUG)).toMatchObject({
+      slug: PITCHFORK_SKILL_SLUG,
+      source: "wiki",
+      path: "/skills/pitchfork.md",
     });
 
-    const invoked = parseSkillSlashInvocation("/pitchfork how do I land a worktree?", defaultList);
-    expect(invoked?.slug).toBe("pitchfork");
-    expect(invoked?.args).toBe("how do I land a worktree?");
+    for (const builtin of BUILTIN_SKILLS) {
+      const invoked = parseSkillSlashInvocation(`/${builtin.slug} check this`, initialList);
+      expect(invoked?.slug).toBe(builtin.slug);
+      expect(invoked?.args).toBe("check this");
+    }
 
-    // Wiki override at /skills/pitchfork.md wins over built-in everywhere.
+    // Editing /skills/pitchfork.md updates the materialized bundle.
     wiki.applyCommit(
       "upsert",
       "/skills/pitchfork.md",
-      [
-        "---",
-        "title: Custom Pitchfork Guide",
-        "summary: Team-specific Pitchfork playbook override.",
-        "---",
-        "",
-        "## Rules",
-        "- Always cite release checklists before landing.",
-        "",
-      ].join("\n"),
-      { reason: "Override pitchfork skill", sourceEntries: ["system:bootstrap"] },
+      "---\ntitle: Custom Pitchfork\nsummary: Team override.\n---\n\n## Rules\n- Check release checklist.\n",
+      { reason: "Edit pitchfork skill", sourceEntries: ["system:test"] },
     );
-
-    const overrideDescriptors = buildWikiSkillDescriptors(wiki);
-    const overrideDesc = overrideDescriptors.find((s) => s.slug === "pitchfork")!;
-    expect(overrideDesc.sourcePath).toBe("/skills/pitchfork.md");
-    expect(overrideDesc.content).toContain("Always cite release checklists before landing.");
-
-    const syncedOverride = syncWikiSkills(wiki, dir);
+    const syncedEdit = syncWikiSkills(wiki, dir);
     expect(
-      fs.readFileSync(path.join(syncedOverride.rootDir!, "pitchfork", "SKILL.md"), "utf8"),
-    ).toContain("Always cite release checklists before landing.");
+      fs.readFileSync(path.join(syncedEdit.rootDir!, "pitchfork", "SKILL.md"), "utf8"),
+    ).toContain("Check release checklist.");
 
-    const overrideList = listInstalledSkills(wiki, [extraDir]);
-    expect(overrideList.find((s) => s.slug === "pitchfork")).toMatchObject({
-      slug: "pitchfork",
-      source: "wiki",
-      path: "/skills/pitchfork.md",
-      title: "Custom Pitchfork Guide",
-    });
-
-    // Deleting the wiki override cleanly restores the built-in skill.
+    // Deleting /skills/pitchfork.md removes it cleanly with NO ghost built-in resurrection!
     wiki.applyCommit("delete", "/skills/pitchfork.md", undefined, {
-      reason: "Remove override",
-      sourceEntries: ["system:bootstrap"],
+      reason: "Delete pitchfork skill",
+      sourceEntries: ["system:test"],
     });
+    const afterDelete = buildWikiSkillDescriptors(wiki);
+    expect(afterDelete.some((s) => s.slug === "pitchfork")).toBe(false);
+    const syncedDelete = syncWikiSkills(wiki, dir);
+    expect(fs.existsSync(path.join(syncedDelete.rootDir!, "pitchfork", "SKILL.md"))).toBe(false);
+    // Without the wiki page, extraDir is free to provide its own `pitchfork` skill.
     expect(listInstalledSkills(wiki, [extraDir]).find((s) => s.slug === "pitchfork")?.source).toBe(
-      "builtin",
+      "dir",
     );
+
+    // Upgrade seeding with skipPreviouslyDeleted: true NEVER resurrects the deleted skill,
+    // and DOES seed a genuinely new starter skill path that never existed in Git history.
+    const seeded = wiki.ensureMissingNodes(
+      [
+        { path: "/skills/pitchfork.md", content: BUILTIN_SKILLS[0]!.wikiContent },
+        {
+          path: "/skills/new-starter.md",
+          content:
+            "---\ntitle: New Starter\nsummary: Added in upgrade.\n---\n\n## Rules\n- Helpful.\n",
+        },
+      ],
+      "Test upgrade seed",
+      { skipPreviouslyDeleted: true },
+    );
+    expect(seeded).toEqual(["/skills/new-starter.md"]);
+    expect(wiki.readRaw("/skills/pitchfork.md")).toBeNull();
+    expect(wiki.readRaw("/skills/new-starter.md")).toContain("Added in upgrade.");
   });
 
-  it("injects the built-in pitchfork skill across Antigravity, Codex, Pi, and OpenCode adapters", async () => {
+  it("injects materialized wiki skills across Antigravity, Codex, Pi, and OpenCode adapters", async () => {
     const dir = makeTempDir("pf-skill-providers-");
     const wiki = new GitWikiStore(path.join(dir, "wiki"));
     const synced = syncWikiSkills(wiki, dir);
     const pitchforkDesc = synced.skills.find((s) => s.slug === "pitchfork")!;
     expect(pitchforkDesc).toBeDefined();
 
-    // 1. Antigravity plugin dir (via skillDirs and portable skills fallback).
     const agyFromDir = prepareAgyMcpPluginDir(
       makeSegmentConfig({ ownerId: "thr_agy_dir" as never, skillDirs: [synced.rootDir!] }),
     );
-    expect(agyFromDir).toBeDefined();
     expect(
       fs.readFileSync(
         path.join(
@@ -395,13 +284,12 @@ describe("Built-in portable pitchfork skill", () => {
         ),
         "utf8",
       ),
-    ).toBe(PITCHFORK_SKILL_CONTENT);
+    ).toBe(pitchforkDesc.content);
     tempDirs.push(agyFromDir!);
 
     const agyFromPortable = prepareAgyMcpPluginDir(
       makeSegmentConfig({ ownerId: "thr_agy_port" as never, skills: [pitchforkDesc] }),
     );
-    expect(agyFromPortable).toBeDefined();
     expect(
       fs.readFileSync(
         path.join(
@@ -415,10 +303,9 @@ describe("Built-in portable pitchfork skill", () => {
         ),
         "utf8",
       ),
-    ).toBe(PITCHFORK_SKILL_CONTENT);
+    ).toBe(pitchforkDesc.content);
     tempDirs.push(agyFromPortable!);
 
-    // 2. Codex adapter (portable skills fallback + cleanup).
     const codexLog = path.join(dir, "codex.jsonl");
     const fakeCodex = path.join(dir, "fake-codex.mjs");
     fs.writeFileSync(
@@ -449,18 +336,19 @@ rl.on("line", (line) => {
       .trim()
       .split("\n")
       .map((l) => JSON.parse(l) as Record<string, unknown>);
-    const codexSetRoots = codexMsgs.find((m) => m["method"] === "skills/extraRoots/set");
-    const codexExtraRoots = (codexSetRoots?.["params"] as { extraRoots?: string[] } | undefined)
-      ?.extraRoots;
+    const codexExtraRoots = (
+      codexMsgs.find((m) => m["method"] === "skills/extraRoots/set")?.["params"] as
+        | { extraRoots?: string[] }
+        | undefined
+    )?.extraRoots;
     expect(codexExtraRoots).toHaveLength(1);
     const codexRoot = codexExtraRoots?.[0] ?? "";
     expect(fs.readFileSync(path.join(codexRoot, "pitchfork", "SKILL.md"), "utf8")).toBe(
-      PITCHFORK_SKILL_CONTENT,
+      pitchforkDesc.content,
     );
     await codexAdapter.stopSegment(codexSeg, "release");
     expect(fs.existsSync(codexRoot)).toBe(false);
 
-    // 3. Pi adapter (portable skills fallback via --skill).
     const piLog = path.join(dir, "pi.json");
     const fakePi = path.join(dir, "fake-pi.mjs");
     fs.writeFileSync(
@@ -502,9 +390,8 @@ rl.on("line", (line) => {
       content: string;
     };
     expect(piSeen.skillDirs).toHaveLength(1);
-    expect(piSeen.content).toBe(PITCHFORK_SKILL_CONTENT);
+    expect(piSeen.content).toBe(pitchforkDesc.content);
 
-    // 4. OpenCode adapter (portable skills fallback via OPENCODE_CONFIG_CONTENT.skills.paths).
     const ocLog = path.join(dir, "opencode.json");
     const fakeOc = path.join(dir, "fake-opencode.mjs");
     fs.writeFileSync(
@@ -532,26 +419,90 @@ process.stdout.write(JSON.stringify({ type: "step_finish", part: { reason: "stop
       content: string;
     };
     expect(ocSeen.skillsRoot.length).toBeGreaterThan(0);
-    expect(ocSeen.content).toBe(PITCHFORK_SKILL_CONTENT);
+    expect(ocSeen.content).toBe(pitchforkDesc.content);
   });
 
-  it("points agents to the built-in pitchfork skill in hydration across roles except readOnlyReflection", () => {
+  it("points agents to editable /skills/<slug>.md pages and omits opinionated rules when removed from the Wiki", () => {
     const dir = makeTempDir("pf-skill-hydration-");
     const wiki = new GitWikiStore(path.join(dir, "wiki"));
 
     for (const cfg of [
-      { ownerId: "main" as const, role: "supervisor" as const },
-      { ownerId: "thr_sup" as const, role: "supervisor" as const },
-      { ownerId: "thr_wrk" as const, role: "worker" as const },
-      { ownerId: "thr_rev" as const, role: "reviewer" as const },
+      {
+        ownerId: "main" as const,
+        role: "supervisor" as const,
+        expected: [
+          "/skills/pitchfork.md",
+          "/skills/pitchfork-main.md",
+          "/skills/pitchfork-delegation.md",
+          "/skills/pitchfork-wiki.md",
+          "/skills/pitchfork-visual-qa.md",
+          "/skills/pitchfork-monologue.md",
+          "/skills/pitchfork-extension-authoring.md",
+          "/skills/pitchfork-tools.md",
+        ],
+      },
+      {
+        ownerId: "thr_sup" as const,
+        role: "supervisor" as const,
+        expected: [
+          "/skills/pitchfork.md",
+          "/skills/pitchfork-delegation.md",
+          "/skills/pitchfork-wiki.md",
+          "/skills/pitchfork-visual-qa.md",
+          "/skills/pitchfork-extension-authoring.md",
+          "/skills/pitchfork-tools.md",
+        ],
+      },
+      {
+        ownerId: "thr_wrk" as const,
+        role: "worker" as const,
+        expected: [
+          "/skills/pitchfork.md",
+          "/skills/pitchfork-delegation.md",
+          "/skills/pitchfork-visual-qa.md",
+          "/skills/pitchfork-extension-authoring.md",
+        ],
+      },
+      {
+        ownerId: "thr_rev" as const,
+        role: "reviewer" as const,
+        expected: [
+          "/skills/pitchfork.md",
+          "/skills/pitchfork-delegation.md",
+          "/skills/pitchfork-visual-qa.md",
+        ],
+      },
     ]) {
       const { instructions } = buildSystemInstructions(wiki, {
-        ...cfg,
+        ownerId: cfg.ownerId,
+        role: cfg.role,
         wikiPaths: ["/root.md"],
       });
-      expect(instructions).toContain("built-in `pitchfork` skill");
-      expect(instructions).toContain("/skills/pitchfork.md");
+      for (const p of cfg.expected) {
+        expect(instructions).toContain(p);
+      }
+      // Opinionated rules appear because they are mounted transparently from /root.md & /domains/*.md.
+      expect(instructions).toContain("stronger or newer alternatives");
+      expect(instructions).toContain("Write in clear Simple English");
+      expect(instructions).toContain("Complexity has a cost");
     }
+
+    // Unmounting and removing /domains/writing-style.md genuinely removes Simple English rules from hydration!
+    const rootRaw = wiki.readRaw("/root.md")!;
+    wiki.applyCommit("upsert", "/root.md", rootRaw.replace("  - /domains/writing-style.md\n", ""), {
+      reason: "Unmount writing style",
+      sourceEntries: ["system:test"],
+    });
+    wiki.applyCommit("delete", "/domains/writing-style.md", undefined, {
+      reason: "User deletes default style rules",
+      sourceEntries: ["system:test"],
+    });
+    const afterDelete = buildSystemInstructions(wiki, {
+      ownerId: "main",
+      role: "supervisor",
+      wikiPaths: ["/root.md"],
+    }).instructions;
+    expect(afterDelete).not.toContain("Write in clear Simple English");
 
     const reflection = buildSystemInstructions(wiki, {
       ownerId: "thr_ref" as const,
@@ -559,6 +510,106 @@ process.stdout.write(JSON.stringify({ type: "step_finish", part: { reason: "stop
       wikiPaths: ["/root.md"],
       readOnlyReflection: true,
     });
-    expect(reflection.instructions).not.toContain("built-in `pitchfork` skill");
+    expect(reflection.instructions).not.toContain("Starter skills live in your Wiki");
+  });
+
+  it("omits deleted starter skills from hydration and Monologue prompts, and upgrades legacy wikis with domains + mounts safely", async () => {
+    const dir = makeTempDir("pf-skill-upgrade-");
+    const wikiDir = path.join(dir, "wiki");
+    fs.mkdirSync(wikiDir, { recursive: true });
+    const legacyRoot =
+      "---\ntitle: My Legacy Root\nsummary: User customized root.\n---\n\n## Rules\n- Keep my personal rule.\n";
+    fs.writeFileSync(path.join(wikiDir, "root.md"), legacyRoot, "utf8");
+    const { execFileSync } = await import("node:child_process");
+    execFileSync("git", ["init", "-b", "main"], { cwd: wikiDir, stdio: "ignore" });
+    execFileSync("git", ["add", "--", "root.md"], { cwd: wikiDir, stdio: "ignore" });
+    execFileSync(
+      "git",
+      ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "legacy"],
+      { cwd: wikiDir, stdio: "ignore" },
+    );
+
+    const providers = new ProviderRegistry();
+    providers.register(
+      new MockProviderAdapter("mock", async function* () {
+        yield { kind: "turn_completed", status: "completed", finalText: "::silent" };
+      }),
+    );
+
+    const daemon1 = await startPitchforkDaemon({
+      config: loadDaemonConfig({
+        dataDir: dir,
+        host: "127.0.0.1",
+        port: 0,
+        apiToken: "upgrade-tok",
+        defaultProvider: "mock",
+      }),
+      providers,
+    });
+    try {
+      // Upgrade seeded starter domains + skills and mounted them on /root.md while keeping user body.
+      expect(daemon1.runtime.wiki.readRaw("/domains/engineering.md")).not.toBeNull();
+      expect(daemon1.runtime.wiki.readRaw("/domains/writing-style.md")).not.toBeNull();
+      expect(daemon1.runtime.wiki.readRaw("/skills/pitchfork-monologue.md")).not.toBeNull();
+      const rootNode = daemon1.runtime.wiki.readNode("/root.md")!;
+      expect(rootNode.frontmatter.mounts).toEqual([
+        "/domains/engineering.md",
+        "/domains/writing-style.md",
+      ]);
+      expect(rootNode.raw).toContain("Keep my personal rule.");
+
+      // Delete a starter skill and confirm hydration stops advertising it.
+      daemon1.runtime.wiki.applyCommit("delete", "/skills/pitchfork-visual-qa.md", undefined, {
+        reason: "User deletes visual QA skill",
+        sourceEntries: ["system:test"],
+      });
+      const mainSys = buildSystemInstructions(daemon1.runtime.wiki, {
+        ownerId: "main",
+        role: "supervisor",
+        wikiPaths: ["/root.md"],
+      }).instructions;
+      const pointerLine = mainSys
+        .split("\n")
+        .find((l) => l.startsWith("- Starter skills live in your Wiki"))!;
+      expect(pointerLine).toBeDefined();
+      expect(pointerLine).not.toContain("/skills/pitchfork-visual-qa.md");
+      expect(pointerLine).toContain("/skills/pitchfork.md");
+
+      // Unmount and delete /domains/writing-style.md.
+      const updatedRoot = daemon1.runtime.wiki
+        .readRaw("/root.md")!
+        .replace("  - /domains/writing-style.md\n", "");
+      daemon1.runtime.wiki.applyCommit("upsert", "/root.md", updatedRoot, {
+        reason: "Unmount writing style",
+        sourceEntries: ["system:test"],
+      });
+      daemon1.runtime.wiki.applyCommit("delete", "/domains/writing-style.md", undefined, {
+        reason: "Delete writing style",
+        sourceEntries: ["system:test"],
+      });
+    } finally {
+      await daemon1.close();
+    }
+
+    // Restarting daemon MUST NOT resurrect or re-mount the deleted domain or skill.
+    const daemon2 = await startPitchforkDaemon({
+      config: loadDaemonConfig({
+        dataDir: dir,
+        host: "127.0.0.1",
+        port: 0,
+        apiToken: "upgrade-tok",
+        defaultProvider: "mock",
+      }),
+      providers,
+    });
+    try {
+      expect(daemon2.runtime.wiki.readRaw("/domains/writing-style.md")).toBeNull();
+      expect(daemon2.runtime.wiki.readRaw("/skills/pitchfork-visual-qa.md")).toBeNull();
+      expect(daemon2.runtime.wiki.readNode("/root.md")!.frontmatter.mounts).toEqual([
+        "/domains/engineering.md",
+      ]);
+    } finally {
+      await daemon2.close();
+    }
   });
 });

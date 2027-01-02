@@ -39,7 +39,16 @@ describe("@pitchfork/wiki", () => {
       "/roles/reviewer.md",
       "/roles/supervisor.md",
       "/roles/worker.md",
-      "/skills/wiki-maintenance.md",
+      "/domains/engineering.md",
+      "/domains/writing-style.md",
+      "/skills/pitchfork-delegation.md",
+      "/skills/pitchfork-extension-authoring.md",
+      "/skills/pitchfork-main.md",
+      "/skills/pitchfork-monologue.md",
+      "/skills/pitchfork-tools.md",
+      "/skills/pitchfork-visual-qa.md",
+      "/skills/pitchfork-wiki.md",
+      "/skills/pitchfork.md",
       "/monologue/notes.md",
       "/monologue/roster.md",
     ]);
@@ -53,7 +62,7 @@ describe("@pitchfork/wiki", () => {
 
     const treeMap = wiki.formatTreeMap();
     expect(treeMap).toContain("/root.md");
-    expect(treeMap).toContain("/skills/wiki-maintenance.md");
+    expect(treeMap).toContain("/roles/supervisor.md");
     expect(treeMap).not.toContain("verified");
   });
 
@@ -173,6 +182,8 @@ involvement: hands-off
     const bundle = wiki.composeMountedNodes(["/projects/pitchfork/deploy.md"]);
     expect(bundle.nodes.map((n) => n.path)).toEqual([
       "/root.md",
+      "/domains/engineering.md",
+      "/domains/writing-style.md",
       "/projects/pitchfork/index.md",
       "/projects/pitchfork/deploy.md",
     ]);
@@ -686,6 +697,8 @@ summary: Child page inheriting ancestor project mounts.
 
     const expectedPaths = [
       "/root.md",
+      "/domains/engineering.md",
+      "/domains/writing-style.md",
       "/domains/ui/index.md",
       "/domains/writing/index.md",
       "/domains/ui/layout.md",
@@ -1078,5 +1091,141 @@ mounts:
     expect(paths).toContain("/big/good.md");
     expect(paths).not.toContain("/big/Bad.md");
     expect(paths).toContain("/projects/glob-safe/index.md");
+  });
+
+  it("preserves pre-existing files in uninitialized or unborn wiki directories without overwriting", () => {
+    // 1. Populated non-Git directory
+    const nonGitDir = makeTempDir();
+    const customRoot =
+      "---\ntitle: User Root\nsummary: Do not overwrite me.\n---\n\n## Rules\n- Keep my rules.\n";
+    fs.writeFileSync(path.join(nonGitDir, "root.md"), customRoot, "utf8");
+    const nonGitWiki = new GitWikiStore(nonGitDir);
+    expect(nonGitWiki.readRaw("/root.md")).toBe(customRoot);
+    // Missing starter nodes were still seeded cleanly alongside the untouched user file.
+    expect(nonGitWiki.readRaw("/roles/worker.md")).not.toBeNull();
+
+    // 2. Unborn Git repo (git init with zero commits and pre-existing root.md)
+    const unbornDir = makeTempDir();
+    execFileSync("git", ["init", "-b", "main"], { cwd: unbornDir, stdio: "ignore" });
+    fs.writeFileSync(path.join(unbornDir, "root.md"), customRoot, "utf8");
+    const unbornWiki = new GitWikiStore(unbornDir);
+    expect(unbornWiki.readRaw("/root.md")).toBe(customRoot);
+    expect(unbornWiki.readRaw("/roles/worker.md")).not.toBeNull();
+
+    // 3. Existing repo with commits whose HEAD is broken/corrupt MUST throw instead of bootstrapping
+    const corruptDir = makeTempDir();
+    const initial = new GitWikiStore(corruptDir);
+    const beforeHead = execFileSync("git", ["rev-parse", "refs/heads/main"], {
+      cwd: corruptDir,
+      encoding: "utf8",
+    }).trim();
+    expect(beforeHead).toMatch(/^[0-9a-f]{40}$/);
+    // Point HEAD to a nonexistent branch while refs/heads/main still holds commits.
+    fs.writeFileSync(path.join(corruptDir, ".git", "HEAD"), "ref: refs/heads/missing-head\n");
+    expect(() => new GitWikiStore(corruptDir)).toThrow();
+    // Corrupt HEAD directly with garbage bytes.
+    fs.writeFileSync(path.join(corruptDir, ".git", "HEAD"), "not-a-valid-ref\n");
+    expect(() => new GitWikiStore(corruptDir)).toThrow();
+    expect(initial.repoDir).toBe(path.resolve(corruptDir));
+  });
+
+  it("commits strictly seeded paths in ensureMissingNodes and ensureRootMounts without touching unrelated staged files", () => {
+    const dir = makeTempDir();
+    const wiki = new GitWikiStore(path.join(dir, "wiki"));
+
+    // Stage an unrelated user file in the Git index before calling upgrade helpers.
+    const stagedRel = "projects/user-wip.md";
+    const stagedAbs = path.join(wiki.repoDir, stagedRel);
+    fs.mkdirSync(path.dirname(stagedAbs), { recursive: true });
+    fs.writeFileSync(
+      stagedAbs,
+      "---\ntitle: WIP\nsummary: Uncommitted work.\n---\n\n## Rules\n- Draft.\n",
+      "utf8",
+    );
+    execFileSync("git", ["add", "--", stagedRel], { cwd: wiki.repoDir, stdio: "ignore" });
+
+    const created = wiki.ensureMissingNodes(
+      [
+        {
+          path: "/domains/extra.md",
+          content: "---\ntitle: Extra\nsummary: Extra domain.\n---\n\n## Rules\n- Keep.\n",
+        },
+      ],
+      "Seed extra domain",
+      { skipPreviouslyDeleted: true },
+    );
+    expect(created).toEqual(["/domains/extra.md"]);
+    const lastFiles = execFileSync("git", ["show", "--name-only", "--pretty=", "HEAD"], {
+      cwd: wiki.repoDir,
+      encoding: "utf8",
+    })
+      .trim()
+      .split("\n");
+    expect(lastFiles).toEqual(["domains/extra.md"]);
+
+    const mounted = wiki.ensureRootMounts(["/domains/extra.md"], "Mount extra domain");
+    expect(mounted).toBe(true);
+    const mountFiles = execFileSync("git", ["show", "--name-only", "--pretty=", "HEAD"], {
+      cwd: wiki.repoDir,
+      encoding: "utf8",
+    })
+      .trim()
+      .split("\n");
+    expect(mountFiles).toEqual(["root.md"]);
+
+    // Unrelated staged file MUST still be staged and uncommitted!
+    const stagedAfter = execFileSync("git", ["diff", "--cached", "--name-only"], {
+      cwd: wiki.repoDir,
+      encoding: "utf8",
+    }).trim();
+    expect(stagedAfter).toBe(stagedRel);
+  });
+
+  it("ensureRootMounts handles missing, block, inline, and glob mounts safely", () => {
+    const dir = makeTempDir();
+    const wiki = new GitWikiStore(path.join(dir, "wiki"));
+    wiki.applyCommit(
+      "upsert",
+      "/domains/one.md",
+      "---\ntitle: One\nsummary: One.\n---\n\n## Rules\n- One.\n",
+      { reason: "Add one", sourceEntries: ["system:test"] },
+    );
+    wiki.applyCommit(
+      "upsert",
+      "/domains/two.md",
+      "---\ntitle: Two\nsummary: Two.\n---\n\n## Rules\n- Two.\n",
+      { reason: "Add two", sourceEntries: ["system:test"] },
+    );
+
+    // Inline mounts list
+    wiki.applyCommit(
+      "upsert",
+      "/root.md",
+      "---\ntitle: Root\nsummary: Custom.\nmounts: [/domains/one.md]\n---\n\n## Rules\n- Custom body.\n",
+      { reason: "Inline mounts", sourceEntries: ["system:test"] },
+    );
+    expect(wiki.ensureRootMounts(["/domains/one.md", "/domains/two.md"])).toBe(true);
+    const rootAfter = wiki.readNode("/root.md")!;
+    expect(rootAfter.frontmatter.mounts).toEqual(["/domains/one.md", "/domains/two.md"]);
+    expect(rootAfter.raw).toContain("Custom body.");
+
+    // Glob mount already covers new domain -> no-op
+    wiki.applyCommit(
+      "upsert",
+      "/root.md",
+      "---\ntitle: Root\nsummary: Custom.\nmounts:\n  - /domains/*\n---\n\n## Rules\n- Custom body.\n",
+      { reason: "Glob mount", sourceEntries: ["system:test"] },
+    );
+    expect(wiki.ensureRootMounts(["/domains/one.md"])).toBe(false);
+
+    // No mounts key yet
+    wiki.applyCommit(
+      "upsert",
+      "/root.md",
+      "---\ntitle: Root\nsummary: Custom.\n---\n\n## Rules\n- Custom body.\n",
+      { reason: "No mounts", sourceEntries: ["system:test"] },
+    );
+    expect(wiki.ensureRootMounts(["/domains/one.md"])).toBe(true);
+    expect(wiki.readNode("/root.md")!.frontmatter.mounts).toEqual(["/domains/one.md"]);
   });
 });

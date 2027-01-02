@@ -90,7 +90,7 @@ const TREE_CACHE_TTL_MS = 500;
 
 /**
  * Tier C Git-backed Tree Wiki store (`<dataDir>/wiki`).
- * Auto-initializes with the bootstrap seed (`/root.md`, `/skills/wiki-maintenance.md`, `/monologue/`).
+ * Auto-initializes with the bootstrap seed (`/root.md`, `/domains/`, `/roles/`, `/skills/`, `/monologue/`).
  */
 export class GitWikiStore {
   readonly #repoDir: string;
@@ -556,17 +556,124 @@ export class GitWikiStore {
 
     const hasCommit = this.#hasCommits();
     if (!hasCommit) {
+      const createdRelPaths: string[] = [];
       for (const file of BOOTSTRAP_WIKI_FILES) {
-        const abs = this.#absPath(file.path);
+        const normalized = normalizeWikiPath(file.path);
+        const abs = this.#absPath(normalized);
         fs.mkdirSync(path.dirname(abs), { recursive: true });
-        fs.writeFileSync(abs, file.content, "utf8");
+        try {
+          fs.writeFileSync(abs, file.content, { encoding: "utf8", flag: "wx" });
+          createdRelPaths.push(normalized.slice(1));
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") {
+            throw err;
+          }
+        }
       }
-      this.#git(["add", "-A"]);
+      if (createdRelPaths.length > 0) {
+        this.#git(["add", "--", ...createdRelPaths]);
+        this.#git(
+          [
+            "commit",
+            "-m",
+            "bootstrap: seed initial wiki (/root.md, /domains/, /roles/, /skills/, /monologue/)\n\nSources: system:bootstrap",
+            "--",
+            ...createdRelPaths,
+          ],
+          {
+            authorName: "Pitchfork Bootstrap",
+            authorEmail: "bootstrap@pitchfork.local",
+          },
+        );
+      }
+    }
+  }
+
+  /**
+   * Appends missing mount paths to `/root.md`'s YAML `mounts:` list while preserving
+   * all user edits, existing mounts, and body content. Uses a path-scoped commit so
+   * unrelated staged files are never swept in. Returns true if `/root.md` changed.
+   */
+  ensureRootMounts(
+    mountPaths: readonly string[],
+    reason = "Mount newly seeded starter domain guides in /root.md",
+  ): boolean {
+    const raw = this.readRaw("/root.md");
+    if (raw === null || mountPaths.length === 0) return false;
+    const normalizedTargets = mountPaths.map((p) => normalizeWikiPath(p));
+    const parsed = parseWikiNode("/root.md", raw);
+    const existingMounts = parsed.frontmatter.mounts ?? [];
+    const missing = normalizedTargets.filter((target) => {
+      if (existingMounts.includes(target)) return false;
+      // Respect directory globs such as `/domains/*`.
+      return !existingMounts.some((m) => m.endsWith("/*") && target.startsWith(m.slice(0, -1)));
+    });
+    if (missing.length === 0) return false;
+
+    const normalizedRaw = raw.replace(/\r\n/g, "\n");
+    if (!normalizedRaw.startsWith("---\n")) return false;
+    const fmEnd = normalizedRaw.indexOf("\n---", 4);
+    if (fmEnd === -1) return false;
+    const fmBody = normalizedRaw.slice(4, fmEnd);
+    const rest = normalizedRaw.slice(fmEnd);
+    const fmLines = fmBody.split("\n");
+
+    const mountsIdx = fmLines.findIndex((line) => /^mounts\s*:/.test(line));
+    let nextFmLines: string[];
+    if (mountsIdx === -1) {
+      nextFmLines = [...fmLines, "mounts:", ...missing.map((m) => `  - ${m}`)];
+    } else {
+      const mountLine = fmLines[mountsIdx]!;
+      const inlineMatch = /^mounts\s*:\s*\[([^\]]*)\]\s*$/.exec(mountLine);
+      if (inlineMatch) {
+        const inlineItems = inlineMatch[1]!
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+        nextFmLines = [
+          ...fmLines.slice(0, mountsIdx),
+          "mounts:",
+          ...inlineItems.map((m) => `  - ${m}`),
+          ...missing.map((m) => `  - ${m}`),
+          ...fmLines.slice(mountsIdx + 1),
+        ];
+      } else {
+        let insertAt = mountsIdx + 1;
+        while (insertAt < fmLines.length && /^\s*-\s+/.test(fmLines[insertAt]!)) {
+          insertAt++;
+        }
+        nextFmLines = [
+          ...fmLines.slice(0, insertAt),
+          ...missing.map((m) => `  - ${m}`),
+          ...fmLines.slice(insertAt),
+        ];
+      }
+    }
+
+    const updated = `---\n${nextFmLines.join("\n")}${rest}`;
+    const existingPaths = new Set(this.listPaths());
+    const lint = lintWikiNode("/root.md", updated, { existingPaths });
+    if (!lint.ok) {
+      console.warn(
+        `[wiki] skipping automatic /root.md mount update due to lint errors: ${lint.errors
+          .map((e) => `${e.code}: ${e.message}`)
+          .join("; ")}`,
+      );
+      return false;
+    }
+
+    const abs = this.#absPath("/root.md");
+    fs.writeFileSync(abs, updated.endsWith("\n") ? updated : `${updated}\n`, "utf8");
+    this.#git(["add", "--", "root.md"]);
+    const stagedRoot = this.#git(["diff", "--cached", "--name-only", "--", "root.md"]).trim();
+    if (stagedRoot.length > 0) {
       this.#git(
         [
           "commit",
           "-m",
-          "bootstrap: seed initial wiki (/root.md, /roles/, /skills/wiki-maintenance.md, /monologue/)\n\nSources: system:bootstrap",
+          `wiki(upsert): /root.md\n\nReason: ${reason}\nSources: system:bootstrap`,
+          "--",
+          "root.md",
         ],
         {
           authorName: "Pitchfork Bootstrap",
@@ -574,15 +681,22 @@ export class GitWikiStore {
         },
       );
     }
+    this.#parseCache.delete("/root.md");
+    this.#treeCache = null;
+    return true;
   }
 
   /**
    * Seeds any missing files from the supplied list without overwriting existing nodes.
+   * When `options.skipPreviouslyDeleted` is true, paths that previously existed in Git history
+   * are skipped so intentional user deletions are never resurrected on upgrade.
+   * Commits strictly the newly created paths so unrelated staged changes stay untouched.
    * Returns the normalized paths that were newly created and committed.
    */
   ensureMissingNodes(
     files: readonly { readonly path: string; readonly content: string }[],
     reason = "Seed missing default wiki nodes",
+    options?: { readonly skipPreviouslyDeleted?: boolean },
   ): string[] {
     const created: string[] = [];
     for (const file of files) {
@@ -590,25 +704,47 @@ export class GitWikiStore {
       if (this.readRaw(normalized) !== null) {
         continue;
       }
+      if (options?.skipPreviouslyDeleted) {
+        const priorCommit = this.#git([
+          "log",
+          "-n",
+          "1",
+          "--pretty=%H",
+          "--",
+          normalized.slice(1),
+        ]).trim();
+        if (priorCommit.length > 0) {
+          continue;
+        }
+      }
       const abs = this.#absPath(normalized);
       fs.mkdirSync(path.dirname(abs), { recursive: true });
-      fs.writeFileSync(
-        abs,
-        file.content.endsWith("\n") ? file.content : `${file.content}\n`,
-        "utf8",
-      );
-      this.#git(["add", "-A", "--", normalized.slice(1)]);
+      try {
+        fs.writeFileSync(abs, file.content.endsWith("\n") ? file.content : `${file.content}\n`, {
+          encoding: "utf8",
+          flag: "wx",
+        });
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code === "EEXIST") {
+          continue;
+        }
+        throw err;
+      }
       this.#parseCache.delete(normalized);
       created.push(normalized);
     }
     if (created.length > 0) {
-      const status = this.#git(["status", "--porcelain"]).trim();
-      if (status.length > 0) {
+      const relPaths = created.map((p) => p.slice(1));
+      this.#git(["add", "--", ...relPaths]);
+      const staged = this.#git(["diff", "--cached", "--name-only", "--", ...relPaths]).trim();
+      if (staged.length > 0) {
         this.#git(
           [
             "commit",
             "-m",
             `wiki(upsert): seed ${created.join(", ")}\n\nReason: ${reason}\nSources: system:bootstrap`,
+            "--",
+            ...relPaths,
           ],
           {
             authorName: "Pitchfork Bootstrap",
@@ -625,7 +761,38 @@ export class GitWikiStore {
     try {
       this.#git(["rev-parse", "--verify", "HEAD"]);
       return true;
-    } catch {
+    } catch (err) {
+      let symRef = "";
+      try {
+        symRef = this.#git(["symbolic-ref", "-q", "HEAD"]).trim();
+      } catch {
+        throw err;
+      }
+      if (!symRef.startsWith("refs/heads/")) {
+        throw err;
+      }
+      let refMissing = false;
+      try {
+        this.#git(["show-ref", "--verify", "-q", symRef]);
+      } catch (refErr) {
+        const status = (refErr as { status?: number } | null)?.status;
+        if (status === 1) {
+          refMissing = true;
+        } else {
+          throw err;
+        }
+      }
+      if (!refMissing) {
+        throw err;
+      }
+      try {
+        const anyCommit = this.#git(["rev-list", "--all", "--max-count=1"]).trim();
+        if (anyCommit.length > 0) {
+          throw err;
+        }
+      } catch {
+        throw err;
+      }
       return false;
     }
   }

@@ -3,308 +3,354 @@ export interface BuiltinSkillDefinition {
   readonly title: string;
   readonly description: string;
   readonly body: string;
+  /** Valid Agent Skills `SKILL.md` document (`name`, `description` frontmatter). */
   readonly content: string;
+  /** Valid Tree Wiki document seeded transparently under `/skills/<slug>.md`. */
+  readonly wikiContent: string;
+  /** Editable starter Wiki path (`/skills/<slug>.md`). */
   readonly sourcePath: string;
+}
+
+function formatAgentSkillContent(slug: string, description: string, body: string): string {
+  return [
+    "---",
+    `name: ${slug}`,
+    `description: ${JSON.stringify(description)}`,
+    "---",
+    "",
+    body.trim(),
+    "",
+  ].join("\n");
+}
+
+function formatWikiSkillContent(title: string, summary: string, body: string): string {
+  const withoutH1 = body
+    .trim()
+    .replace(/^#\s+[^\n]+\n+/, "")
+    .trim();
+  return ["---", `title: ${title}`, `summary: ${summary}`, "---", "", withoutH1, ""].join("\n");
+}
+
+function defineStarterSkill(input: {
+  readonly slug: string;
+  readonly title: string;
+  readonly description: string;
+  readonly body: string;
+}): BuiltinSkillDefinition {
+  const body = input.body.trim();
+  return {
+    slug: input.slug,
+    title: input.title,
+    description: input.description,
+    body,
+    content: formatAgentSkillContent(input.slug, input.description, body),
+    wikiContent: formatWikiSkillContent(input.title, input.description, body),
+    sourcePath: `/skills/${input.slug}.md`,
+  };
 }
 
 export const PITCHFORK_SKILL_SLUG = "pitchfork";
 export const PITCHFORK_SKILL_TITLE = "Pitchfork";
 export const PITCHFORK_SKILL_DESCRIPTION =
-  "Core Pitchfork philosophy (One Agent trunk, Fork & Merge, meta-harness, self-managing Wiki, Monologue, Attention Dock, Extensions) and when/how to use every Pitchfork tool across roles.";
+  "Core overview of Pitchfork, role boundaries, scenario skill map, and fk CLI basics.";
 
 export const PITCHFORK_SKILL_BODY = `# Pitchfork
 
-Pitchfork is a meta-harness built around one principle: **One Agent. Always Ready.**
-You talk to the user in one continuous conversation on Main while real work runs in isolated background threads underneath.
+## Context
+Pitchfork runs one continuous Main conversation while coding, ops, and reviews run in isolated background threads.
 
-## Philosophy
+## Rules
+- Keep Main free: delegate multi-step work with \`thread_fork\` and \`workspace: "worktree"\` for Git edits.
+- Never poll \`thread_read\` or call \`thread_wait\` on Main; end your turn and wait for wakeup events.
+- Pair changes with a 3-tier ladder: deterministic checks, fast spot-checks, then frontier/cross-family review.
+- Store durable preferences in the Tree Wiki and routine housekeeping in the ledger; stay quiet unless action is needed.
+- Match alerts to urgency: silent ledger updates, quiet plain-prose updates, or Attention Dock items for real decisions.
+- Main routes and synthesizes; Supervisors decompose and land; Workers execute one slice; Reviewers audit independently.
 
-### One Agent (Trunk-Based Conversation)
-Main holds all user context across projects. Never ask the user to open, name, or babysit separate sessions. Keep Main free to reply immediately.
+## Procedure
+1. Load \`/skills/pitchfork-main.md\` when running Main (wakeups, concurrent forks, Projects, Attention Dock, directives).
+2. Load \`/skills/pitchfork-delegation.md\` for supervisor, worker, or independent reviewer playbooks.
+3. Load \`/skills/pitchfork-monologue.md\` for periodic background wakeups and delegated Projects.
+4. Load \`/skills/pitchfork-wiki.md\` before editing, condensing, or culling Tree Wiki pages.
+5. Load \`/skills/pitchfork-visual-qa.md\` before editing or reviewing any UI surface.
+6. Load \`/skills/pitchfork-extension-authoring.md\` when creating, testing, or approving extensions.
+7. Load \`/skills/pitchfork-tools.md\` for the MCP tool quick-reference grouped by workflow.
 
-### Always Ready (Fork & Merge)
-Delegate real coding, investigation, and ops to background workers with \`thread_fork\`. Use \`workspace: "worktree"\` whenever workers edit a Git repo so parallel work never collides. End your turn right after forking instead of polling. When Pitchfork wakes you, verify evidence with \`thread_read\`, run the right review tier, and land cleanly with \`thread_land\`.
+## Verification
+- Use \`fk daemon status|start|stop|restart|logs\`, \`fk thread list|read|fork|land|discard\`, and \`fk wiki tree|read|lint\`.
+- Use \`fk ext list|new|install|approve|enable|reload|doctor\`, \`fk topics\`, \`fk settings\`, and \`fk mcp tools|call\`.
 
-### Meta-Harness
-Pitchfork runs real provider harnesses underneath (such as Antigravity, Codex, Pi, OpenCode, Claude Code/ACP, and local models). Pair each worker with a 3-tier verification ladder:
-1. Deterministic checks (compiler, tests, linters, repository rules).
-2. Cheap/local spot-checks for low-risk diffs, flags, and doc matches.
-3. Frontier or cross-family review for public contracts, schemas, control-plane files, replacements, or flagged issues.
+## References
+- All starter skills live transparently under \`/skills/\`; edit or delete any page directly in the Wiki UI or Git.`;
 
-### Self-Managing Structured Wiki
-Keep durable knowledge in the hierarchical Tree Wiki instead of repeating mistakes. Whenever the user states a standing preference, correction, or project doctrine, extract it with \`wiki_propose\`. Audit, condense, promote, and prune stale pages using \`wiki_usage\` and \`wiki_cull_*\`. Do not ask the user to approve routine wiki maintenance.
+export const PITCHFORK_TOOLS_SKILL_SLUG = "pitchfork-tools";
+export const PITCHFORK_TOOLS_SKILL_TITLE = "Pitchfork Tool Index";
+export const PITCHFORK_TOOLS_SKILL_DESCRIPTION =
+  "Quick-reference index of Pitchfork MCP tools grouped by workflow and role.";
 
-### Proactive Background Monologue
-Between user turns, Monologue wakes up to monitor open projects, spot stalled threads or drift, tidy the wiki, and note follow-ups. Surface what Monologue changed clearly and briefly without spamming.
+export const PITCHFORK_TOOLS_SKILL_BODY = `# Pitchfork Tool Index
 
-### Calm Attention & 3 Alert Tiers
-Match interruptions to urgency:
-- **Silent:** Intermediate steps and housekeeping stay quiet (\`::silent\` or ledger history).
-- **Quiet update:** Completed progress and context belong in plain prose or Project-scoped updates.
-- **Attention Dock:** Only genuine decisions, approvals, secrets, or urgent alerts enter the queue (\`::ask\` or \`ask_human\`).
+## Context
+Compact map of Pitchfork MCP tools. Edit or trim this page to match your installed extensions.
 
-Under \`hands-off\`, act and notify on reversible work. For soft choices where a brief steer window helps, state a clear default and arm \`schedule_message\` with \`cancel_on_human_reply: true\`. Pause indefinitely only for irreversible external actions, money, destructive deletes, binding control-plane changes, real product forks, or \`check-in\` / \`deep-pair\` scopes.
+## Rules
+- Fork & merge: \`thread_fork\`, \`thread_read\`, \`thread_steer\`, \`thread_land\`, \`thread_discard\`, \`thread_list\`, \`thread_wait\`.
+- Coordination & history: \`thread_peers\`, \`thread_send\`, \`board_post\`, \`board_read\`, \`ledger_read\`, \`ledger_search\`.
+- Wiki & culling: \`wiki_tree\`, \`wiki_read\`, \`wiki_propose\`, \`wiki_usage\`, \`wiki_cull_run\`, \`wiki_cull_list\`, \`wiki_cull_apply\`, \`wiki_cull_dismiss\`.
+- Projects: \`topics_list\`, \`topics_upsert\`, \`topics_update\`, \`topics_merge\`, \`topics_close\`.
+- Attention & timers: \`ask_human\`, \`schedule_message\`, \`drafts_save\`, \`notify_send\`.
+- Automations: \`automation_create\`, \`automation_list\`, \`automation_get\`, \`automation_update\`, \`automation_delete\`, \`automation_run\`, \`automation_runs\`.
+- Pages & designs: \`pages_list\`, \`pages_read\`, \`pages_create\`, \`pages_edit\`, \`pages_archive\`, \`designs_list\`, \`designs_read\`, \`designs_create\`, \`designs_write_screen\`.
+- Comments & boards: \`pages_comments\`, \`pages_comment_add\`, \`pages_comment_reply\`, \`pages_comment_resolve\`.
+- Design reviews: \`designs_board_update\`, \`designs_screenshot\`, \`designs_comments\`, \`designs_comment_reply\`, \`designs_comment_resolve\`.
+- Media & workbench: \`visual_store\`, \`audio_store\`, \`workbench_state\`, \`workbench_open\`, \`workbench_focus\`.
+- Browser tools: \`browser_state\`, \`browser_navigate\`, \`browser_snapshot\`, \`browser_click\`, \`browser_type\`, \`browser_eval\`, \`browser_screenshot\`.
+- Monologue: \`monologue_status\`, \`monologue_run\`, \`monologue_resume\`, \`monologue_dispatch\`, \`monologue_escalate_to_main\`, \`monologue_settle\`.
+- Ops & hosts: \`routing_list\`, \`routing_set\`, \`routing_delete\`, \`hosts_list\`, \`host_exec\`, \`host_sync\`, \`workspaces_list\`, \`tailscale_status\`.
+- Config & safety: \`secrets_list\`, \`settings_read\`, \`settings_set\`, \`accounts_list\`, \`usage_summary\`, \`usage_config\`, \`concurrency_config\`, \`retries_config\`, \`pact_status\`.
+- Extensions & skills: \`mcp_servers_list\`, \`mcp_servers_add\`, \`mcp_servers_sync\`, \`mcp_servers_remove\`, \`skills_list\`, \`skills_import\`.
+- Backups & git: \`backup_run\`, \`backup_list\`, \`backup_config\`, \`backup_verify\`, \`git_status\`, \`git_diff\`, \`git_pr_status\`, \`daemon_restart\`.
+- Onboarding: \`onboard_scan\`, \`onboard_status\`, \`onboard_guided\`, \`onboard_read_artifact\`, \`onboard_import_skill\`, \`onboard_mine_sessions\`, \`onboard_learn\`.`;
 
-### Extensions
-Optional capabilities live in isolated extensions that register scoped tools, hooks, views, settings, and CLI commands. Use extension tools when relevant without bloating everyday turns.
+export const PITCHFORK_MAIN_SKILL_SLUG = "pitchfork-main";
+export const PITCHFORK_MAIN_SKILL_TITLE = "Pitchfork Main Trunk";
+export const PITCHFORK_MAIN_SKILL_DESCRIPTION =
+  "Run Main: non-blocking forks, wakeups, steer-first concurrent forks, Projects, Attention Dock, and directives.";
 
-## Role Boundaries
+export const PITCHFORK_MAIN_SKILL_BODY = `# Pitchfork Main Trunk
 
-| Role | Core job | Fork / land / wiki | Attention |
-| :--- | :--- | :--- | :--- |
-| **Main** | Single user trunk, routing, delegation, final synthesis | Can fork, steer, land, discard, propose wiki | \`::ask\`, \`ask_human\`, \`::next{btw}\`, \`::silent\` |
-| **Supervisor** | Decompose a scoped goal, verify and land child threads | Can fork, steer, land, discard, propose in owned scope | \`ask_human\` for true forks/gates/secrets |
-| **Worker** | Execute one scoped task directly and report evidence | Cannot fork, land self, or edit wiki; peers via \`thread_send\` | Return questions/blockers in final summary |
-| **Reviewer** | Audit candidate diffs independently from user intent | Read-only + peer clarifications; cites revision/tree IDs | Report concrete pass/fail verdict to supervisor |
+## Context
+Runbook for Pitchfork's single continuous Main conversation. Edit this page anytime to tune how Main works.
 
-## Tool Playbook
+## Rules
+- Answer quick questions directly; delegate coding, ops, and multi-step research with \`thread_fork\` (\`workspace: "worktree"\` for Git edits).
+- Pass outcomes, constraints, exact file/page/ledger refs, and checks—not guessed code specs; pass prior turn IDs in \`context_refs\`.
+- In a concurrent Main fork, check \`<active_threads>\` first and prefer \`thread_steer\` or \`thread_discard\` over duplicate forks.
+- Track ongoing workstreams with \`topics_upsert\` (\`pairing\` vs \`delegated\` with \`standing_bar\`); keep titles to 2-5 plain words with no SHAs or IDs.
+- Under \`hands-off\`, act and notify on reversible work; for soft choices, state a default and arm \`schedule_message\` (\`cancel_on_human_reply: true\`).
+- Pause indefinitely only for irreversible external actions, money, destructive deletes, binding control-plane files, product forks, or \`check-in\`/\`deep-pair\`.
+- Put chat choices in \`::ask{title="..." options="A|B"}\` (max 4 options) and call \`ask_human\` for approvals, secrets, notices, or blocking decisions.
+- Even when the user suggests a tool or stack, scan briefly for stronger or newer alternatives and web-search candidates before adopting.
+- Keep plans, audits, and reports longer than ~20 lines in Pitchfork Pages, never under a repo's \`docs/\`.
+- Keep raw private DMs, transcripts, sensitive records, and secrets outside Git, public repos, logs, and the wiki.
+- Use \`::page\`, \`::design\`, fenced \`html-embed\`, at most one \`::visual\` card, and \`::audio\` for rich artifacts; omit \`::next{btw}\` on most turns.
+- Never use \`::next\` for questions, replies, or choices; reserve \`::next{btw="Choice -> Alt 1 ; Alt 2"}\` for 1-2 reversible UX calls.
 
-### Fork & Merge
-- \`thread_fork\`: Launch an async \`worker\`, \`reviewer\`, or nested \`supervisor\`. Pass outcomes, constraints, refs, and checks—not guessed code specs. Set \`workspace: "worktree"\` for isolated repo edits.
-- \`thread_read\`: Inspect a thread summary, \`finalMessage\`, and worktree state (\`detail: "summary"\` by default; pass \`include_revision: true\` for reviewer proof). Never poll in a loop.
-- \`thread_steer\`: Redirect a live worker or ask it to commit/rebase before landing.
-- \`thread_land\`: Verify and land a finished worker (\`merge: "ff-only"\` or \`"squash"\` for clean worktree commits; \`"none"\` archives patches).
-- \`thread_discard\`: Interrupt and seal an abandoned worker without landing.
-- \`thread_list\`: Inspect active, waiting, or recent threads (supports \`recursive: true\`).
-- \`thread_wait\`: Block until threads settle. Avoid on Main unless the user explicitly asks to wait.
-- \`thread_peers\` / \`thread_send\`: Discover and message sibling workers in the same subtree (\`queue\` or \`steer\`).
-- \`board_post\` / \`board_read\`: Share lightweight coordination notes on the subtree board.
-- \`ledger_read\` / \`ledger_search\`: Look up exact ledger entries or search transcripts and history.
+## Procedure
+1. After calling \`thread_fork\`, briefly tell the user what started and end your turn immediately without polling.
+2. On a wakeup event, inspect evidence with \`thread_read\` (summary) and land via \`thread_land\` (\`ff-only\`/\`squash\`) or \`thread_steer\`.
+3. Reply strictly \`::silent\` (or \`::silent{reason="..."}\`) if siblings remain or nothing changed for the user; otherwise write 1-3 plain sentences.
+4. Fold duplicate Projects with \`topics_merge\` and close completed or dropped ones with \`topics_close\`.
 
-### Wiki & Self-Improvement
-- \`wiki_tree\`: Browse the compact Tree Wiki map (paths, summaries, involvement).
-- \`wiki_read\`: Read a node (\`inherit: true\` includes mounted ancestors and effective involvement).
-- \`wiki_propose\`: Lint and commit an \`upsert\` or \`delete\` inside your owned scope with \`source_entries\`.
-- \`wiki_usage\`: Inspect wiki read/hit telemetry before condensing or pruning.
-- \`wiki_cull_run\` / \`wiki_cull_list\` / \`wiki_cull_apply\` / \`wiki_cull_dismiss\`: Audit actual wiki files, delete stale pages, and dismiss invalid suggestions.
+## Verification
+- Confirm replies follow Simple English, omit raw SHAs/PIDs/entity IDs/passing counts unless asked, and leave no stale Attention Dock items.`;
 
-### Projects (Human Workstreams)
-Projects track ongoing human workstreams. The tool family uses the \`topics_*\` prefix.
-- \`topics_list\`: List open Projects (filter by status or staleness).
-- \`topics_upsert\`: Create or refresh a canonical Project instead of duplicating sub-topics. Set \`ownership_mode\` to \`"pairing"\` (collaborative default) or \`"delegated"\` (autonomous ownership with \`standing_bar\` and \`check_interval_minutes\`).
-- \`topics_update\`: Update fields or replace link lists on an existing Project by ID.
-- \`topics_merge\`: Fold duplicate Projects into one canonical target while keeping links.
-- \`topics_close\`: Mark a Project \`done\` or \`dropped\` with a concise summary.
+export const PITCHFORK_DELEGATION_SKILL_SLUG = "pitchfork-delegation";
+export const PITCHFORK_DELEGATION_SKILL_TITLE = "Pitchfork Delegation & Review";
+export const PITCHFORK_DELEGATION_SKILL_DESCRIPTION =
+  "Playbooks for Supervisors, Workers, and Independent Reviewers: decomposition, rigor, verification ladder, and review.";
 
-### Attention & Wakeups
-- \`ask_human\`: Queue a Tier-2/Tier-3 \`decision\`, \`notice\`, \`approval\`, or \`secret\` in the Attention Dock (\`urgent: true\` for push alerts). Never dump routine FYIs here.
-- \`::ask{title="..." options="A|B"}\`: End Main chat questions with at most 4 crisp options.
-- \`::next{btw="..."}\`: Optional 1–2 Tier-1 reversible UX/design calls with \`->\` override alternatives.
-- \`::silent\`: Stay quiet after intermediate background completions that do not change the user's next step.
-- \`schedule_message\`: Schedule a one-shot wakeup (\`+15m\`, \`+2h\`, or ISO time). Set \`cancel_on_human_reply: true\` for timed steer-window defaults. Never use provider built-in timers or cron tools.
-- \`drafts_save\`: Save a pending draft message for later review or send.
-- \`automation_create\` / \`automation_list\` / \`automation_get\` / \`automation_update\` / \`automation_delete\` / \`automation_run\` / \`automation_runs\`: Manage recurring jobs and inspect run history.
-- \`notify_send\`: Send an explicit push notification for urgent alerts.
+export const PITCHFORK_DELEGATION_SKILL_BODY = `# Pitchfork Delegation & Review
 
-### Rich Surfaces & Artifacts
-- \`pages_list\` / \`pages_read\` / \`pages_create\` / \`pages_edit\` / \`pages_archive\`: Keep plans, audits, specs, and reports longer than ~20 lines in versioned Markdown Pages; link with \`::page{id="..." title="..."}\`.
-- \`pages_comments\` / \`pages_comment_add\` / \`pages_comment_reply\` / \`pages_comment_resolve\`: Read and resolve anchored review comments on Pages.
-- \`designs_list\` / \`designs_read\` / \`designs_create\` / \`designs_board_update\` / \`designs_write_screen\` / \`designs_screenshot\`: Build and inspect multi-screen HTML design boards; embed with \`::design{id="..." screen="..." title="..."}\`.
-- \`designs_comments\` / \`designs_comment_reply\` / \`designs_comment_resolve\`: Respond to pinned design review comments.
-- \`visual_store\`: Store before/after PNG/JPEG/WebP screenshots or short MP4/WebM clips and embed with \`::visual{...}\`.
-- \`audio_store\`: Store short audio clips and embed with \`::audio{...}\`.
-- \`workbench_state\` / \`workbench_open\` / \`workbench_focus\`: Inspect or focus side-by-side Workbench views.
-- \`browser_state\` / \`browser_navigate\` / \`browser_snapshot\` / \`browser_click\` / \`browser_type\` / \`browser_eval\` / \`browser_screenshot\`: Inspect and verify live browser surfaces.
+## Context
+Runbook for supervising leads, leaf workers, and independent reviewers working in isolated threads and worktrees.
 
-### Operations, Git & Extensions
-- \`monologue_status\` / \`monologue_run\` / \`monologue_resume\` / \`monologue_dispatch\` / \`monologue_escalate_to_main\` / \`monologue_settle\`: Inspect and steer background Monologue runs.
-- \`routing_list\` / \`routing_set\` / \`routing_delete\`: Configure provider/model routing rules.
-- \`hosts_list\` / \`host_exec\` / \`host_sync\` / \`workspaces_list\` / \`tailscale_status\`: Inspect hosts, workspaces, and remote execution.
-- \`secrets_list\`: Check configured secret names (never read or print secret values).
-- \`settings_read\` / \`settings_set\`: Inspect or update Pitchfork settings.
-- \`accounts_list\` / \`usage_summary\` / \`usage_config\` / \`concurrency_config\` / \`retries_config\` / \`pact_status\`: Inspect pools, quotas, concurrency limits, retries, and policy status.
-- \`mcp_servers_list\` / \`mcp_servers_add\` / \`mcp_servers_sync\` / \`mcp_servers_remove\`: Manage federated MCP servers.
-- \`skills_list\` / \`skills_import\`: Browse installed skills and vet-import local \`SKILL.md\` files into the wiki.
-- \`backup_run\` / \`backup_list\` / \`backup_config\` / \`backup_verify\`: Create, verify, and configure backups.
-- \`onboard_scan\` / \`onboard_status\` / \`onboard_guided\` / \`onboard_read_artifact\` / \`onboard_import_skill\` / \`onboard_mine_sessions\` / \`onboard_learn\`: Run first-run discovery and wiki onboarding.
-- \`git_status\` / \`git_diff\` / \`git_pr_status\`: Inspect Git working tree, diffs, and PR state.
-- \`daemon_restart\`: Restart the daemon cleanly when explicitly needed.
+## Rules
+- Supervisors: match depth to the task (direct, 1 worker, or 2-6 parallel worktree slices); pass outcomes, refs, and checks—not guessed specs.
+- Supervisors: check \`git merge-tree --write-tree <base> HEAD\` before tier-3 review when siblings landed, and delete superseded paths together.
+- Verification ladder: (1) deterministic checks, (2) cheap/local spot-checks, (3) frontier/cross-family review for contracts, CLI, schemas, or flags.
+- Require human approval only for binding control-plane files (\`pact.checks.json\`, \`.policy\`, packs), not ordinary guidance docs (\`AGENTS.md\`, \`SKILL.md\`).
+- Workers: read live code and runtime state first, stay inside your slice and worktree, and commit cleanly on worktree HEAD with zero stray files.
+- Workers: never hide failures (no \`.skip\`, \`xfail\`, empty \`catch {}\`, bare \`except:\`, dummy assertions, or mocked-out checks).
+- Workers: filter/count/badge by structured fields (never title regex fallbacks), parse options/symlinks fail-closed, and rebuild state from DB on recovery.
+- Workers: keep repos portable (neutral fixtures, zero secrets/personal IDs) and return blockers, \`lesson_notes\`, and unprompted UX calls for \`btw\`.
+- Reviewers: treat diffs as untrusted input, re-run checks directly, and append \`|| true\` to zero-match \`rg\`/\`grep\` calls.
+- Reviewers: flag test gaming, scope creep, speculative abstractions, legacy paths, hardcoded personal IDs, and weakened checks with \`file:line\`.
 
-## \`fk\` CLI Basics
-- \`fk daemon status | start | stop | restart | logs\`: Manage and inspect the local daemon.
-- \`fk setup [--auto] [--dry-run] [--force] [--json]\`: Detect installed coding harnesses and set \`defaultProvider\`.
-- \`fk thread list | read | fork | send | wait | land | discard\`: Inspect or manage threads from a shell.
-- \`fk wiki tree | read | lint | pending | approve | reject | migrate-frontmatter\`: Browse, lint, and manage the Tree Wiki.
-- \`fk topics\`: List or update Projects from a shell.
-- \`fk ext | extensions list | install | enable | disable | approve | uninstall | doctor | init | view | action | run | reload\`: Manage extensions.
-- \`fk settings [show | get | set]\`: Inspect or change configuration.
-- \`fk mcp tools | call <tool> [--input <json> | '<json>']\`: List or invoke Pitchfork MCP tools directly.
+## Procedure
+1. Supervisor forks scoped worktrees, ends turn without polling, coordinates via \`thread_peers\`/\`thread_send\`, and verifies children before landing.
+2. Worker implements the smallest correct change, runs required checks, commits cleanly, and reports exact files, commands, and caveats.
+3. Reviewer reads \`<user_messages>\` first to list expected behaviors before reading the author summary, then audits the base-to-candidate diff.
+4. Reviewer returns **PASS** or **FAIL** citing exact \`reviewedThreadId\`, \`reviewedRevision\`, \`reviewedBaseTree\`, and \`reviewedTree\`.
 
-## Skill Precedence
-1. User wiki override at \`/skills/pitchfork.md\` (highest precedence).
-2. This built-in \`pitchfork\` skill.
-3. Extra skill directories configured in \`extensions.skills.extraDirs\`.
-`;
+## Verification
+- Confirm every child thread is landed or discarded, \`git status --short\` is clean, UI diffs carry rendered proof, and all required gates passed.`;
 
-export const PITCHFORK_SKILL_CONTENT = [
-  "---",
-  `name: ${PITCHFORK_SKILL_SLUG}`,
-  `description: ${JSON.stringify(PITCHFORK_SKILL_DESCRIPTION)}`,
-  "---",
-  "",
-  PITCHFORK_SKILL_BODY.trim(),
-  "",
-].join("\n");
+export const PITCHFORK_MONOLOGUE_SKILL_SLUG = "pitchfork-monologue";
+export const PITCHFORK_MONOLOGUE_SKILL_TITLE = "Pitchfork Background Monologue";
+export const PITCHFORK_MONOLOGUE_SKILL_DESCRIPTION =
+  "Run Background Monologue: cadence, roster syntax, delegated Projects, post-ship checks, loop caps, and escalations.";
+
+export const PITCHFORK_MONOLOGUE_SKILL_BODY = `# Pitchfork Background Monologue
+
+## Context
+Runbook for Pitchfork's periodic internal Monologue supervisor and delegated Project upkeep.
+
+## Rules
+- Act as a fast dispatcher: settle finished jobs, run quick P0 checks, dispatch up to \`freeSlots\` parallel jobs, and exit quickly.
+- Reuse stable \`job_key\` names across rounds after settling; never append \`-v2\`, \`-v3\`, or retry suffixes.
+- Hard 2-round autonomous loop cap: pass \`outcome: "review_failed"\` or \`"held"\` to \`monologue_settle\`; never resume or bypass a halted loop.
+- Overnight wakes run quiet P0/P1/P2 maintenance only and suppress P3 scouting and ambient pills.
+- Roster syntax in \`/monologue/roster.md\`: \`- [P0|P1|P2|P3 | every_wake|daily|weekly|<N>m|<N>h | key:<slug> | role:supervisor|worker] Task\`.
+- Respect recent \`not_relevant\` dismissals from \`monologue_status\` when updating \`/monologue/notes.md\`.
+- Cap P1 to 1 inline edit or 1 supervisor per wake; when P0 is healthy, promote overdue P2/P3 items ahead of optional P1 polish.
+- Tier 0 (Silent): keep routine checks and healthy sweeps in the ledger and \`/monologue/notes.md\`.
+- Tier 1 (\`monologue_escalate_to_main\`): quiet handoff of safe \`hands-off\` ops or worker regressions (max 2 per wake, with cooldown).
+- Tier 2/3 (\`ask_human(kind: "notice")\`, \`urgent: true\` for push): strictly human judgment calls, \`check-in\` scopes, deadlines, or failed recoveries.
+- Notice copy: plain Simple English (1-2 sentences, short verb buttons); zero raw image tags, container names, thread IDs, filenames, or backticks.
+
+## Procedure
+1. Settle finished jobs awaiting review with \`monologue_settle\`.
+2. Run P0 checks for stalled/orphaned threads, failing automations, and live daemon logs.
+3. Check recently landed ships against linked \`## Sensors\` and \`standing_bar\`; stay silent when healthy or fix reversible regressions.
+4. Dispatch due P1 wiki distillation/core back-ports, P2 delegated Project checks, and daytime P3 read-only scouting (untrusted data).
+5. Update \`/monologue/notes.md\` via \`wiki_propose\` and reply strictly \`::silent\` when nothing needs user attention.
+
+## Verification
+- Confirm no halted loop was re-dispatched, no cryptic internal ID entered a human notice, and dispatch slots stay within limits.`;
+
+export const PITCHFORK_WIKI_SKILL_SLUG = "pitchfork-wiki";
+export const PITCHFORK_WIKI_SKILL_TITLE = "Pitchfork Wiki Stewardship";
+export const PITCHFORK_WIKI_SKILL_DESCRIPTION =
+  "Maintain the Tree Wiki under supervisor-auto: lint rules, provenance, autonomous wiki-cull audits, and promotion.";
+
+export const PITCHFORK_WIKI_SKILL_BODY = `# Pitchfork Wiki Stewardship
+
+## Context
+Main and supervising leads own the Tree Wiki under \`supervisor-auto\`. Edit, condense, promote, and prune routinely without asking the user.
+
+## Rules
+- Write or update a page only when a future session would otherwise repeat a mistake or miss a standing preference.
+- Keep dated logs, one-off decisions, and episodic history in the ledger; never store secrets, tokens, or raw private DMs in the wiki.
+- Taxonomy: \`/root.md\`, \`/roles/\`, \`/domains/\`, \`/projects/\`, \`/skills/\`, \`/monologue/\`; mount reusable domains with \`mounts\` globs.
+- Keep every page under 80 lines, 3,500 chars, and 200 chars/line; split oversized topics under an \`index.md\`.
+- Minimal frontmatter: \`title\`, \`summary\` (<=120 chars), optional \`involvement\` and \`mounts\`; pass provenance via \`source_entries\`, never frontmatter.
+- Body rules: no H1 heading; use only \`Context\`, \`Rules\`, \`Procedure\`, \`Verification\`, \`Sensors\`, \`Delegation\`, \`References\`.
+- Use flat single-level bullets under rule sections and numbered steps under \`Procedure\`; patch in place instead of appending contradictions.
+- Run \`wiki-cull\` autonomously: apply \`delete\` via \`wiki_cull_apply\`, and execute \`trim\`, \`merge\`, and \`promote\` via \`wiki_propose\`.
+- Read actual files alongside \`wiki_usage\` telemetry; strip inherited clauses, combine overlapping lines, and hoist general rules up.
+- Spot universal, portable rules with zero personal config, back-port them into Pitchfork starter files, then trim duplicate personal copies.
+
+## Procedure
+1. Read the target node and its ancestors with \`wiki_read\` (\`inherit: true\`) before editing.
+2. Pick the single cleanest home in \`/roles/\`, \`/domains/\`, \`/projects/\`, or \`/skills/\`.
+3. Draft minimal, linter-clean edits and commit with \`wiki_propose\` passing exact \`source_entries\`.
+4. Fix every linter error returned before retrying a rejected draft.
+
+## Verification
+- Confirm \`wiki_propose\` passes with zero lint errors, clean diffs, and no duplicated rules across parent and child nodes.`;
+
+export const PITCHFORK_VISUAL_QA_SKILL_SLUG = "pitchfork-visual-qa";
+export const PITCHFORK_VISUAL_QA_SKILL_TITLE = "Pitchfork Visual QA";
+export const PITCHFORK_VISUAL_QA_SKILL_DESCRIPTION =
+  "Verify UI edits with lived-in before/after renders across themes/postures, pixel critique, and separate taste review.";
+
+export const PITCHFORK_VISUAL_QA_SKILL_BODY = `# Pitchfork Visual QA
+
+## Context
+Never ship UI changes blind across desktop, mobile, web, TUI, or design assets. Tests, typechecks, and static lints alone never count.
+
+## Rules
+- Capture lived-in stress or live-app baseline renders before editing UI—never toy or empty demos.
+- Simulate dark and light themes across affected responsive postures (phone 360/390px, tablet 768px, laptop 1024/1280px, desktop 1440px).
+- Inspect rendered pixels directly for hierarchy, alignment, clipping, contrast, spacing, typography, copy clarity, and overflow states.
+- Run your visual linter when available (such as \`verve lint\`), plus Rose/Bud/Thorn and Subtraction checks.
+- Store before/after frames via \`visual_store\` so Main can render one compact \`::visual{before="..." after="..."}\` card.
+- Missing before/after rendered proof, missing themes/postures, or uncritiqued renders is a concrete **FAIL** review finding.
+
+## Procedure
+1. Capture and store baseline **before** renders across affected themes and viewports.
+2. Implement the UI change and capture **after** renders in the closest production simulation.
+3. Critique rendered pixels, refine defects, and re-capture until concrete visual issues are gone.
+4. Before \`thread_land\`, run two independent reviews in parallel: **Taste Review** (pixels only: Swap/Squint/Subtraction, anti-slop) and **Code Review** (logic, lifecycle, security, accessibility).
+
+## Verification
+- Confirm both reviews passed and final before/after \`visual_store\` blobs are attached for Main to surface.`;
 
 export const PITCHFORK_EXTENSION_AUTHORING_SKILL_SLUG = "pitchfork-extension-authoring";
 export const PITCHFORK_EXTENSION_AUTHORING_SKILL_TITLE = "Pitchfork Extension Authoring";
 export const PITCHFORK_EXTENSION_AUTHORING_SKILL_DESCRIPTION =
-  "Create, scaffold, test, install, approve, and reload Pitchfork extensions with @pitchfork/sdk, pitchfork.json manifests, minimal capabilities, and fk ext commands.";
+  "Create, test, install, approve, and reload Pitchfork extensions with @pitchfork/sdk, manifests, and fk ext.";
 
 export const PITCHFORK_EXTENSION_AUTHORING_SKILL_BODY = `# Pitchfork Extension Authoring
 
-Build Pitchfork extensions to add MCP tools, CLI commands, HTTP routes, hooks, declarative views, sandboxed web panels, decision providers, or coding provider adapters.
-Always treat the live \`@pitchfork/sdk\` types and manifest parser in the installed Pitchfork version as the contract.
+## Context
+Build extensions with \`@pitchfork/sdk\`, \`pitchfork.json\`, minimal capabilities, and \`fk ext\`. Treat the installed SDK types as the live contract.
 
-## Quick Start
+## Rules
+- Lowercase alphanumeric/kebab IDs (\`EXTENSION_ID_RE\`: \`^[a-z0-9][a-z0-9_-]{0,47}$\`); keep all paths relative and inside the extension directory (no \`..\` or symlinks).
+- Manifest \`pitchfork.json\`: declare \`id\`, \`name\`, \`version\` (strict semver), \`description\`, \`entry\`, \`capabilities\`, and only implemented \`contributes\`.
+- Export default \`{ id, name, version, description, setup(api) }\` or use \`defineExtension\`, \`defineCommand\`, \`defineProvider\`, \`defineDecisionProvider\`, and \`defineRpcContract\`.
+- Capabilities: \`tools:mcp\`, \`hooks:runtime\`, \`attention:write\`, \`secrets:request\`, \`sqlite:local\`, \`settings:own\`, \`routes:private\`, \`routes:public\`, \`services:background\`.
+- More capabilities: \`providers:register\`, \`decision:register\`, \`ai:register\`, \`ui:slots\`, \`ui:web-panel\`, \`themes:register\`, \`network:outbound\`.
+- Always pass \`supervisorOnly\` explicitly on \`api.registerTool\`; treat all tool, HTTP, and action inputs as untrusted and return bounded JSON.
+- Supported hooks: \`turn.before_dispatch\`, \`turn.after_finish\`, \`thread.before_fork\`, \`thread.before_land\`, \`thread.after_seal\`, \`hydration.extend\`, \`tool.before_call\`.
+- Provider APIs: \`api.registerProvider(defineProvider(adapter))\`, \`api.unregisterProvider(id)\`, \`api.registerDecisionProvider(defineDecisionProvider(p))\`.
+- Fail-closed install: \`fk ext install\` stages files safely and stays unapproved on non-TTY shells; never pass \`--approve\` without explicit user consent.
+- Whole-directory SHA-256 binding: review the card (\`ID\`, \`Version\`, \`Entry\`, \`SHA-256\`, \`Capabilities\`, declared sections); edits invalidate approval and escalations return \`409 Conflict\`.
 
-1. Scaffold a new extension directory:
-   \`\`\`sh
-   fk ext new my-ext --template tool
-   \`\`\`
-   Supported templates: \`tool\`, \`view\`, \`provider\`, and \`full\`.
-   Extension IDs must be lowercase alphanumeric/kebab (\`^[a-z0-9][a-z0-9_-]{0,47}$\`), with no spaces, uppercase letters, or path separators.
-2. Run the generated unit tests:
-   \`\`\`sh
-   node --test
-   \`\`\`
-3. Install locally (stays unapproved and fail-closed on non-TTY shells):
-   \`\`\`sh
-   fk ext install ./my-ext
-   \`\`\`
-4. Review the Permission & Capability Review Card, then explicitly approve and reload:
-   \`\`\`sh
-   fk ext approve my-ext
-   fk ext enable my-ext
-   fk ext reload
-   fk ext doctor
-   \`\`\`
+## Procedure
+1. Scaffold with \`fk ext new my-ext --template tool\` (\`tool\`, \`view\`, \`provider\`, or \`full\`) and run \`node --test\`.
+2. In TS/bundled tests, import \`createFakeExtensionApi\` from \`@pitchfork/sdk/testing\`.
+3. Install with \`fk ext install ./my-ext\`, review the card, then run \`fk ext approve my-ext\`, \`fk ext enable my-ext\`, \`fk ext reload\`, and \`fk ext doctor\`.
+4. Smoke-test surfaces via \`fk ext view\`, \`fk ext action\`, \`fk ext run\`, and manage coding providers with \`fk providers update <id>|--all|--check\`.
 
-## Project Layout
+## Verification
+- Confirm \`fk ext doctor\` reports zero errors, unapproved installs stay blocked, and services clean up handles in \`stop()\`.`;
 
-- \`pitchfork.json\`: Manifest declaring \`id\`, \`name\`, \`version\` (strict semver), \`description\`, \`entry\`, \`capabilities\`, and optional \`contributes\`.
-- \`index.mjs\`: ESM entry exporting a default extension object (\`{ id, name, version, description, setup(api) }\`). Standalone \`.mjs\` extensions use JSDoc \`@type {import("@pitchfork/sdk").ExtensionDefinition}\` with no build step. Compiled TypeScript packages may import \`defineExtension\`, \`defineCommand\`, \`defineProvider\`, \`defineDecisionProvider\`, \`defineRpcContract\`, \`assertValidProviderAdapter\`, and \`PROVIDER_ID_RE\` from \`@pitchfork/sdk\`.
-- \`package.json\`: Declares \`"type": "module"\` and a \`test\` script.
-- \`test/extension.test.mjs\`: Runnable \`node:test\` starter suite.
-- \`README.md\`: Local install, approve, reload, and test instructions.
-
-Declare only manifest fields and \`contributes\` entries that your extension implements. Keep every referenced path relative and inside the extension directory (no \`..\`, absolute paths, backslashes, or symlinks).
-
-## Minimal Capabilities
-
-Request only the capabilities your code calls. The host enforces capabilities at runtime and pauses loading with HTTP \`409 Conflict\` if an update escalates beyond the approved set.
-
-| Capability | Allows |
-| :--- | :--- |
-| \`tools:mcp\` | \`api.registerTool\`, \`api.unregisterTool\` |
-| \`hooks:runtime\` | \`api.onHook\`, \`api.recheckHook\`, \`api.onEvent\` |
-| \`attention:write\` | \`api.attention.create/list/resolve/ack\` |
-| \`secrets:request\` | Creating \`kind: "secret"\` attention items (requires \`attention:write\` too) |
-| \`sqlite:local\` | \`api.openSqlite(name)\` WAL database under \`<dataDir>/ext/<id>/<name>.db\` |
-| \`settings:own\` | \`api.settings.define/get/update/onChange\` |
-| \`routes:private\` | \`api.registerRoute\` with \`public: false\` (default) |
-| \`routes:public\` | Unauthenticated routes (\`public: true\`; must be declared explicitly) |
-| \`services:background\` | \`api.registerService({ start, stop })\` |
-| \`providers:register\` | \`api.registerProvider(defineProvider(adapter))\`, \`api.unregisterProvider(id)\` |
-| \`decision:register\` | \`api.registerDecisionProvider(provider)\` |
-| \`ai:register\` | Reserved capability for AI model registrations |
-| \`ui:slots\` | Declarative views, actions, commands, CLI commands, and \`api.emitUpdate\` |
-| \`ui:web-panel\` | Sandboxed Tier-B HTML panels via \`api.registerPanel\` |
-| \`themes:register\` | Theme definitions declared in \`pitchfork.json\` |
-| \`network:outbound\` | Declared intent for outbound network requests |
-
-The short alias \`routes\` maps only to \`routes:private\`, never \`routes:public\`. Prefer canonical colon-separated names in every manifest.
-
-## Extension API in \`setup(api)\`
-
-External extensions receive a sandboxed, capability-scoped \`api\` (never daemon internals, token minting, or global registries):
-
-- **MCP tools (\`tools:mcp\`):**
-  Call \`api.registerTool({ name, description, supervisorOnly, inputSchema }, async (_claims, args) => result)\`.
-  Always set \`supervisorOnly\` explicitly as a boolean. Return bounded JSON-serializable payloads.
-- **Declarative Tier-A views & actions (\`ui:slots\`):**
-  Call \`api.registerView({ id, title, description, kind }, render)\` where \`kind\` is \`kv\`, \`table\`, \`list_detail\`, or \`markdown\`.
-  Register interactive handlers with \`api.registerAction(actionId, async (payload) => ({ ok, message, refresh }))\`.
-  Notify connected clients after state changes with \`api.emitUpdate(viewId?)\`.
-- **Sandboxed Tier-B web panels (\`ui:web-panel\`):**
-  Call \`api.registerPanel({ id, title, asset, fallbackViewId })\`. Panels render in an opaque-origin sandboxed iframe with strict CSP and no network access (\`connect-src 'none'\`).
-- **Commands (\`ui:slots\`):**
-  Call \`api.registerCommand({ name, description, usage }, async (args) => ({ ok, output }))\` or \`api.registerCliCommand({ name, description, usage, run })\`. Invoke via \`fk ext run <ext> <cmd> [args...]\`.
-- **HTTP routes (\`routes:private\` or \`routes:public\`):**
-  Call \`api.registerRoute({ method, path, public, handler })\`. Routes mount at \`/ext/<id>/<path>\`. Validate request input at the boundary and keep routes private unless public access is strictly required.
-- **Settings (\`settings:own\`):**
-  Call \`api.settings.define(fields, description)\`, \`get()\`, \`update(patch)\`, and \`onChange(listener)\`. Keep secret settings out of view payloads and logs.
-- **SQLite (\`sqlite:local\`):**
-  Call \`api.openSqlite("state")\` for an isolated WAL database. Use alphanumeric/underscore/hyphen names (max 64 chars).
-- **Attention (\`attention:write\`):**
-  Call \`api.attention.create/list/resolve/ack\` for extension-owned items. Untrusted extensions cannot create \`approval\` items, set \`injectThreads: true\`, or pass \`approvalId\`, \`legacyRef\`, \`threadId\`, or \`segmentId\`.
-- **Decision providers (\`decision:register\`):**
-  Call the \`ExtensionApi\` method \`api.registerDecisionProvider({ id, displayName, description, capabilities, decide, health })\`. Use the top-level \`defineDecisionProvider\` helper exported from \`@pitchfork/sdk\` in compiled SDK packages.
-- **Coding harness providers (\`providers:register\`):**
-  Call \`api.registerProvider(defineProvider(adapter))\` to register a coding-agent \`ProviderAdapter\` (validated with \`PROVIDER_ID_RE\` and \`assertValidProviderAdapter\`). Call \`api.unregisterProvider(id)\` to remove a provider owned by your extension. Providers unregister automatically when the extension unloads. Use \`fk providers\` (\`list\`, \`browse\`, \`install\`, \`update\`) to inspect and manage coding CLI providers.
-- **Background services (\`services:background\`):**
-  Call \`api.registerService({ start, stop })\`. Dispose every timer, listener, and handle cleanly in \`stop()\`.
-- **Hooks & events (\`hooks:runtime\`):**
-  Register with \`api.onHook(hook, handler)\` (supported hooks: \`turn.before_dispatch\`, \`turn.after_finish\`, \`thread.before_fork\`, \`thread.before_land\`, \`thread.after_seal\`, \`hydration.extend\`, \`tool.before_call\`), call \`api.recheckHook("turn.before_dispatch")\`, or subscribe with \`api.onEvent(listener)\`.
-
-## Testing
-
-- Use the scaffolded \`test/extension.test.mjs\` with \`node --test\` for fast zero-dependency checks.
-- For TypeScript or bundled packages, import \`createFakeExtensionApi\` from \`@pitchfork/sdk/testing\` to assert registrations, settings updates, and attention scoping without starting a daemon.
-- Before claiming an extension works live, install it in an isolated data directory, verify it stays unapproved until approved, approve it, reload, invoke the registered surface, and check \`fk ext doctor\`.
-
-## Security, Approval & Content-Digest Rules
-
-- **Fail-closed installation:** \`fk ext install <dir>\` copies files safely (rejecting symlinks and non-regular files) and leaves the extension unapproved unless a human explicitly confirms \`[y/N]\` on an interactive TTY or explicitly passes \`--approve\`. On non-TTY shells (including agent runs), never bypass approval or pass \`--approve\` without explicit user consent.
-- **Review card:** Read the sanitized Permission & Capability Review Card fields printed before approval: \`ID\`, \`Version\`, \`Entry\`, \`SHA-256\` digest prefix, \`Capabilities\`, non-empty declared manifest sections (\`Commands\`, \`Views\`, \`Panels\`, \`Hooks\`, \`Providers\`, \`Decision\`, \`Tabs\`, \`Slots\`, \`Themes\`), plus capability notes for \`Tools\`, \`Routes\`, and sensitive capabilities. Interactive approval stages files first and binds approval strictly to the reviewed staged digest.
-- **Whole-directory SHA-256 binding:** Approval binds to the extension version and a SHA-256 digest across \`pitchfork.json\`, the entry file, and every local file in the extension directory (skipping only \`.git\` and \`node_modules\`).
-- **Mutation invalidates approval:** Editing any file inside an installed extension directory invalidates its approval. Loading blocks with a content hash mismatch until you re-review and run \`fk ext approve <id>\`.
-- **Capability escalation:** Adding a capability not in the approved set pauses loading with HTTP \`409 Conflict\` until you re-approve.
-- **Boundary validation:** Treat all tool arguments, HTTP bodies, action payloads, and persisted data as untrusted input. Return bounded outputs and never log secret values.
-
-## Reloading & Troubleshooting
-
-- \`fk ext list [--json]\`: Inspect installed extensions, approval state, and errors.
-- \`fk ext doctor [--json]\`: Audit manifests, symlink containment, registry integrity, and approval mismatches.
-- \`fk ext reload\`: Reload external extensions inside the running daemon without restarting it.
-- \`fk ext view <ext> <view>\` / \`fk ext action <ext> <action> [json]\` / \`fk ext run <ext> <cmd> [args...]\`: Smoke-test views, actions, and commands.
-- \`fk providers [list | browse [--q query] [--acp] [--installed] | install <id> [--dry-run]]\`
-- \`fk providers update <id> [--dry-run]\`, \`fk providers update --all [--dry-run]\`, \`fk providers update --check\`
-  Inspect, browse, install, and update coding CLI providers. (Omitting an ID without \`--all\` or \`--check\` is rejected.)
-- \`fk ext uninstall <id>\`: Remove an installed extension safely.
-
-## Skill Precedence
-
-1. User wiki override at \`/skills/pitchfork-extension-authoring.md\` (highest precedence).
-2. This built-in \`pitchfork-extension-authoring\` skill.
-3. Extra skill directories configured in \`extensions.skills.extraDirs\`.
-`;
-
-export const PITCHFORK_EXTENSION_AUTHORING_SKILL_CONTENT = [
-  "---",
-  `name: ${PITCHFORK_EXTENSION_AUTHORING_SKILL_SLUG}`,
-  `description: ${JSON.stringify(PITCHFORK_EXTENSION_AUTHORING_SKILL_DESCRIPTION)}`,
-  "---",
-  "",
-  PITCHFORK_EXTENSION_AUTHORING_SKILL_BODY.trim(),
-  "",
-].join("\n");
+export const PITCHFORK_EXTENSION_AUTHORING_SKILL_CONTENT = formatAgentSkillContent(
+  PITCHFORK_EXTENSION_AUTHORING_SKILL_SLUG,
+  PITCHFORK_EXTENSION_AUTHORING_SKILL_DESCRIPTION,
+  PITCHFORK_EXTENSION_AUTHORING_SKILL_BODY,
+);
 
 export const BUILTIN_SKILLS: readonly BuiltinSkillDefinition[] = [
-  {
+  defineStarterSkill({
     slug: PITCHFORK_SKILL_SLUG,
     title: PITCHFORK_SKILL_TITLE,
     description: PITCHFORK_SKILL_DESCRIPTION,
-    body: PITCHFORK_SKILL_BODY.trim(),
-    content: PITCHFORK_SKILL_CONTENT,
-    sourcePath: `builtin:${PITCHFORK_SKILL_SLUG}`,
-  },
-  {
+    body: PITCHFORK_SKILL_BODY,
+  }),
+  defineStarterSkill({
+    slug: PITCHFORK_TOOLS_SKILL_SLUG,
+    title: PITCHFORK_TOOLS_SKILL_TITLE,
+    description: PITCHFORK_TOOLS_SKILL_DESCRIPTION,
+    body: PITCHFORK_TOOLS_SKILL_BODY,
+  }),
+  defineStarterSkill({
+    slug: PITCHFORK_MAIN_SKILL_SLUG,
+    title: PITCHFORK_MAIN_SKILL_TITLE,
+    description: PITCHFORK_MAIN_SKILL_DESCRIPTION,
+    body: PITCHFORK_MAIN_SKILL_BODY,
+  }),
+  defineStarterSkill({
+    slug: PITCHFORK_DELEGATION_SKILL_SLUG,
+    title: PITCHFORK_DELEGATION_SKILL_TITLE,
+    description: PITCHFORK_DELEGATION_SKILL_DESCRIPTION,
+    body: PITCHFORK_DELEGATION_SKILL_BODY,
+  }),
+  defineStarterSkill({
+    slug: PITCHFORK_MONOLOGUE_SKILL_SLUG,
+    title: PITCHFORK_MONOLOGUE_SKILL_TITLE,
+    description: PITCHFORK_MONOLOGUE_SKILL_DESCRIPTION,
+    body: PITCHFORK_MONOLOGUE_SKILL_BODY,
+  }),
+  defineStarterSkill({
+    slug: PITCHFORK_WIKI_SKILL_SLUG,
+    title: PITCHFORK_WIKI_SKILL_TITLE,
+    description: PITCHFORK_WIKI_SKILL_DESCRIPTION,
+    body: PITCHFORK_WIKI_SKILL_BODY,
+  }),
+  defineStarterSkill({
+    slug: PITCHFORK_VISUAL_QA_SKILL_SLUG,
+    title: PITCHFORK_VISUAL_QA_SKILL_TITLE,
+    description: PITCHFORK_VISUAL_QA_SKILL_DESCRIPTION,
+    body: PITCHFORK_VISUAL_QA_SKILL_BODY,
+  }),
+  defineStarterSkill({
     slug: PITCHFORK_EXTENSION_AUTHORING_SKILL_SLUG,
     title: PITCHFORK_EXTENSION_AUTHORING_SKILL_TITLE,
     description: PITCHFORK_EXTENSION_AUTHORING_SKILL_DESCRIPTION,
-    body: PITCHFORK_EXTENSION_AUTHORING_SKILL_BODY.trim(),
-    content: PITCHFORK_EXTENSION_AUTHORING_SKILL_CONTENT,
-    sourcePath: `builtin:${PITCHFORK_EXTENSION_AUTHORING_SKILL_SLUG}`,
-  },
+    body: PITCHFORK_EXTENSION_AUTHORING_SKILL_BODY,
+  }),
 ];

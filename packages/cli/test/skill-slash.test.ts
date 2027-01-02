@@ -66,9 +66,14 @@ describe("Skill slash commands (/<skill-slug> [prompt])", () => {
     expect(skills.map((s) => s.slug)).toEqual([
       "custom-audit",
       "pitchfork",
+      "pitchfork-delegation",
       "pitchfork-extension-authoring",
+      "pitchfork-main",
+      "pitchfork-monologue",
+      "pitchfork-tools",
+      "pitchfork-visual-qa",
+      "pitchfork-wiki",
       "swarm",
-      "wiki-maintenance",
     ]);
     expect(skills.find((s) => s.slug === "swarm")).toMatchObject({
       source: "wiki",

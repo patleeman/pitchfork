@@ -517,7 +517,7 @@ describe("@pitchfork/runtime and PitchforkMcpServer", () => {
     expect(codexHydration.recentEntriesText).toContain("Check the wiki structure.");
     expect(codexHydration.recentEntriesText).toContain("Handled on antigravity");
     expect(codex.startedConfigs[0]!.systemInstructions).toContain("/root.md");
-    expect(codex.startedConfigs[0]!.systemInstructions).toContain("/skills/wiki-maintenance.md");
+    expect(codex.startedConfigs[0]!.systemInstructions).toContain("/roles/supervisor.md");
 
     // Manual reset (/new or /clear) seals current Codex segment and starts a fresh hydrated Codex segment.
     await runtime.resetSegment("main");

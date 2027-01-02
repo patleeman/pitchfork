@@ -1655,6 +1655,7 @@ export function createMonologueExtension(
           return api.runtime.wiki.ensureMissingNodes(
             defaults,
             "Seed missing default Field Manual and monologue scratchpad nodes",
+            { skipPreviouslyDeleted: true },
           );
         } catch (err) {
           console.warn(
@@ -3973,8 +3974,22 @@ export function createMonologueExtension(
         if (dueLines.length === 0) {
           dueLines.push("- None.");
         }
+        const hasMonoSkill =
+          typeof api.runtime.wiki?.readRaw === "function" &&
+          api.runtime.wiki.readRaw("/skills/pitchfork-monologue.md") !== null;
+        const hasWikiSkill =
+          typeof api.runtime.wiki?.readRaw === "function" &&
+          api.runtime.wiki.readRaw("/skills/pitchfork-wiki.md") !== null;
+        const skillHint =
+          hasMonoSkill && hasWikiSkill
+            ? " Load `/skills/pitchfork-monologue.md` for the full wake playbook (and `/skills/pitchfork-wiki.md` before editing or culling wiki nodes)."
+            : hasMonoSkill
+              ? " Load `/skills/pitchfork-monologue.md` for the full wake playbook."
+              : hasWikiSkill
+                ? " Load `/skills/pitchfork-wiki.md` before editing or culling wiki nodes."
+                : "";
         return [
-          "You are Pitchfork's periodic Internal Monologue supervisor, forked directly from Main's live ledger head.",
+          `You are Pitchfork's periodic Internal Monologue supervisor, forked directly from Main's live ledger head.${skillHint}`,
           `Trigger: ${opts.trigger}${opts.reason ? ` (${opts.reason})` : ""}`,
           nightLine,
           "",
@@ -4030,7 +4045,6 @@ export function createMonologueExtension(
           "/root.md",
           "/monologue/roster.md",
           "/monologue/notes.md",
-          "/skills/wiki-maintenance.md",
           "/roles/supervisor.md",
         ];
         if (typeof api.runtime.wiki?.readRaw !== "function") {

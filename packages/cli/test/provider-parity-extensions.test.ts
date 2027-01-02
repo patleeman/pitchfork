@@ -160,7 +160,7 @@ describe("Phase 1 extensions: prefix-cache hygiene, managed skills, and perModel
         skillDirs: string[];
       };
       expect(listed.skillDirs[0]).toContain(path.join("runtime", "skills"));
-      expect(fs.existsSync(path.join(listed.skillDirs[0]!, "wiki-maintenance", "SKILL.md"))).toBe(
+      expect(fs.existsSync(path.join(listed.skillDirs[0]!, "pitchfork-wiki", "SKILL.md"))).toBe(
         true,
       );
       expect(listed.skillDirs).toContain(extraSkillsDir);

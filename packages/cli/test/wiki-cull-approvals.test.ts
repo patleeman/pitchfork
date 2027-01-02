@@ -104,9 +104,9 @@ describe("autonomous supervisor-owned wiki-cull & strict legacy approval safety"
       expect(instructions).toContain("wiki_cull_apply");
       expect(instructions).toContain("wiki_cull_dismiss");
       expect(instructions).toContain("supervisor-auto");
-      expect(instructions).toContain("actual wiki files");
-      expect(instructions).toContain("doctrines");
-      expect(instructions).toContain("promote");
+      const wikiSkill = daemon.runtime.wiki.readRaw("/skills/pitchfork-wiki.md") ?? "";
+      expect(wikiSkill).toContain("actual files");
+      expect(wikiSkill).toContain("promote");
       expect(instructions).not.toMatch(/human-approved before deletion/i);
     } finally {
       await daemon.close();

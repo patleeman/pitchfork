@@ -267,6 +267,7 @@ describe("Hot reload, live multi-host fk-runner, human wiki/blobs, and WAL-safe 
         "pact",
         "pages",
         "provider-retry",
+        "providers",
         "push-notifications",
         "reconciler",
         "routing",

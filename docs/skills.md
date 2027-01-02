@@ -1,49 +1,62 @@
 # Skills
 
 Skills are runbooks agents load on demand. A Skill tells an agent how
-to do a repeated job: scan a repo, review a design, or run a routine
-check. Skills live in the Wiki under `/skills/`.
+to do a repeated job: run Main, delegate and review work, execute
+Background Monologue, curate the Wiki, verify UI renders, or build an
+extension.
 
 ## What a Skill does
 
 A Skill page has a name, a summary, and steps. When a task matches
-the Skill, the agent loads it before acting. The agent follows the
-steps and reports back. This keeps repeated work consistent across
-sessions.
+the Skill, the agent loads it before acting and follows the steps.
+This keeps repeated work consistent across sessions while keeping
+everyday prompts lean.
 
 Skills are not standing rules. Standing rules live in the Wiki under
 `/root.md`, `/roles/`, `/domains/`, and `/projects/`. A Skill is a
-procedure an agent picks up for one job.
+procedure an agent picks up for one runtime scenario or job.
 
-## Built-in `pitchfork` Skill
+## Transparent starter Skills in your Wiki
 
-Pitchfork includes a portable built-in `pitchfork` Skill
-(`packages/core/src/builtin-skills.ts`, `sourcePath: "builtin:pitchfork"`).
-It teaches agents Pitchfork's core workflow—One Agent trunk, Fork &
-Merge, Meta-Harness supervision, self-managed Wiki, Background
-Monologue, calm attention tiers, and extensions—plus role boundaries,
-when to call each tool, and basic `fk` commands.
+All starter Skills live directly in your Wiki under `/skills/<slug>.md`
+so you can read, edit, customize, or delete every one of them in the
+Wiki UI or Git. There is no hidden built-in fallback: if you delete a
+starter Skill, it stays deleted.
 
-The built-in Skill is always available across Antigravity, Codex, Pi,
-and OpenCode and appears in `skills_list` and the Desktop Skills view.
+| Wiki path                                  | Runtime scenario                                                                                                        |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
+| `/skills/pitchfork.md`                     | Core overview, role boundaries, scenario map, and `fk` CLI basics                                                       |
+| `/skills/pitchfork-tools.md`               | Compact MCP tool index grouped by workflow                                                                              |
+| `/skills/pitchfork-main.md`                | Running Main: non-blocking forks, wakeups, steer-first concurrent forks, Projects, Attention Dock, and directives       |
+| `/skills/pitchfork-delegation.md`          | Supervisors, Workers, and Independent Reviewers: decomposition, rigor, verification ladder, and de-anchored review      |
+| `/skills/pitchfork-monologue.md`           | Background Monologue: cadence, roster syntax, delegated Projects, post-ship sensors, loop caps, and escalations         |
+| `/skills/pitchfork-wiki.md`                | Tree Wiki stewardship: `supervisor-auto` ownership, lint rules, provenance, `wiki-cull` audits, and promotion           |
+| `/skills/pitchfork-visual-qa.md`           | UI verification: lived-in before/after renders, dark/light and responsive postures, critique, and taste-vs-code reviews |
+| `/skills/pitchfork-extension-authoring.md` | Creating, testing, approving, and reloading Pitchfork extensions with `@pitchfork/sdk` and `fk ext`                     |
+
+Every starter Skill passes the Wiki linter (`lintWikiNode`) with zero
+errors and zero warnings, so edits in the Wiki UI or via `wiki_propose`
+save cleanly.
+
+### Precedence and upgrades
 
 Skill resolution follows this precedence order:
 
-1. Your Wiki override at `/skills/pitchfork.md` (highest priority).
-2. The built-in `pitchfork` Skill.
-3. Extra skill directories configured in `extensions.skills.extraDirs`.
+1. Your Wiki pages under `/skills/*.md` (highest priority; single source of truth).
+2. Extra skill directories configured in `extensions.skills.extraDirs`.
 
-To customize how Pitchfork explains its workflow to your agents, create
-`/skills/pitchfork.md` in your Wiki; it overrides the built-in copy
-cleanly without editing source files.
+When Pitchfork upgrades an existing Wiki, it seeds any newly introduced
+starter `/skills/<slug>.md` files **once**—never overwriting files you
+edited and never resurrecting files you deleted (verified via Git history).
+To restore a deleted starter Skill later, check it out from your Wiki Git
+history or copy its template from `packages/core/src/builtin-skills.ts`.
 
 ## How Skills reach agents
 
-Wiki and built-in Skill pages materialize into each provider harness.
-Pitchfork syncs skills into the data directory and writes a
-harness-specific skill file for each provider. The sync writes a
-bundle hash, so a change to a Skill page produces a new bundle. The
-agent then loads the Skill by name when a task matches.
+Pitchfork syncs `/skills/*.md` pages from your Wiki into the data
+directory and writes a harness-specific skill bundle for each provider
+(Antigravity, Codex, Pi, and OpenCode). Each change produces a new
+bundle hash so providers pick up edits cleanly.
 
 ## Import a Skill
 
@@ -78,5 +91,5 @@ reports results in the same conversation.
 - Keep the page short. A Skill that fits on one screen gets used.
 
 See [Wiki and Monologue](wiki-and-monologue.md) for where Skills
-sit in the Wiki, and [Automations](automations.md) for scheduled
-work that uses Skills.
+sit in the Wiki, [Extensions](extensions.md) for extension authoring,
+and [Automations](automations.md) for scheduled work that uses Skills.

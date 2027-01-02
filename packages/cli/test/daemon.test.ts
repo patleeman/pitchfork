@@ -190,11 +190,11 @@ describe("fkd HTTP/WS/MCP server and WebSocket FrameTransport bridge", () => {
       const msgRes = await fetch(`${daemon.baseUrl}/api/v1/main/message`, {
         method: "POST",
         headers: authHeader,
-        body: JSON.stringify({ text: "hello pitchfork daemon" }),
+        body: JSON.stringify({ text: "hello daemon" }),
       });
       expect(msgRes.status).toBe(200);
       const msgJson = (await msgRes.json()) as { entry: { text: string } };
-      expect(msgJson.entry.text).toBe("[local-pi] hello pitchfork daemon");
+      expect(msgJson.entry.text).toBe("[local-pi] hello daemon");
 
       await new Promise((r) => setTimeout(r, 40));
       expect(wsEvents.some((e) => e["type"] === "text_delta")).toBe(true);
@@ -261,7 +261,7 @@ describe("fkd HTTP/WS/MCP server and WebSocket FrameTransport bridge", () => {
       const mcpJson = (await goodMcp.json()) as {
         result: { structuredContent: { entries: unknown[] } };
       };
-      expect(mcpJson.result.structuredContent.entries).toHaveLength(7);
+      expect(mcpJson.result.structuredContent.entries).toHaveLength(16);
 
       uiWs.close();
       hostWs.close();

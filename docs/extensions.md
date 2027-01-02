@@ -23,9 +23,9 @@ fk ext doctor
 
 Every scaffold includes `pitchfork.json`, `index.mjs`, `package.json`, `README.md`, and a runnable `test/extension.test.mjs` suite (`node --test`). Use `--force` only when you intentionally want to overwrite a non-empty target directory.
 
-## Built-in authoring skill
+## Starter authoring skill
 
-Pitchfork ships the built-in `pitchfork-extension-authoring` skill automatically alongside `pitchfork`. Agents can invoke `/pitchfork-extension-authoring` to review manifest rules, minimal capabilities, `@pitchfork/sdk` APIs, `@pitchfork/sdk/testing`, and the safe install/approve/reload workflow. Override it anytime with a wiki node at `/skills/pitchfork-extension-authoring.md`.
+Pitchfork seeds `/skills/pitchfork-extension-authoring.md` directly into your editable Tree Wiki alongside its other scenario skills (see [Skills](skills.md)). Agents can invoke `/pitchfork-extension-authoring` to review manifest rules, minimal capabilities, `@pitchfork/sdk` APIs, `@pitchfork/sdk/testing`, and the safe install/approve/reload workflow. Edit or delete `/skills/pitchfork-extension-authoring.md` anytime—there is no hidden built-in fallback.
 
 ## Safe install and content-hash approval
 

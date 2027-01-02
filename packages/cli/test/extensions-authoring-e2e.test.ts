@@ -324,14 +324,14 @@ describe("Extension authoring, scaffolding, and safe install E2E", () => {
     }
   });
 
-  it("materializes pitchfork-extension-authoring built-in skill and passes skill vetting with zero warnings", () => {
+  it("seeds pitchfork-extension-authoring as an editable wiki skill and passes skill vetting with zero warnings", () => {
     const dir = makeTmpDir("pf-ext-skill-");
     const wiki = new GitWikiStore(path.join(dir, "wiki"));
 
     // Passes fail-closed skill vetting with zero warnings.
     expect(vetSkillMarkdown(PITCHFORK_EXTENSION_AUTHORING_SKILL_CONTENT)).toEqual([]);
 
-    // Materializes into runtime skills directory.
+    // Materializes into runtime skills directory directly from /skills/pitchfork-extension-authoring.md.
     const synced = syncWikiSkills(wiki, dir);
     expect(synced.rootDir).not.toBeNull();
     const skillPath = path.join(
@@ -340,9 +340,9 @@ describe("Extension authoring, scaffolding, and safe install E2E", () => {
       "SKILL.md",
     );
     expect(fs.existsSync(skillPath)).toBe(true);
-    expect(fs.readFileSync(skillPath, "utf8")).toBe(PITCHFORK_EXTENSION_AUTHORING_SKILL_CONTENT);
+    expect(fs.readFileSync(skillPath, "utf8")).toContain("Pitchfork Extension Authoring");
 
-    // Respects wiki > builtin > dir precedence.
+    // Wiki skill takes precedence over extraDirs.
     const extraDir = path.join(dir, "extra-skills");
     fs.mkdirSync(path.join(extraDir, PITCHFORK_EXTENSION_AUTHORING_SKILL_SLUG), {
       recursive: true,
@@ -358,8 +358,8 @@ describe("Extension authoring, scaffolding, and safe install E2E", () => {
       listDefault.find((s) => s.slug === PITCHFORK_EXTENSION_AUTHORING_SKILL_SLUG),
     ).toMatchObject({
       slug: PITCHFORK_EXTENSION_AUTHORING_SKILL_SLUG,
-      source: "builtin",
-      path: `builtin:${PITCHFORK_EXTENSION_AUTHORING_SKILL_SLUG}`,
+      source: "wiki",
+      path: `/skills/${PITCHFORK_EXTENSION_AUTHORING_SKILL_SLUG}.md`,
     });
 
     wiki.applyCommit(
@@ -385,6 +385,7 @@ describe("Extension authoring, scaffolding, and safe install E2E", () => {
       slug: PITCHFORK_EXTENSION_AUTHORING_SKILL_SLUG,
       source: "wiki",
       path: `/skills/${PITCHFORK_EXTENSION_AUTHORING_SKILL_SLUG}.md`,
+      title: "Team Extension Guide",
     });
   });
 

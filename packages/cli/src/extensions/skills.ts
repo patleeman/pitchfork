@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import type { ExtensionViewItem, ExtensionViewPayload } from "@pitchfork/core";
 import type { ExtensionApi, PitchforkExtension } from "@pitchfork/runtime";
+import { BOOTSTRAP_WIKI_FILES } from "@pitchfork/wiki";
 
 export const MAX_SKILL_FILE_BYTES = 256 * 1024;
 
@@ -315,6 +316,35 @@ export function createSkillsExtension(): PitchforkExtension {
       api.registerService({
         start() {
           applyExtraDirs();
+          if (typeof api.runtime.wiki?.ensureMissingNodes === "function") {
+            const starterDomains = ["/domains/engineering.md", "/domains/writing-style.md"];
+            const starterDomainSet = new Set(starterDomains);
+            const upgradeSeedFiles = BOOTSTRAP_WIKI_FILES.filter(
+              (f) => f.path.startsWith("/skills/") || starterDomainSet.has(f.path),
+            );
+            try {
+              const created = api.runtime.wiki.ensureMissingNodes(
+                upgradeSeedFiles,
+                "Seed missing starter scenario skills and domain guides",
+                { skipPreviouslyDeleted: true },
+              );
+              const createdDomains = created.filter((p) => starterDomainSet.has(p));
+              if (
+                createdDomains.length > 0 &&
+                typeof api.runtime.wiki.ensureRootMounts === "function"
+              ) {
+                api.runtime.wiki.ensureRootMounts(
+                  createdDomains,
+                  "Mount newly seeded starter domain guides in /root.md",
+                );
+              }
+            } catch (err) {
+              console.warn(
+                "[skills] failed seeding starter wiki files:",
+                err instanceof Error ? err.message : String(err),
+              );
+            }
+          }
           api.runtime.syncManagedSkills();
         },
         stop() {
@@ -378,7 +408,7 @@ export function createSkillsExtension(): PitchforkExtension {
         {
           name: "skills_list",
           description:
-            "List all installed skills (wiki nodes under `/skills/`, built-in Pitchfork skills, and extra skill directories) plus active materialized skill directories.",
+            "List all installed skills (editable wiki nodes under `/skills/` and extra skill directories) plus active materialized skill directories.",
           supervisorOnly: false,
           inputSchema: { type: "object", properties: {} },
         },
@@ -417,7 +447,6 @@ export function createSkillsExtension(): PitchforkExtension {
         (): ExtensionViewPayload => {
           const skills = api.runtime.listInstalledSkills();
           const wikiCount = skills.filter((s) => s.source === "wiki").length;
-          const builtinCount = skills.filter((s) => s.source === "builtin").length;
           const dirCount = skills.filter((s) => s.source === "dir").length;
           const items: ExtensionViewItem[] = skills.map((s) => {
             const node = s.source === "wiki" ? api.runtime.wiki.readNode(s.path) : null;
@@ -432,7 +461,7 @@ export function createSkillsExtension(): PitchforkExtension {
           return {
             kind: "list_detail",
             title: "Installed Skills",
-            summary: `${skills.length} skill(s) (${builtinCount} built-in, ${wikiCount} wiki, ${dirCount} external)`,
+            summary: `${skills.length} skill(s) (${wikiCount} wiki, ${dirCount} external)`,
             emptyMessage:
               "No skills installed yet. Press [i] to import a local SKILL.md into /skills/.",
             items,

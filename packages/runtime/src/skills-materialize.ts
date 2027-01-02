@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { BUILTIN_SKILLS, type SkillDescriptor } from "@pitchfork/core";
+import type { SkillDescriptor } from "@pitchfork/core";
 import type { GitWikiStore } from "@pitchfork/wiki";
 
 const SAFE_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -93,9 +93,10 @@ export function formatAgentSkillMarkdown(input: {
 }
 
 /**
- * Exports all `/skills/*.md` wiki nodes plus built-in Pitchfork skills into deterministic,
- * lexicographically sorted `SkillDescriptor` payloads ready for local or remote materialization.
- * Precedence: wiki `/skills/<slug>.md` overrides any built-in skill sharing the same slug.
+ * Exports all `/skills/*.md` wiki nodes into deterministic, lexicographically sorted
+ * `SkillDescriptor` payloads ready for local or remote materialization.
+ * The user's Wiki `/skills/` directory is the single transparent source of truth:
+ * starter skills are seeded directly into `/skills/*.md` and deleted skills are never resurrected.
  */
 export function buildWikiSkillDescriptors(wiki: GitWikiStore): SkillDescriptor[] {
   const skillPaths = wiki
@@ -134,19 +135,6 @@ export function buildWikiSkillDescriptors(wiki: GitWikiStore): SkillDescriptor[]
       content,
       sha256: sha256Hex(content),
       sourcePath: node.path,
-    });
-  }
-
-  for (const builtin of BUILTIN_SKILLS) {
-    if (usedSlugs.has(builtin.slug)) continue;
-    usedSlugs.add(builtin.slug);
-    descriptors.push({
-      slug: builtin.slug,
-      name: builtin.slug,
-      description: builtin.description,
-      content: builtin.content,
-      sha256: sha256Hex(builtin.content),
-      sourcePath: builtin.sourcePath,
     });
   }
 
@@ -325,7 +313,7 @@ export interface InstalledSkillSummary {
   readonly slug: string;
   readonly title: string;
   readonly summary: string;
-  readonly source: "wiki" | "builtin" | "dir";
+  readonly source: "wiki" | "dir";
   readonly path: string;
   readonly content: string;
 }
@@ -371,9 +359,8 @@ function parseSimpleSkillFrontmatter(raw: string): {
 }
 
 /**
- * Lists all installed skills from `/skills/*.md` wiki nodes, built-in Pitchfork skills, and
- * active extra skill directories, deduplicated by slug (precedence: wiki > builtin > dir)
- * and sorted deterministically.
+ * Lists all installed skills from `/skills/*.md` wiki nodes and active extra skill directories,
+ * deduplicated by slug (precedence: wiki > dir) and sorted deterministically.
  */
 export function listInstalledSkills(
   wiki: GitWikiStore,
@@ -394,18 +381,6 @@ export function listInstalledSkills(
       source: "wiki",
       path: node.path,
       content: stripWikiFrontmatter(node.raw),
-    });
-  }
-
-  for (const builtin of BUILTIN_SKILLS) {
-    if (bySlug.has(builtin.slug)) continue;
-    bySlug.set(builtin.slug, {
-      slug: builtin.slug,
-      title: builtin.title,
-      summary: builtin.description,
-      source: "builtin",
-      path: builtin.sourcePath,
-      content: builtin.body,
     });
   }
 
