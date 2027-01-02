@@ -35,25 +35,30 @@ function json(body: unknown, status = 200): RawResponse {
 export interface DemoBackend {
   transport: Transport;
   subscribe(listener: (event: ServerEvent) => void): { close(): void };
+  setTourBeat?: (beat: TourScenario) => void;
 }
 
 import { DEMO_DESIGN_HTML } from "./demo-screens";
+import type { TourScenario } from "./embed";
+import { buildStressDataset, isStressFixtureRequested } from "./stress-fixture";
 import {
-  buildStressDataset,
-  type DemoFixtureKind,
-  isStressFixtureRequested,
-} from "./stress-fixture";
+  buildTourDataset,
+  isTourFixtureRequested,
+  TOUR_ATTENTION_DECISION_ID,
+} from "./tour-fixture";
 
-export type { DemoFixtureKind };
+export type DemoFixtureKind = "default" | "stress" | "tour";
 export { DEMO_DESIGN_HTML };
 
 export interface DemoBackendOptions {
   fixture?: DemoFixtureKind;
+  tourBeat?: TourScenario;
 }
 
 export function createDemoBackend(options?: DemoBackendOptions): DemoBackend {
   const fixture: DemoFixtureKind =
-    options?.fixture ?? (isStressFixtureRequested() ? "stress" : "default");
+    options?.fixture ??
+    (isTourFixtureRequested() ? "tour" : isStressFixtureRequested() ? "stress" : "default");
   const listeners = new Set<(event: ServerEvent) => void>();
   const emit = (event: ServerEvent) => {
     for (const listener of listeners) listener(event);
@@ -117,7 +122,7 @@ export function createDemoBackend(options?: DemoBackendOptions): DemoBackend {
   }
 
   let latestSeq = 19079;
-  const wikiCommit = "a4f82c19d3e0";
+  let wikiCommit = "a4f82c19d3e0";
 
   const threads: Record<string, ThreadRecord> = {
     thr_canvas_zoom: {
@@ -1832,8 +1837,8 @@ Select any sentence in this document to trigger the **floating selection bubble 
       title: n.title,
       summary: n.summary,
       approvalPolicy: "supervisor-auto",
-      involvement: "check-in",
-      hasVerification: path.startsWith("/projects/"),
+      involvement: fixture === "tour" ? "hands-off" : "check-in",
+      hasVerification: fixture !== "tour" && path.startsWith("/projects/"),
     }));
   }
 
@@ -1861,8 +1866,8 @@ Select any sentence in this document to trigger the **floating selection bubble 
         ordinal: 1,
         provider: activeProvider,
         model: activeModel,
-        host: "atlas",
-        cwd: "/workspace/pitchfork",
+        host: fixture === "tour" ? "local" : "atlas",
+        cwd: fixture === "tour" ? "/workspace/northstar" : "/workspace/pitchfork",
         status: "active",
         startedAt: nowIso(-140),
       },
@@ -1885,7 +1890,47 @@ Select any sentence in this document to trigger the **floating selection bubble 
   const demoBlobs = new Map<string, { contentBase64: string; mimeType: string }>();
   let demoQueueSeq = 0;
 
-  if (fixture === "stress") {
+  function replaceRecord<T>(target: Record<string, T>, next: Record<string, T>) {
+    for (const key of Object.keys(target)) delete target[key];
+    Object.assign(target, next);
+  }
+
+  function applyTourBeat(beat: TourScenario) {
+    for (const timer of simulationTimers) clearTimeout(timer);
+    simulationTimers.clear();
+    threadTimers.clear();
+    demoActiveTurns.clear();
+    activeTurnIds.clear();
+    activeWorkerOwners.clear();
+    for (const key of Object.keys(demoQueues)) delete demoQueues[key];
+    demoBlobs.clear();
+
+    const tour = buildTourDataset(nowIso, beat);
+    latestSeq = tour.latestSeq;
+    wikiCommit = tour.wikiCommit;
+    replaceRecord(threads, tour.threads);
+    replaceRecord(threadEvents, tour.threadEvents);
+    ledger = [...tour.ledger];
+    for (const key of Object.keys(ledgerTags)) delete ledgerTags[Number(key)];
+    Object.assign(ledgerTags, tour.ledgerTags);
+    approvals = [...tour.approvals];
+    demoAttention = [...tour.attention];
+    proposals = [...tour.proposals];
+    demoCullBatches = [];
+    topics.splice(0, topics.length, ...tour.topics);
+    replaceRecord(pages, tour.pages);
+    replaceRecord(designs, tour.designs);
+    replaceRecord(wikiNodes, tour.wikiNodes);
+    replaceRecord(demoWikiUsage, tour.wikiUsage);
+    demoMonologueLastRun = tour.monologueLastRun;
+    demoDismissedNoticeIds.clear();
+    demoResumedNoticeIds.clear();
+    demoProactivePill = null;
+  }
+
+  if (fixture === "tour") {
+    applyTourBeat(options?.tourBeat ?? "tour-fork");
+  } else if (fixture === "stress") {
     const stress = buildStressDataset(nowIso, wikiCommit);
     latestSeq = stress.latestSeq;
     for (const key of Object.keys(threads)) delete threads[key];
@@ -2662,6 +2707,23 @@ Select any sentence in this document to trigger the **floating selection bubble 
         demoAttention = demoAttention.map((i) => (i.id === id ? resolved : i));
         const counts = attentionCounts();
         emit({ type: "attention_resolved", item: resolved, counts });
+        if (fixture === "tour" && op === "answer" && id === TOUR_ATTENTION_DECISION_ID) {
+          const pickedShip = body.optionId === "ship";
+          appendMainSummary(
+            pickedShip
+              ? "Got it—shipping the Stripe webhook test fix to production now."
+              : "Sounds good—holding the Stripe webhook test fix for Monday's release.",
+          );
+          const idxTopic = topics.findIndex((t) => t.id === "top_northstar");
+          if (idxTopic >= 0 && topics[idxTopic]) {
+            topics[idxTopic] = {
+              ...topics[idxTopic]!,
+              delegationState: "healthy",
+              nextAction: pickedShip ? "Shipping now" : "Held for Monday",
+              updatedAt: nowIso(0),
+            };
+          }
+        }
         return json({ item: resolved, counts });
       }
 
@@ -3429,15 +3491,19 @@ Select any sentence in this document to trigger the **floating selection bubble 
           wikiCommit,
           entries: wikiEntries().map((e) => ({
             ...e,
-            usage: demoWikiUsage[e.path] ?? {
-              path: e.path,
-              reads: 4,
-              mounts: 1,
-              hints: 2,
-              totalHits: 7,
-              lastUsedAt: nowIso(-240),
-              lastKind: "hint",
-            },
+            ...(fixture === "tour"
+              ? {}
+              : {
+                  usage: demoWikiUsage[e.path] ?? {
+                    path: e.path,
+                    reads: 4,
+                    mounts: 1,
+                    hints: 2,
+                    totalHits: 7,
+                    lastUsedAt: nowIso(-240),
+                    lastKind: "hint",
+                  },
+                }),
           })),
         });
       }
@@ -4038,6 +4104,7 @@ Select any sentence in this document to trigger the **floating selection bubble 
 
   return {
     transport,
+    ...(fixture === "tour" ? { setTourBeat: applyTourBeat } : {}),
     subscribe(listener) {
       simulationDisposed = false;
       listeners.add(listener);

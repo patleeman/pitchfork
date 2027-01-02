@@ -9,7 +9,13 @@ export const EMBED_SCENARIO_IDS = [
   "design",
   "wiki",
   "attention",
+  "tour-fork",
+  "tour-wiki",
+  "tour-monologue",
 ] as const;
+
+export const TOUR_SCENARIO_IDS = ["tour-fork", "tour-wiki", "tour-monologue"] as const;
+export type TourScenario = (typeof TOUR_SCENARIO_IDS)[number];
 
 export type EmbedTheme = (typeof EMBED_THEME_IDS)[number];
 export type EmbedScenario = (typeof EMBED_SCENARIO_IDS)[number];
@@ -51,6 +57,15 @@ export function wantsDemoMode(search: string): boolean {
   }
 }
 
+export function wantsTourMode(search: string = hasWindow() ? window.location.search : ""): boolean {
+  try {
+    const params = new URLSearchParams(search);
+    return params.get("embed") === "1" && params.get("tour") === "1";
+  } catch {
+    return false;
+  }
+}
+
 export function embedThemeFromSearch(search: string): EmbedTheme | null {
   try {
     const params = new URLSearchParams(search);
@@ -62,6 +77,15 @@ export function embedThemeFromSearch(search: string): EmbedTheme | null {
   } catch {
     return null;
   }
+}
+
+export function isTourScenario(scenario: EmbedScenario): scenario is TourScenario {
+  return (TOUR_SCENARIO_IDS as readonly string[]).includes(scenario);
+}
+
+/** Ensures tour-* scenarios only run when launched explicitly with `?embed=1&tour=1`. */
+export function canRunEmbedScenario(scenario: EmbedScenario, tourMode: boolean): boolean {
+  return isTourScenario(scenario) ? tourMode : true;
 }
 
 /** Parses only plain, supported command objects. Unknown data never reaches app actions. */

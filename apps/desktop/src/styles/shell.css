@@ -2783,3 +2783,126 @@
   background-color: var(--pf-doc-find-fallback-active-bg);
   box-shadow: 0 0 0 1px var(--pf-doc-find-fallback-ring);
 }
+
+/* Compact vertical rhythm strictly for ?embed=1&tour=1 so all 3 Beat 1 exchanges fit above the fold. */
+[data-tour="1"] [data-pf-main] .mx-auto.flex.w-full.max-w-3xl.flex-col.pb-20 {
+  padding-bottom: 0.75rem;
+}
+
+[data-tour="1"] [data-pf-main] .v-row > div {
+  padding-top: 0.15rem;
+  padding-bottom: 0.15rem;
+}
+
+[data-tour="1"] [data-pf-main] .v-row [class*="group/message"] {
+  margin-top: 0.3rem;
+  margin-bottom: 0.3rem;
+}
+
+[data-tour="1"] [data-pf-main] .v-row .my-4 {
+  margin-top: 0.35rem;
+  margin-bottom: 0.35rem;
+}
+
+[data-tour="1"] [data-pf-main] .pf-user-bubble {
+  padding: 0.4rem 0.85rem;
+}
+
+/* Collapse hover-only action/meta rows visually while keeping controls in the keyboard Tab order. */
+[data-tour="1"] [data-pf-main] .v-row div:has(> [data-message-meta]) {
+  height: 0;
+  min-height: 0;
+  max-height: 0;
+  overflow: hidden;
+  opacity: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  line-height: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+[data-tour="1"] [data-pf-main] .v-row:hover div:has(> [data-message-meta]),
+[data-tour="1"] [data-pf-main] .v-row:focus-within div:has(> [data-message-meta]) {
+  height: auto;
+  max-height: 4rem;
+  overflow: visible;
+  opacity: 1;
+  margin-top: 0.25rem;
+  line-height: normal;
+  pointer-events: auto;
+}
+
+[data-tour="1"] [data-pf-main] .v-row .pf-prose > :first-child {
+  margin-top: 0;
+}
+
+[data-tour="1"] [data-pf-main] .v-row .pf-prose > :last-child {
+  margin-bottom: 0;
+}
+
+[data-tour="1"] [data-pf-main] .pf-activity-strip {
+  margin-top: 0.1rem;
+  margin-bottom: 0.15rem;
+}
+
+/* Eliminate Beat 2 truncation on the single Workbench tab and Main chat Wiki strip. */
+[data-tour="1"] [data-pf-bench] .pf-mac-tab {
+  max-width: 260px;
+}
+
+[data-tour="1"] [data-pf-bench] [data-tab-pill-title] {
+  max-width: 220px;
+}
+
+[data-tour="1"][data-bench="docked"] [data-pf-main] [data-activity-strip="wiki"] {
+  gap: 0.375rem;
+}
+
+[data-tour="1"][data-bench="docked"] [data-pf-main] [data-activity-strip="wiki"] > div,
+[data-tour="1"][data-bench="docked"] [data-pf-main] [data-activity-strip="wiki"] > div > button {
+  gap: 0.375rem;
+}
+
+[data-tour="1"][data-bench="docked"]
+  [data-pf-main]
+  [data-activity-strip="wiki"]
+  [data-wiki-strip-label],
+[data-tour="1"][data-bench="docked"]
+  [data-pf-main]
+  [data-activity-strip="wiki"]
+  [data-wiki-strip-open] {
+  width: auto;
+}
+
+[data-tour="1"][data-bench="docked"]
+  [data-pf-main]
+  [data-activity-strip="wiki"]
+  [data-wiki-strip-time],
+[data-tour="1"][data-bench="docked"]
+  [data-pf-main]
+  [data-activity-strip="wiki"]
+  > div
+  > button[aria-expanded]:last-child {
+  display: none;
+}
+
+[data-tour="1"][data-bench="docked"] [data-pf-main] [data-activity-strip="wiki"] {
+  margin-left: -0.25rem;
+  margin-right: -0.25rem;
+}
+
+[data-tour="1"][data-bench="docked"] [data-pf-main] [data-composer-footer] {
+  gap: 0.25rem;
+}
+
+/* Keep Wiki tree labels crisp with zero ellipses at both 1200×700 and 1080×640. */
+[data-tour="1"] [data-wiki-view] nav {
+  padding-left: 0.35rem;
+  padding-right: 0.35rem;
+}
+
+[data-tour="1"] [data-wiki-view] nav button {
+  font-size: 12px;
+}

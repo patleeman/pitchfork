@@ -49,6 +49,7 @@ import {
   setMainSurface,
   setMainViewMode,
   swapBenchSide,
+  switchTourBeat,
   type Tab,
   type TabKind,
   type TabProps,
@@ -66,7 +67,13 @@ import {
   resolveFindTarget,
   setActiveFindPane,
 } from "./lib/document-find";
-import { type EmbedScenario, isEmbedRequest, mountEmbedBridge } from "./lib/embed";
+import {
+  canRunEmbedScenario,
+  type EmbedScenario,
+  isEmbedRequest,
+  mountEmbedBridge,
+  wantsTourMode,
+} from "./lib/embed";
 import {
   type EntityPillKind,
   hydrateEntityPillsInElement,
@@ -82,6 +89,7 @@ import {
 } from "./lib/presence";
 import { useStore } from "./lib/store";
 import { applyTheme, themeInfo } from "./lib/themes";
+import { TOUR_WIKI_CHECKOUT_PATH } from "./lib/tour-fixture";
 import { isTauri } from "./lib/transport";
 import {
   canAutoReloadBundle,
@@ -334,6 +342,7 @@ export function App() {
     if (!isEmbedRequest()) return;
 
     const runScenario = async (scenario: EmbedScenario) => {
+      if (!canRunEmbedScenario(scenario, wantsTourMode())) return;
       switch (scenario) {
         case "main":
           setMainSurface("main");
@@ -375,6 +384,27 @@ export function App() {
             if (approval && approvalEntry) jumpToSeq(approvalEntry.seq, "Needs your review");
             else if (state.proposals[0]) openWiki(state.proposals[0].path);
           }
+          break;
+        case "tour-fork":
+          if (!(await switchTourBeat("tour-fork"))) return;
+          setMainSurface("main");
+          setMainViewMode("chat");
+          ui.set({ bench: "closed" });
+          setBenchPct(null);
+          break;
+        case "tour-wiki":
+          if (!(await switchTourBeat("tour-wiki"))) return;
+          setMainSurface("main");
+          setMainViewMode("chat");
+          openArtifact("wiki", TOUR_WIKI_CHECKOUT_PATH, "Checkout Pricing Doctrine");
+          setBenchPct(60);
+          break;
+        case "tour-monologue":
+          if (!(await switchTourBeat("tour-monologue"))) return;
+          setMainSurface("main");
+          setMainViewMode("chat");
+          ui.set({ bench: "closed" });
+          setBenchPct(null);
           break;
       }
     };
@@ -861,6 +891,7 @@ export function App() {
         className="flex h-full w-full flex-col overflow-hidden bg-background text-foreground"
         data-pf-shell=""
         data-embed={isEmbedRequest() ? "1" : undefined}
+        data-tour={wantsTourMode() ? "1" : undefined}
         data-conn-mode={connMode}
         data-bench={bench}
         data-side={side}

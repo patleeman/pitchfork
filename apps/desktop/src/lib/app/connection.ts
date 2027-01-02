@@ -1,5 +1,5 @@
 import { FkdClient, FkdError, isMissingRoute } from "../api";
-import { isEmbedRequest, wantsDemoMode } from "../embed";
+import { isEmbedRequest, type TourScenario, wantsDemoMode } from "../embed";
 import {
   addRecentHost,
   hydratePrefsToken,
@@ -49,6 +49,8 @@ import {
 } from "./turns-deltas";
 
 const prefs = getPrefsRef();
+let activeTourBackend: { setTourBeat: (beat: TourScenario) => void } | null = null;
+let tourBeatReqGen = 0;
 
 function wantsDemo(): boolean {
   try {
@@ -96,6 +98,8 @@ export function resetServerScopedState(nextBaseUrl: string): void {
   connRef.attentionReqGen += 1;
   connRef.branchReqGen += 1;
   connRef.extensionsReqGen += 1;
+  tourBeatReqGen += 1;
+  activeTourBackend = null;
   stopConnection();
   // Immediately swap out the previous server's client so no request issued before
   // connect() resolves can ever hit Server A with Server A's token.
@@ -281,14 +285,19 @@ async function startDemo(auto: boolean, reason: string) {
   const demo = await import("../demo");
   if (generation !== connRef.connectGeneration) return;
   const backend = demo.createDemoBackend();
+  activeTourBackend = backend.setTourBeat ? { setTourBeat: backend.setTourBeat } : null;
   setClient(new FkdClient({ baseUrl: "http://demo.fkd", transport: backend.transport }));
+  // Subscribe before initial async hydration so an overlapping switchTourBeat()
+  // cannot abort connection setup before live demo events are wired.
+  connRef.socket = backend.subscribe(handleEvent);
   turnsStore.set({ turns: {} });
   data.set({
     mode: "demo",
     autoDemo: auto,
     connError: reason,
-    host: "atlas",
+    host: backend.setTourBeat ? "local" : "atlas",
     latencyMs: 4,
+    wsState: "open",
     baseUrl: auto ? prefs.serverUrl : "demo",
     ledgerTags: {},
     ledgerSummaries: {},
@@ -298,9 +307,33 @@ async function startDemo(auto: boolean, reason: string) {
     attachments: {},
   });
   await hydrate(generation);
-  if (generation !== connRef.connectGeneration) return;
-  connRef.socket = backend.subscribe(handleEvent);
-  data.set({ wsState: "open" });
+}
+
+/** Switches the isolated `?embed=1&tour=1` walkthrough backend to a clean beat snapshot. */
+export async function switchTourBeat(beat: TourScenario): Promise<boolean> {
+  if (!activeTourBackend) return false;
+  const reqGen = ++tourBeatReqGen;
+  const generation = ++connRef.connectGeneration;
+  connRef.attentionMutationEpoch += 1;
+  connRef.attentionReqGen += 1;
+  connRef.branchReqGen += 1;
+  activeTourBackend.setTourBeat(beat);
+  clearPendingDeltas();
+  turnsStore.set({ turns: {} });
+  ui.set({ jump: null, replyTo: null, attentionDiscuss: null, drafts: [], findOpen: false });
+  data.set({
+    ledger: [],
+    ledgerTags: {},
+    threads: {},
+    approvals: [],
+    proposals: [],
+    attention: [],
+    wikiCullBatches: [],
+    pendingWikiCullBatchId: null,
+    lastSeenSeq: 0,
+  });
+  await hydrate(generation);
+  return reqGen === tourBeatReqGen && generation === connRef.connectGeneration;
 }
 
 function startHealthTimer(generation: number) {
@@ -473,11 +506,11 @@ async function hydrate(generation = connRef.connectGeneration) {
   });
   await Promise.all([
     refreshAttention(generation),
-    refreshProviders(),
-    refreshTasks(),
-    refreshTopics(),
-    refreshStatusBoard(),
-    refreshInstalledSkills(),
+    refreshProviders(generation),
+    refreshTasks(generation),
+    refreshTopics(generation),
+    refreshStatusBoard(generation),
+    refreshInstalledSkills(generation),
     refreshExtensions(generation),
     refreshWikiCullBatches(),
     refreshMonologueNotices(),

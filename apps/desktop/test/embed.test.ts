@@ -1,10 +1,20 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FkdClient } from "../src/lib/api";
-import { saveConnection, testConnection } from "../src/lib/app/connection";
+import {
+  connect,
+  resetServerScopedState,
+  saveConnection,
+  switchTourBeat,
+  testConnection,
+} from "../src/lib/app/connection";
+import { answerAttention } from "../src/lib/app/mutations";
+import { data } from "../src/lib/app/state";
+import { canAck } from "../src/lib/attention";
 import { readDraft, readReplyTargetDraft, writeDraft } from "../src/lib/composer-draft";
 import { createDemoBackend } from "../src/lib/demo";
 import { readDictationDeviceId, writeDictationDeviceId } from "../src/lib/dictation";
 import {
+  canRunEmbedScenario,
   EMBED_SCENARIO_IDS,
   EMBED_THEME_IDS,
   type EmbedBridge,
@@ -13,10 +23,13 @@ import {
   isEmbedRequest,
   mountEmbedBridge,
   parseEmbedCommand,
+  TOUR_SCENARIO_IDS,
   wantsDemoMode,
+  wantsTourMode,
 } from "../src/lib/embed";
 import { loadPrefs, savePrefs } from "../src/lib/prefs";
 import { readSavedDrafts, writeSavedDrafts } from "../src/lib/saved-drafts";
+import { TOUR_ATTENTION_DECISION_ID, TOUR_WIKI_CHECKOUT_PATH } from "../src/lib/tour-fixture";
 import type { ServerEvent } from "../src/lib/types";
 import { hasUnsentComposerDraft } from "../src/lib/ui-bundle";
 import { readCollapsedWikiSections, writeCollapsedWikiSections } from "../src/lib/wiki-tree";
@@ -67,6 +80,34 @@ describe("embed URL bootstrap", () => {
     expect(wantsDemoMode("?demo=1")).toBe(true);
     expect(wantsDemoMode("?fixture=stress")).toBe(false);
     expect(wantsDemoMode("?embed=0&demo=0")).toBe(false);
+  });
+
+  it("enables tour mode strictly for ?embed=1&tour=1", () => {
+    expect(wantsTourMode("?embed=1&tour=1")).toBe(true);
+    expect(wantsTourMode("?embed=1&tour=1&theme=mineral")).toBe(true);
+    expect(wantsTourMode("?embed=1")).toBe(false);
+    expect(wantsTourMode("?tour=1")).toBe(false);
+    expect(wantsTourMode("?demo=1&tour=1")).toBe(false);
+    expect(wantsTourMode("?embed=1&tour=0")).toBe(false);
+  });
+
+  it("blocks tour-* scenarios on plain ?embed=1 before mutating UI state", () => {
+    for (const scenario of TOUR_SCENARIO_IDS) {
+      expect(canRunEmbedScenario(scenario, false)).toBe(false);
+      expect(canRunEmbedScenario(scenario, true)).toBe(true);
+    }
+    for (const scenario of [
+      "main",
+      "fork-worker",
+      "page",
+      "design",
+      "wiki",
+      "attention",
+    ] as const) {
+      expect(canRunEmbedScenario(scenario, false)).toBe(true);
+      expect(canRunEmbedScenario(scenario, true)).toBe(true);
+    }
+    expect(createDemoBackend().setTourBeat).toBeUndefined();
   });
 
   it("validates all five initial themes and rejects unsupported parameters", () => {
@@ -155,6 +196,12 @@ describe("same-origin embed bridge", () => {
       type: "pitchfork:embed-theme",
       theme: "mist",
     });
+    for (const scenario of TOUR_SCENARIO_IDS) {
+      expect(parseEmbedCommand({ type: "pitchfork:embed-scenario", scenario })).toEqual({
+        type: "pitchfork:embed-scenario",
+        scenario,
+      });
+    }
 
     windowDouble.dispatch({
       origin: "https://evil.test",
@@ -622,5 +669,267 @@ describe("interactive demo replies", () => {
     const staleDetail = await client.thread(oldWorkerId);
     expect(staleDetail.thread?.status).toBe("discarded");
     subscription.close();
+  });
+});
+
+describe("Northstar 3-beat tour fixture", () => {
+  it("switches cleanly between tour-fork, tour-wiki, and tour-monologue without jargon", async () => {
+    const backend = createDemoBackend({ fixture: "tour" });
+    const client = new FkdClient({ baseUrl: "http://demo.fkd", transport: backend.transport });
+    const events: ServerEvent[] = [];
+    const subscription = backend.subscribe((event) => events.push(event));
+
+    expect(typeof backend.setTourBeat).toBe("function");
+
+    // Beat 1: back-to-back requests forking two parallel workers + instant inline answer.
+    const forkSnap = await client.snapshot();
+    expect(forkSnap.ledger.entries.filter((e) => e.kind === "thread_fork")).toHaveLength(2);
+    expect(forkSnap.ledger.entries.filter((e) => e.kind === "thread_land")).toHaveLength(2);
+    expect(
+      forkSnap.ledger.entries.some(
+        (e) => e.kind === "message" && e.text.includes("14 days max, set in your Billing rules."),
+      ),
+    ).toBe(true);
+    expect(forkSnap.approvals).toHaveLength(0);
+    expect(forkSnap.proposals).toHaveLength(0);
+    const forkAtt = await client.attention({ status: "open" });
+    expect(forkAtt.items).toHaveLength(0);
+
+    // Beat 2: Wiki doctrine extraction with clean tree and zero cull/proposal noise.
+    backend.setTourBeat?.("tour-wiki");
+    const wikiSnap = await client.snapshot();
+    expect(
+      wikiSnap.ledger.entries.some(
+        (e) =>
+          e.kind === "message" &&
+          e.text === "I'll update the wiki with the new doctrine after working on this project.",
+      ),
+    ).toBe(true);
+    const tree = await client.wikiTree();
+    const paths = tree.entries.map((e) => e.path);
+    expect(paths).toContain("/root.md");
+    expect(paths).toContain("/domains/writing-style.md");
+    expect(paths).toContain(TOUR_WIKI_CHECKOUT_PATH);
+    expect(tree.entries.every((e) => e.usage === undefined)).toBe(true);
+    const node = await client.wikiNode(TOUR_WIKI_CHECKOUT_PATH);
+    expect(node.title).toBe("Checkout Pricing Doctrine");
+    expect(node.raw).toContain("prorate annual promo discounts before tax");
+    const onboarding = await client.wikiNode("/projects/northstar/onboarding.md");
+    expect(onboarding.title).toBe("Onboarding");
+
+    // Beat 3: Background Monologue summary + interactive blocking Attention Dock decision (no Got it).
+    backend.setTourBeat?.("tour-monologue");
+    const monoSnap = await client.snapshot();
+    const overnightEntry = monoSnap.ledger.entries.find((e) => e.id === "ent_301");
+    expect(overnightEntry).toBeTruthy();
+    const overnightDate = new Date(overnightEntry!.createdAt);
+    expect(overnightDate.getHours()).toBe(3);
+    expect(overnightDate.getMinutes()).toBe(12);
+    expect(overnightDate.getTime()).toBeLessThanOrEqual(Date.now());
+    const monoAtt = await client.attention({ status: "open" });
+    expect(monoAtt.items).toHaveLength(1);
+    expect(monoAtt.items[0]?.id).toBe(TOUR_ATTENTION_DECISION_ID);
+    expect(monoAtt.items[0]?.blocking).toBe(true);
+    expect(canAck(monoAtt.items[0]!)).toBe(false);
+    expect(monoAtt.items[0]?.options?.map((o) => o.label)).toEqual(["Ship now", "Hold for Monday"]);
+
+    const answered = await client.attentionAnswer(TOUR_ATTENTION_DECISION_ID, { optionId: "ship" });
+    expect(answered.item.status).toBe("answered");
+    expect(
+      events.some(
+        (e) =>
+          e.type === "ledger_entry" &&
+          e.entry.kind === "message" &&
+          e.entry.text.includes("shipping the Stripe webhook test fix"),
+      ),
+    ).toBe(true);
+
+    // Switching back to Beat 1 resets state cleanly.
+    backend.setTourBeat?.("tour-fork");
+    const resetAtt = await client.attention({ status: "open" });
+    expect(resetAtt.items).toHaveLength(0);
+
+    // Verify no internal Pitchfork/engineering jargon leaked into any tour copy.
+    const serialized = JSON.stringify([forkSnap.ledger, wikiSnap.ledger, tree.entries, node.raw]);
+    for (const banned of [
+      "Codex weekly pace",
+      "wiki-to-core",
+      "verve lint",
+      "Git-backed",
+      "SQLite",
+      "Local LLM",
+      "Atlas Docs",
+    ]) {
+      expect(serialized).not.toContain(banned);
+    }
+    subscription.close();
+  });
+
+  it("discards stale async hydration results across overlapping switchTourBeat calls", async () => {
+    installWindow("?embed=1&tour=1&theme=mineral");
+    await connect();
+
+    const origSnapshot = FkdClient.prototype.snapshot;
+    const origAttention = FkdClient.prototype.attention;
+    const deferreds: Array<() => void> = [];
+    let callCount = 0;
+
+    const snapSpy = vi.spyOn(FkdClient.prototype, "snapshot").mockImplementation(function (
+      this: FkdClient,
+    ) {
+      callCount += 1;
+      const myCall = callCount;
+      const p = origSnapshot.call(this);
+      if (myCall === 1) {
+        // Delay the stale tour-wiki snapshot so tour-monologue resolves first.
+        return new Promise((resolve) => {
+          deferreds.push(() => {
+            void p.then(resolve);
+          });
+        });
+      }
+      return p;
+    });
+    const attSpy = vi.spyOn(FkdClient.prototype, "attention").mockImplementation(function (
+      this: FkdClient,
+      opts,
+    ) {
+      return origAttention.call(this, opts);
+    });
+
+    try {
+      const pWiki = switchTourBeat("tour-wiki");
+      const pMono = switchTourBeat("tour-monologue");
+
+      const monoWon = await pMono;
+      expect(monoWon).toBe(true);
+      expect(data.get().attention.map((i) => i.id)).toEqual([TOUR_ATTENTION_DECISION_ID]);
+
+      // Resolve the stale Beat 2 snapshot AFTER Beat 3 has finished.
+      for (const resolve of deferreds) resolve();
+      const wikiWon = await pWiki;
+      expect(wikiWon).toBe(false);
+
+      // Beat 3 state remains intact with zero Beat 2 overwrite.
+      expect(data.get().attention.map((i) => i.id)).toEqual([TOUR_ATTENTION_DECISION_ID]);
+      expect(
+        data.get().ledger.some((e) => e.kind === "message" && e.text.includes("Overnight upkeep")),
+      ).toBe(true);
+      expect(
+        data
+          .get()
+          .ledger.some(
+            (e) =>
+              e.kind === "message" &&
+              e.text ===
+                "I'll update the wiki with the new doctrine after working on this project.",
+          ),
+      ).toBe(false);
+    } finally {
+      snapSpy.mockRestore();
+      attSpy.mockRestore();
+      resetServerScopedState("http://demo.fkd");
+    }
+  });
+
+  it("keeps demo subscription live when switchTourBeat runs during initial connect hydration", async () => {
+    installWindow("?embed=1&tour=1&theme=mineral");
+    const origSnapshot = FkdClient.prototype.snapshot;
+    const resolveInitial: Array<() => void> = [];
+    let releaseInitial!: () => void;
+    const initialStarted = new Promise<void>((r) => {
+      releaseInitial = r;
+    });
+    let callCount = 0;
+
+    const snapSpy = vi.spyOn(FkdClient.prototype, "snapshot").mockImplementation(function (
+      this: FkdClient,
+    ) {
+      callCount += 1;
+      const p = origSnapshot.call(this);
+      if (callCount === 1) {
+        releaseInitial();
+        return new Promise((resolve) => {
+          resolveInitial.push(() => {
+            void p.then(resolve);
+          });
+        });
+      }
+      return p;
+    });
+
+    try {
+      const pConnect = connect();
+      await initialStarted;
+
+      // Switch beats while connect()'s initial hydration is still pending.
+      const won = await switchTourBeat("tour-monologue");
+      expect(won).toBe(true);
+      expect(data.get().wsState).toBe("open");
+      expect(data.get().attention.map((i) => i.id)).toEqual([TOUR_ATTENTION_DECISION_ID]);
+
+      // Resolve the delayed initial connect snapshot; Beat 3 must stay intact.
+      for (const fn of resolveInitial) fn();
+      await pConnect;
+      expect(data.get().wsState).toBe("open");
+      expect(data.get().attention.map((i) => i.id)).toEqual([TOUR_ATTENTION_DECISION_ID]);
+      expect(
+        data.get().ledger.some((e) => e.kind === "message" && e.text.includes("Overnight upkeep")),
+      ).toBe(true);
+
+      // Verify backend.subscribe is live: answering resolves the dock and streams the reply.
+      const ok = await answerAttention(TOUR_ATTENTION_DECISION_ID, { optionId: "ship" });
+      expect(ok).toBe(true);
+      expect(data.get().attention).toHaveLength(0);
+      expect(
+        data
+          .get()
+          .ledger.some(
+            (e) => e.kind === "message" && e.text.includes("shipping the Stripe webhook test fix"),
+          ),
+      ).toBe(true);
+    } finally {
+      snapSpy.mockRestore();
+      resetServerScopedState("http://demo.fkd");
+    }
+  });
+
+  it("ignores an in-flight answerAttention response that resolves after a beat switch", async () => {
+    installWindow("?embed=1&tour=1&theme=mineral");
+    await connect();
+    expect(await switchTourBeat("tour-monologue")).toBe(true);
+    expect(data.get().attention.map((i) => i.id)).toEqual([TOUR_ATTENTION_DECISION_ID]);
+
+    const origAnswer = FkdClient.prototype.attentionAnswer;
+    const releaseStaleAnswer: Array<() => void> = [];
+    const answerSpy = vi.spyOn(FkdClient.prototype, "attentionAnswer").mockImplementation(function (
+      this: FkdClient,
+      id,
+      body,
+    ) {
+      const p = origAnswer.call(this, id, body);
+      return new Promise((resolve) => {
+        releaseStaleAnswer.push(() => {
+          void p.then(resolve);
+        });
+      });
+    });
+
+    try {
+      // Start answering Beat 3, then switch away before the response settles.
+      const pStaleAnswer = answerAttention(TOUR_ATTENTION_DECISION_ID, { optionId: "ship" });
+      expect(await switchTourBeat("tour-wiki")).toBe(true);
+      expect(data.get().attention).toHaveLength(0);
+      expect(await switchTourBeat("tour-monologue")).toBe(true);
+      expect(data.get().attention.map((i) => i.id)).toEqual([TOUR_ATTENTION_DECISION_ID]);
+
+      // Resolve the stale answer after the switch; it must be rejected without mutating state.
+      for (const fn of releaseStaleAnswer) fn();
+      expect(await pStaleAnswer).toBe(false);
+      expect(data.get().attention.map((i) => i.id)).toEqual([TOUR_ATTENTION_DECISION_ID]);
+    } finally {
+      answerSpy.mockRestore();
+      resetServerScopedState("http://demo.fkd");
+    }
   });
 });

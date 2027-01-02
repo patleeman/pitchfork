@@ -287,7 +287,9 @@ export function BenchHeader() {
                     <Icon className="size-3" strokeWidth={1.65} />
                   </span>
                 )}
-                <span className="min-w-0 max-w-[144px] truncate">{tab.title}</span>
+                <span data-tab-pill-title="" className="min-w-0 max-w-[144px] truncate">
+                  {tab.title}
+                </span>
                 {hasDraft && (
                   <span
                     className="size-1.5 shrink-0 rounded-full bg-[var(--pf-amber)]"

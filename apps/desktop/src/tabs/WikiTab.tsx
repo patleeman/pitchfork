@@ -27,6 +27,7 @@ import {
   triggerWikiCullAudit,
 } from "../lib/app";
 import { benchTabFindKey, MAIN_WIKI_FIND_KEY } from "../lib/document-find";
+import { wantsTourMode } from "../lib/embed";
 import { relativeTime } from "../lib/format";
 import { hydrateMermaid, renderMarkdown } from "../lib/markdown";
 import {
@@ -402,6 +403,7 @@ export function WikiTreeRows({
   selectedPath,
   expandedFolders,
   cullFlaggedKeys,
+  compact = false,
   onSelect,
   onToggle,
   onActivateFolder,
@@ -411,11 +413,12 @@ export function WikiTreeRows({
   selectedPath: string;
   expandedFolders: ReadonlySet<string>;
   cullFlaggedKeys: ReadonlySet<string>;
+  compact?: boolean;
   onSelect: (path: string) => void;
   onToggle: (dirPath: string) => void;
   onActivateFolder: (node: WikiTreeNode) => void;
 }) {
-  const indentPx = 8 + (depth - 1) * 14;
+  const indentPx = compact ? 4 + (depth - 1) * 10 : 8 + (depth - 1) * 14;
   return (
     <Stack gap="none" className="mt-0.5">
       {nodes.map((node) => {
@@ -424,7 +427,7 @@ export function WikiTreeRows({
             <WikiFileRow
               key={node.key}
               node={node}
-              indentPx={indentPx + 22}
+              indentPx={indentPx + (compact ? 10 : 22)}
               active={node.path === selectedPath}
               flagged={node.path != null && cullFlaggedKeys.has(node.path)}
               onSelect={onSelect}
@@ -441,6 +444,7 @@ export function WikiTreeRows({
               selectedPath={selectedPath}
               expandedFolders={expandedFolders}
               cullFlaggedKeys={cullFlaggedKeys}
+              compact={compact}
               onSelect={onSelect}
               onToggle={onToggle}
               onActivateFolder={onActivateFolder}
@@ -538,6 +542,7 @@ export function WikiView({
   const [draftRaw, setDraftRaw] = useState("");
   const [reason, setReason] = useState("");
   const [auditing, setAuditing] = useState(false);
+  const tourMode = wantsTourMode();
 
   const mountedRef = useRef(true);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -685,9 +690,10 @@ export function WikiView({
 
   // Auto-expand every folder ancestor only when selectedPath actually changes after mount,
   // so remounting preserves persisted collapsed top-level sections.
+  // In the isolated walkthrough tour mode, reveal initialPath immediately on mount.
   // Skip while filtering so selecting or clearing search leaves saved state untouched.
-  const prevSelectedPathRef = useRef(selectedPath);
-  const pendingRevealPathRef = useRef<string | null>(null);
+  const prevSelectedPathRef = useRef(tourMode && initialPath ? "" : selectedPath);
+  const pendingRevealPathRef = useRef<string | null>(tourMode && initialPath ? initialPath : null);
   useEffect(() => {
     if (shouldRevealSelectedWikiPath(prevSelectedPathRef.current, selectedPath)) {
       prevSelectedPathRef.current = selectedPath;
@@ -834,7 +840,10 @@ export function WikiView({
       <Surface
         level="canvas"
         bordered="right"
-        className="flex w-[228px] shrink-0 flex-col bg-sidebar/50 select-none"
+        className={cn(
+          "flex shrink-0 flex-col bg-sidebar/50 select-none",
+          tourMode ? "w-[208px]" : "w-[228px]",
+        )}
       >
         <div className="shrink-0 px-3 pt-3 pb-2">
           <Text variant="heading" tone="heading" as="h2" className="mb-2">
@@ -932,6 +941,7 @@ export function WikiView({
                       selectedPath={selectedPath}
                       expandedFolders={effectiveExpanded}
                       cullFlaggedKeys={cullFlaggedKeys}
+                      compact={tourMode}
                       onSelect={handleSelectWikiPath}
                       onToggle={toggleFolder}
                       onActivateFolder={handleActivateWikiFolder}
@@ -949,22 +959,31 @@ export function WikiView({
         <Surface
           level="canvas"
           bordered="bottom"
-          className="flex h-[44px] shrink-0 items-center justify-between px-6"
+          className={cn(
+            "flex h-[44px] shrink-0 items-center justify-between gap-2",
+            tourMode ? "px-3.5" : "px-6",
+          )}
         >
-          <Text variant="muted" tone="subtle" className="truncate font-medium">
-            {breadcrumbLabel}
+          <Text
+            variant="muted"
+            tone="subtle"
+            className={cn("truncate font-medium", tourMode && "text-[11.5px]")}
+          >
+            {tourMode ? breadcrumbLabel.replace(/^Projects \/ /, "") : breadcrumbLabel}
           </Text>
           <Row gap="xs">
-            <ActionButton
-              variant="ghost"
-              size="xs"
-              disabled={auditing}
-              onClick={() => void handleRunCull()}
-              title="Run wiki cull audit"
-            >
-              <RefreshCw className="size-3" />
-              <span>{auditing ? "Auditing…" : "Cull audit"}</span>
-            </ActionButton>
+            {!tourMode && (
+              <ActionButton
+                variant="ghost"
+                size="xs"
+                disabled={auditing}
+                onClick={() => void handleRunCull()}
+                title="Run wiki cull audit"
+              >
+                <RefreshCw className="size-3" />
+                <span>{auditing ? "Auditing…" : "Cull audit"}</span>
+              </ActionButton>
+            )}
             {editing ? (
               <>
                 <input
@@ -1011,7 +1030,13 @@ export function WikiView({
             placeholder="Find in wiki…"
             ariaLabel="Find in wiki"
           />
-          <div ref={scrollRef} className="relative min-h-0 flex-1 overflow-y-auto px-8 py-6">
+          <div
+            ref={scrollRef}
+            className={cn(
+              "relative min-h-0 flex-1 overflow-y-auto",
+              tourMode ? "px-5 py-5" : "px-8 py-6",
+            )}
+          >
             <div ref={contentRef} className="mx-auto max-w-[720px]">
               {pendingCullBatch && (
                 <WikiCullBanner
@@ -1094,9 +1119,11 @@ export function WikiView({
                     {meta.summary}
                   </Text>
                 )}
-                <Text variant="micro" tone="subtle" tabular data-wiki-usage-stats="">
-                  {usageText}
-                </Text>
+                {!tourMode && (
+                  <Text variant="micro" tone="subtle" tabular data-wiki-usage-stats="">
+                    {usageText}
+                  </Text>
+                )}
               </Stack>
 
               {editing ? (

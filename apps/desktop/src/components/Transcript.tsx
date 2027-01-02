@@ -55,6 +55,7 @@ import { attentionKindLabel } from "../lib/attention";
 import { type JumpBackEntry, pushBackstack } from "../lib/backstack";
 import { hasInlineSerializedQuotes, parseUserMessageParts } from "../lib/composer-pills";
 import { isDocumentFindOpen } from "../lib/document-find";
+import { wantsTourMode } from "../lib/embed";
 import {
   clockTime,
   countSubWorkers,
@@ -1781,6 +1782,9 @@ const WikiCommitRow = memo(function WikiCommitRow({
   const formatReadableWiki = (p: string) => {
     const clean = p.replace(/^\/+/, "").replace(/\.md$/i, "");
     if (!clean || clean === "root") return "Operating Root";
+    if (wantsTourMode() && p === "/projects/northstar/checkout-rules.md") {
+      return "Checkout Pricing Doctrine";
+    }
     const parts = clean.split("/").filter(Boolean);
     const last = parts[parts.length - 1] ?? clean;
     const base = last === "index" && parts.length > 1 ? parts[parts.length - 2]! : last;
@@ -1846,16 +1850,25 @@ const WikiCommitRow = memo(function WikiCommitRow({
             aria-hidden="true"
             className="size-1.5 shrink-0 rounded-full bg-sem-info opacity-85"
           />
-          <span className="w-[68px] shrink-0 text-[11.5px] font-medium text-muted-foreground">
+          <span
+            data-wiki-strip-label=""
+            className="w-[68px] shrink-0 text-[11.5px] font-medium text-muted-foreground"
+          >
             Wiki
           </span>
           <span className="min-w-0 flex-1 truncate font-medium text-foreground">
             {summaryTitle}
           </span>
         </button>
-        <span className="shrink-0 tabular-nums text-[11px] text-subtle-foreground">{timeText}</span>
+        <span
+          data-wiki-strip-time=""
+          className="shrink-0 tabular-nums text-[11px] text-subtle-foreground"
+        >
+          {timeText}
+        </span>
         <button
           type="button"
+          data-wiki-strip-open=""
           className="w-[82px] shrink-0 cursor-pointer text-right text-[11.5px] font-medium text-sem-info hover:underline"
           onClick={(e) => {
             e.stopPropagation();
