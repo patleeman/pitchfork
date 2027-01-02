@@ -274,7 +274,8 @@ describe("release workflow", () => {
     expect(desktopLinuxText).toContain("libwebkit2gtk-4.1-dev");
     expect(desktopLinuxText).toContain("--bundles appimage,deb");
 
-    expect([...(jobs.publish?.needs as string[])].sort()).toEqual([
+    const publishNeeds = Array.isArray(jobs.publish?.needs) ? (jobs.publish.needs as string[]) : [];
+    expect([...publishNeeds].sort()).toEqual([
       "cli",
       "cli-linux-arm64",
       "desktop",
