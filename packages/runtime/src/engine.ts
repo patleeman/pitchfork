@@ -136,15 +136,6 @@ import {
   shouldSuppressWakeupAssistantMessage,
 } from "./wakeup-policy.js";
 import {
-  formatStallDuration,
-  formatWatchdogMessage,
-  hasWorktreeProgressAsync,
-  isMutatingToolName,
-  isOutputLimitTruncationError,
-  shouldWatchLocalWorker,
-  WorkerWatchdogTracker,
-} from "./worker-watchdog.js";
-import {
   executeWorktreeMerge,
   formatWorktreeWakeupTag,
   inspectWorktreeStatus,
@@ -480,7 +471,7 @@ function latestLiveTurn(live: LiveSegmentState | undefined): MutableActiveTurn |
 }
 
 function ignoreDetachedStreamError(): void {
-  // Stream was detached after stop, discard, or watchdog abort; late rejections are expected.
+  // Stream was detached after stop or discard; late rejections are expected.
 }
 
 function closeIteratorDetached<T>(
@@ -640,7 +631,6 @@ export class PitchforkRuntime {
   readonly #pendingWakeupsByParent = new Map<OwnerId, Set<ThreadId>>();
   readonly #wakeupTimers = new Map<OwnerId, ReturnType<typeof setTimeout>>();
   readonly #wokenChildEventCount = new Map<ThreadId, number>();
-  readonly #watchdog = new WorkerWatchdogTracker();
   readonly #backgroundTasks = new Set<Promise<void>>();
   #mainTurnChain: Promise<unknown> = Promise.resolve();
   #mainFailureWakeupCount = 0;
@@ -6161,11 +6151,9 @@ export class PitchforkRuntime {
       parentId,
       children: children.map((c) => {
         const wt = this.#inspectThreadWorktree(c);
-        const wd = c.status === "failed" ? this.#watchdog.getReason(c.id) : undefined;
         return {
           record: c,
           ...(wt ? { worktreeTag: formatWorktreeWakeupTag(wt) } : {}),
-          ...(wd ? { watchdogTag: `[${wd}]` } : {}),
         };
       }),
       runningSiblings,
@@ -7164,7 +7152,6 @@ export class PitchforkRuntime {
       let outcome: {
         status: "completed" | "failed" | "interrupted";
         error?: string;
-        watchdogTripped?: boolean;
       };
       let thrownErr: unknown;
 
@@ -7224,7 +7211,6 @@ export class PitchforkRuntime {
         return;
       if (
         afterDecision?.action === "retry" &&
-        !outcome.watchdogTripped &&
         !this.#shuttingDown &&
         !live?.stopped &&
         (live?.activeSteerTurns ?? 0) === 0
@@ -7271,51 +7257,6 @@ export class PitchforkRuntime {
     }
   }
 
-  async #hasWorkerFileProgress(
-    thread: ThreadRecord,
-    sawSuccessfulWriteTool: boolean,
-  ): Promise<boolean> {
-    if (sawSuccessfulWriteTool) return true;
-    const meta = this.getManagedWorktree(thread.id);
-    if (!meta) return false;
-    return hasWorktreeProgressAsync(meta.worktreeDir, thread.baseSha);
-  }
-
-  async #interruptWatchdogWorker(
-    thread: ThreadRecord,
-    live: LiveSegmentState,
-    detail: string,
-  ): Promise<string> {
-    const message = formatWatchdogMessage(detail);
-    this.#watchdog.setReason(thread.id, message);
-    this.#appendThreadEvent(thread, {
-      kind: "error",
-      segmentId: live.record.id,
-      code: "worker_watchdog",
-      message,
-      retryable: false,
-    });
-    live.interrupted = true;
-    const adapter = this.providers.get(live.providerId);
-    if (adapter.interruptTurn) {
-      try {
-        await adapter.interruptTurn(live.active);
-        return message;
-      } catch {
-        // Fall back to stopping the segment if in-place interrupt fails.
-      }
-    }
-    try {
-      await this.#stopSegmentBounded(live.providerId, live.active, "interrupt");
-      if (this.#liveSegments.get(thread.id) === live) {
-        this.#liveSegments.delete(thread.id);
-      }
-    } catch {
-      // Best-effort process cleanup.
-    }
-    return message;
-  }
-
   async #consumeThreadEventStream(
     thread: ThreadRecord,
     live: LiveSegmentState,
@@ -7323,7 +7264,6 @@ export class PitchforkRuntime {
   ): Promise<{
     readonly status: "completed" | "failed" | "interrupted";
     readonly error?: string;
-    readonly watchdogTripped?: boolean;
   }> {
     if (this.#isStreamStale(thread.id, live)) {
       return { status: "interrupted" };
@@ -7339,63 +7279,11 @@ export class PitchforkRuntime {
     let terminalError: string | undefined;
 
     const restricted = this.isScheduledReflection(thread);
-    const watchWorker = shouldWatchLocalWorker(thread, this.config);
-    let sawSuccessfulWriteTool = false;
-    let progressVersion = 0;
-    let watchdogReason: string | undefined;
-    let watchdogPromise: Promise<string> | undefined;
-    let stallTimer: ReturnType<typeof setTimeout> | undefined;
-    let streamEnded = false;
     let stoppedEarly = false;
     let superseded = false;
-    let resolveStallAbort: (() => void) | undefined;
-    const stallAbortPromise = watchWorker
-      ? new Promise<void>((resolve) => {
-          resolveStallAbort = resolve;
-        })
-      : undefined;
 
     const isStaleOrSuperseded = (): boolean =>
       superseded || this.#isStreamStale(thread.id, live) || live.turnGeneration !== streamTurnGen;
-
-    const tripWatchdog = (detail: string): Promise<string> => {
-      if (!watchdogPromise) {
-        watchdogReason = formatWatchdogMessage(detail);
-        terminalStatus = "failed";
-        terminalError = watchdogReason;
-        if (stallTimer) {
-          clearTimeout(stallTimer);
-          stallTimer = undefined;
-        }
-        watchdogPromise = this.#interruptWatchdogWorker(thread, live, detail).finally(() => {
-          resolveStallAbort?.();
-        });
-      }
-      return watchdogPromise;
-    };
-
-    const armStallTimer = (): void => {
-      if (!watchWorker || this.config.workerStallTimeoutMs <= 0 || watchdogPromise || streamEnded)
-        return;
-      if (stallTimer) clearTimeout(stallTimer);
-      const snapshotVersion = progressVersion;
-      stallTimer = setTimeout(() => {
-        if (watchdogPromise || streamEnded || isStaleOrSuperseded()) return;
-        void this.#hasWorkerFileProgress(thread, sawSuccessfulWriteTool).then((hasProgress) => {
-          if (watchdogPromise || streamEnded || isStaleOrSuperseded()) return;
-          if (hasProgress && progressVersion > snapshotVersion) {
-            armStallTimer();
-            return;
-          }
-          void tripWatchdog(
-            `no forward progress for ${formatStallDuration(this.config.workerStallTimeoutMs)}`,
-          );
-        });
-      }, this.config.workerStallTimeoutMs);
-      stallTimer.unref?.();
-    };
-
-    armStallTimer();
 
     const iterator = stream[Symbol.asyncIterator]();
     let completed = false;
@@ -7409,23 +7297,16 @@ export class PitchforkRuntime {
         }
         const nextPromise = iterator.next();
         const racers: Promise<
-          | { kind: "event"; res: IteratorResult<CanonicalEvent> }
-          | { kind: "watchdog" }
-          | { kind: "stopped" }
+          { kind: "event"; res: IteratorResult<CanonicalEvent> } | { kind: "stopped" }
         >[] = [
           nextPromise.then((res) => ({ kind: "event" as const, res })),
           stopPromise.then(() => ({ kind: "stopped" as const })),
         ];
-        if (stallAbortPromise) {
-          racers.push(stallAbortPromise.then(() => ({ kind: "watchdog" as const })));
-        }
         const step = await Promise.race(racers);
-        if (step.kind === "watchdog" || step.kind === "stopped") {
+        if (step.kind === "stopped") {
           closeIteratorDetached(iterator, nextPromise);
-          if (step.kind === "stopped") {
-            stoppedEarly = true;
-            terminalStatus = "interrupted";
-          }
+          stoppedEarly = true;
+          terminalStatus = "interrupted";
           break;
         }
         if (step.res.done) {
@@ -7558,12 +7439,6 @@ export class PitchforkRuntime {
               summary: event.summary,
               ...(event.output !== undefined ? { output: event.output } : {}),
             });
-            if (watchWorker && event.ok && isMutatingToolName(event.tool)) {
-              sawSuccessfulWriteTool = true;
-              progressVersion += 1;
-              this.#watchdog.clearTruncations(thread.id);
-              armStallTimer();
-            }
             break;
           case "native_compacted":
             this.#appendThreadEvent(thread, {
@@ -7578,9 +7453,6 @@ export class PitchforkRuntime {
             if (event.finalText !== undefined) {
               finalTextFromCompletion = event.finalText;
             }
-            if (watchWorker && event.status === "completed") {
-              this.#watchdog.clearTruncations(thread.id);
-            }
             break;
           case "error":
             terminalStatus = "failed";
@@ -7592,64 +7464,12 @@ export class PitchforkRuntime {
               retryable: event.retryable,
               ...(event.code !== undefined ? { code: event.code } : {}),
             });
-            if (watchWorker && isOutputLimitTruncationError(event.message)) {
-              const hasProgress = await this.#hasWorkerFileProgress(thread, sawSuccessfulWriteTool);
-              if (isStaleOrSuperseded()) {
-                stoppedEarly = true;
-                terminalStatus = "interrupted";
-                break;
-              }
-              if (hasProgress) {
-                this.#watchdog.clearTruncations(thread.id);
-              } else {
-                const count = this.#watchdog.recordTruncation(thread.id);
-                if (count >= this.config.workerMaxConsecutiveTruncations) {
-                  await tripWatchdog(
-                    `${count} consecutive output-limit truncations without progress`,
-                  );
-                }
-              }
-            }
-            break;
-          case "usage":
-          case "context_window":
-            if (watchWorker && this.config.workerContextStallRatio > 0) {
-              const ctx = this.#ownerContextUsage.get(thread.id);
-              if (ctx && ctx.maxTokens && ctx.maxTokens > 0) {
-                const ratio = ctx.contextTokens / ctx.maxTokens;
-                if (ratio >= this.config.workerContextStallRatio) {
-                  const hasProgress = await this.#hasWorkerFileProgress(
-                    thread,
-                    sawSuccessfulWriteTool,
-                  );
-                  if (isStaleOrSuperseded()) {
-                    stoppedEarly = true;
-                    terminalStatus = "interrupted";
-                    break;
-                  }
-                  if (!hasProgress) {
-                    const pct = Math.round(ratio * 100);
-                    await tripWatchdog(
-                      `context usage at ${pct}% with zero commits or file changes`,
-                    );
-                  }
-                }
-              }
-            }
             break;
           default:
             break;
         }
-        if (watchdogPromise) {
-          await watchdogPromise;
-          break;
-        }
       }
-      if (watchdogPromise) {
-        await watchdogPromise;
-        terminalStatus = "failed";
-        terminalError = watchdogReason;
-      } else if (stoppedEarly || isStaleOrSuperseded()) {
+      if (stoppedEarly || isStaleOrSuperseded()) {
         terminalStatus = "interrupted";
       } else if (live.interrupted && terminalStatus === "completed") {
         // In-place interrupt: the stream ended without an explicit completion frame.
@@ -7677,7 +7497,7 @@ export class PitchforkRuntime {
         ) {
           throw new Error("Scheduled reflection returned incomplete or conflicting output.");
         }
-        if (finalText.length > 0 && !watchdogReason) {
+        if (finalText.length > 0) {
           this.#appendThreadEvent(thread, {
             kind: "message",
             segmentId: live.record.id,
@@ -7687,11 +7507,7 @@ export class PitchforkRuntime {
         }
       }
     } catch (err) {
-      if (watchdogPromise) {
-        await watchdogPromise;
-        terminalStatus = "failed";
-        terminalError = watchdogReason;
-      } else if (stoppedEarly || isStaleOrSuperseded()) {
+      if (stoppedEarly || isStaleOrSuperseded()) {
         terminalStatus = "interrupted";
       } else {
         terminalStatus = "failed";
@@ -7704,10 +7520,6 @@ export class PitchforkRuntime {
         });
       }
     } finally {
-      streamEnded = true;
-      if (stallTimer) {
-        clearTimeout(stallTimer);
-      }
       live.activeTurns.delete(activeTurn);
       if (this.#activeTurns.has(activeTurn.turnId)) {
         this.#endActiveTurn(activeTurn, terminalStatus, terminalError);
@@ -7717,7 +7529,6 @@ export class PitchforkRuntime {
     return {
       status: terminalStatus,
       ...(terminalError !== undefined ? { error: terminalError } : {}),
-      ...(watchdogReason !== undefined ? { watchdogTripped: true } : {}),
     };
   }
 
@@ -9161,12 +8972,6 @@ export class PitchforkRuntime {
 
   #sealPersistedSegment(ownerId: OwnerId, segment: SegmentRecord, reason: SegmentSealReason): void {
     this.#segmentUsageSnapshots.delete(segment.id);
-    if (ownerId !== "main") {
-      this.#watchdog.clearTruncations(ownerId);
-      if (reason === "thread_sealed") {
-        this.#watchdog.clearReason(ownerId);
-      }
-    }
     const existingCtx = this.#ownerContextUsage.get(ownerId);
     const clearedCtx =
       existingCtx !== undefined && (!existingCtx.segmentId || existingCtx.segmentId === segment.id);

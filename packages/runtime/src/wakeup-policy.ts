@@ -292,7 +292,6 @@ export function shouldSuppressWakeupAssistantMessage(params: {
 export interface WakeupChildSummary {
   readonly record: ThreadRecord;
   readonly worktreeTag?: string;
-  readonly watchdogTag?: string;
 }
 
 export function buildSupervisorWakeupPromptText(params: {
@@ -300,11 +299,10 @@ export function buildSupervisorWakeupPromptText(params: {
   readonly children: readonly WakeupChildSummary[];
   readonly runningSiblings: readonly ThreadRecord[];
 }): string {
-  const lines = params.children.map(({ record: c, worktreeTag, watchdogTag }) => {
+  const lines = params.children.map(({ record: c, worktreeTag }) => {
     const statusLabel = c.status === "failed" ? "FAILED" : "READY_TO_LAND";
     const wt = worktreeTag ? ` ${worktreeTag}` : "";
-    const wd = watchdogTag ? ` ${watchdogTag}` : "";
-    return `- ${c.id} [${statusLabel}, role=${c.role}, depth=${c.depth}]${wt}${wd}: ${c.title} — ${c.goal}`;
+    return `- ${c.id} [${statusLabel}, role=${c.role}, depth=${c.depth}]${wt}: ${c.title} — ${c.goal}`;
   });
   const siblingLine =
     params.runningSiblings.length > 0

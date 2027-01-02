@@ -30,14 +30,6 @@ export interface PitchforkRuntimeConfig {
   readonly autoWakeSupervisors: boolean;
   /** Debounce window in milliseconds to batch simultaneous child completions into one supervisor wakeup. */
   readonly wakeupDebounceMs: number;
-  /** Enable stall and context watchdog for non-interactive local `pi` workers. */
-  readonly workerWatchdogEnabled: boolean;
-  /** Consecutive output-limit truncations without progress before interrupting a local worker. */
-  readonly workerMaxConsecutiveTruncations: number;
-  /** Context utilization ratio (0-1) with zero commits/file changes before interrupting a local worker. */
-  readonly workerContextStallRatio: number;
-  /** Wall-clock stall timeout (ms) with zero forward progress before interrupting a local worker. */
-  readonly workerStallTimeoutMs: number;
   /** Maximum time (ms) to wait for a provider's stopSegment() during stop/discard/shutdown. */
   readonly stopSegmentTimeoutMs: number;
 }
@@ -56,10 +48,6 @@ export const DEFAULT_RUNTIME_CONFIG: Omit<PitchforkRuntimeConfig, "defaultProvid
   hydrationCharBudget: 48_000,
   autoWakeSupervisors: true,
   wakeupDebounceMs: 150,
-  workerWatchdogEnabled: true,
-  workerMaxConsecutiveTruncations: 2,
-  workerContextStallRatio: 0.8,
-  workerStallTimeoutMs: 15 * 60 * 1000,
   stopSegmentTimeoutMs: 3_000,
 };
 

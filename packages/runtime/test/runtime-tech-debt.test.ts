@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -17,11 +16,9 @@ import {
   buildSystemInstructions,
   buildThreadHydrationContext,
   ConcurrentMainTracker,
-  hasWorktreeProgressAsync,
   PitchforkRuntime,
   ProviderRegistry,
   resolveRuntimeConfig,
-  shouldWatchLocalWorker,
 } from "@pitchfork/runtime";
 import { openDataStore } from "@pitchfork/store";
 import { GitWikiStore } from "@pitchfork/wiki";
@@ -449,43 +446,5 @@ describe("Runtime tech-debt fixes", () => {
       await runtime.shutdown();
       store2.close();
     }
-  });
-
-  it("generalizes shouldWatchLocalWorker to all local providers and checks git progress asynchronously", async () => {
-    const baseThread = {
-      role: "worker" as const,
-      interactive: false,
-      host: "local",
-    } as ThreadRecord;
-
-    expect(shouldWatchLocalWorker(baseThread, { workerWatchdogEnabled: true })).toBe(true);
-    expect(
-      shouldWatchLocalWorker(
-        { ...baseThread, host: "remote-box" },
-        { workerWatchdogEnabled: true },
-      ),
-    ).toBe(false);
-    expect(
-      shouldWatchLocalWorker({ ...baseThread, interactive: true }, { workerWatchdogEnabled: true }),
-    ).toBe(false);
-    expect(
-      shouldWatchLocalWorker({ ...baseThread, role: "reviewer" }, { workerWatchdogEnabled: true }),
-    ).toBe(false);
-
-    const repo = makeTempDir("pitchfork-wt-async-");
-    execFileSync("git", ["init"], { cwd: repo });
-    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repo });
-    execFileSync("git", ["config", "user.name", "Test"], { cwd: repo });
-    fs.writeFileSync(path.join(repo, "a.txt"), "hello\n");
-    execFileSync("git", ["add", "a.txt"], { cwd: repo });
-    execFileSync("git", ["commit", "-m", "init"], { cwd: repo });
-    const baseSha = execFileSync("git", ["rev-parse", "HEAD"], {
-      cwd: repo,
-      encoding: "utf8",
-    }).trim();
-
-    expect(await hasWorktreeProgressAsync(repo, baseSha)).toBe(false);
-    fs.writeFileSync(path.join(repo, "b.txt"), "dirty\n");
-    expect(await hasWorktreeProgressAsync(repo, baseSha)).toBe(true);
   });
 });
