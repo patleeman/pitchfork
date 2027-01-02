@@ -1057,12 +1057,714 @@ export interface AntigravityAdapterOptions {
 export interface AntigravityTranslatorState {
   sessionId?: string;
   accumulatedText: string;
+  /** Holds a potential leading silent directive until prose arrives or turn ends (`null` = released). */
+  heldSilentPrefix?: string | null;
+  /** Holds a mid-stream line-start candidate silent prefix until newline or divergence. */
+  heldLineSilentPrefix?: string;
+  /** True when the next mid-stream char starts a fresh line. */
+  atLineStart?: boolean;
+  /** Active fenced code block state during mid-stream filtering. */
+  codeFenceChar?: string | null;
+  codeFenceLen?: number;
+  /** Active multiline inline backtick span length during mid-stream filtering. */
+  backtickSpanLen?: number;
+  /** True while the current mid-stream line has already emitted characters. */
+  currentLineText?: string;
   startedSteps: Set<number>;
   finishedSteps: Set<number>;
   lastStepUsage?: TokenUsage | undefined;
   stepUsages?: Map<number, TokenUsage>;
   nextSyntheticStepIndex?: number;
   maxContextTokens?: number;
+}
+
+const AGY_MAX_SILENT_MARKER_LENGTH = 512;
+const AGY_DIRECTIVE_SILENT_TOKEN = "::silent";
+const AGY_SILENT_OPEN_TAG = "<silent";
+const AGY_SILENT_CLOSE_TAG = "</silent>";
+const AGY_SILENT_SELF_CLOSE_RE = /^<silent\s*\/>/i;
+const AGY_SILENT_OPEN_PREFIX_RE = /^<silent/i;
+const AGY_SILENT_CLOSE_TAG_RE = /<\/silent>/i;
+const AGY_NESTED_SILENT_TAG_RE = /<\/?silent/i;
+const AGY_FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})/;
+
+function parseAgySilentReason(inner: string): boolean {
+  const trimmed = inner.trim();
+  if (!trimmed) return true;
+  return /^reason\s*=\s*"((?:\\.|[^"\\])*)"$/i.test(trimmed);
+}
+
+function isAgyStrictSilent(text: string): boolean {
+  if (text.length > AGY_MAX_SILENT_MARKER_LENGTH) return false;
+  const trimmed = text.trim();
+  if (/^::silent$/i.test(trimmed)) return true;
+  const dir = /^::silent\{([\s\S]*)\}$/i.exec(trimmed);
+  if (dir) return parseAgySilentReason(dir[1] ?? "");
+  if (/^<silent\s*\/>$/i.test(trimmed)) return true;
+  const paired = /^<silent>([\s\S]*)<\/silent>$/i.exec(trimmed);
+  if (!paired) return false;
+  return !AGY_NESTED_SILENT_TAG_RE.test(paired[1] ?? "");
+}
+
+function isAgyPotentialSilentPrefix(accumulated: string): boolean {
+  if (accumulated.length > AGY_MAX_SILENT_MARKER_LENGTH) return false;
+  const trimmed = accumulated.trimStart();
+  if (trimmed.length === 0) {
+    return accumulated.length + AGY_DIRECTIVE_SILENT_TOKEN.length <= AGY_MAX_SILENT_MARKER_LENGTH;
+  }
+  if (trimmed[0] === ":") {
+    const lower = trimmed.toLowerCase();
+    if (trimmed.length < AGY_DIRECTIVE_SILENT_TOKEN.length) {
+      return (
+        AGY_DIRECTIVE_SILENT_TOKEN.startsWith(lower) &&
+        accumulated.length + (AGY_DIRECTIVE_SILENT_TOKEN.length - trimmed.length) <=
+          AGY_MAX_SILENT_MARKER_LENGTH
+      );
+    }
+    if (!lower.startsWith(AGY_DIRECTIVE_SILENT_TOKEN)) return false;
+    const rest = trimmed.slice(AGY_DIRECTIVE_SILENT_TOKEN.length);
+    if (rest.length === 0 || /^\s+$/.test(rest)) return true;
+    if (!rest.startsWith("{")) return false;
+    const inner = rest.slice(1);
+    let inQuotes = false;
+    let escaped = false;
+    let closeIdx = -1;
+    for (let i = 0; i < inner.length; i++) {
+      const ch = inner[i]!;
+      if (inQuotes) {
+        if (escaped) escaped = false;
+        else if (ch === "\\") escaped = true;
+        else if (ch === '"') inQuotes = false;
+        continue;
+      }
+      if (ch === '"') {
+        inQuotes = true;
+        continue;
+      }
+      if (ch === "}") {
+        closeIdx = i;
+        break;
+      }
+    }
+    if (closeIdx !== -1) {
+      return (
+        inner.slice(closeIdx + 1).trim().length === 0 &&
+        parseAgySilentReason(inner.slice(0, closeIdx))
+      );
+    }
+    const prefix = inner.trimStart();
+    if (prefix.length === 0) return accumulated.length + 1 <= AGY_MAX_SILENT_MARKER_LENGTH;
+    if (/^(?:r|re|rea|reas|reaso|reason\s*)$/i.test(prefix)) {
+      const nonSpaceLen = prefix.replace(/\s+/g, "").length;
+      return accumulated.length + Math.max(1, 7 - nonSpaceLen) <= AGY_MAX_SILENT_MARKER_LENGTH;
+    }
+    return (
+      /^reason\s*=\s*(?:"(?:\\.|[^"\\])*(?:"\s*|\\)?)?$/i.test(prefix) &&
+      accumulated.length + (inQuotes ? 2 : 1) <= AGY_MAX_SILENT_MARKER_LENGTH
+    );
+  }
+  if (trimmed.length < AGY_SILENT_OPEN_TAG.length) {
+    return (
+      AGY_SILENT_OPEN_TAG.startsWith(trimmed.toLowerCase()) &&
+      accumulated.length + 9 - trimmed.length <= AGY_MAX_SILENT_MARKER_LENGTH
+    );
+  }
+  if (!AGY_SILENT_OPEN_PREFIX_RE.test(trimmed)) return false;
+  const rest = trimmed.slice(AGY_SILENT_OPEN_TAG.length);
+  if (rest.length === 0 || /^\s+$/.test(rest)) {
+    return accumulated.length + 2 <= AGY_MAX_SILENT_MARKER_LENGTH;
+  }
+  if (/^\s*\/>\s*$/.test(rest)) return true;
+  if (/^\s*\/$/.test(rest)) return accumulated.length + 1 <= AGY_MAX_SILENT_MARKER_LENGTH;
+  if (!rest.startsWith(">")) return false;
+  const inner = rest.slice(1);
+  const closeMatch = AGY_SILENT_CLOSE_TAG_RE.exec(inner);
+  if (closeMatch) {
+    return (
+      !AGY_NESTED_SILENT_TAG_RE.test(inner.slice(0, closeMatch.index)) &&
+      inner.slice(closeMatch.index + closeMatch[0].length).trim().length === 0
+    );
+  }
+  if (/<silent/i.test(inner)) return false;
+  const partialClose = /<\/silent/i.exec(inner);
+  let remaining = AGY_SILENT_CLOSE_TAG.length;
+  if (partialClose) {
+    const tail = inner.slice(partialClose.index);
+    if (!AGY_SILENT_CLOSE_TAG.startsWith(tail.toLowerCase())) return false;
+    remaining = AGY_SILENT_CLOSE_TAG.length - tail.length;
+  } else {
+    for (let len = Math.min(inner.length, AGY_SILENT_CLOSE_TAG.length - 1); len >= 1; len--) {
+      if (AGY_SILENT_CLOSE_TAG.startsWith(inner.slice(inner.length - len).toLowerCase())) {
+        remaining = AGY_SILENT_CLOSE_TAG.length - len;
+        break;
+      }
+    }
+  }
+  return accumulated.length + remaining <= AGY_MAX_SILENT_MARKER_LENGTH;
+}
+
+function matchAgySilentMarkerAt(text: string, start: number): number | null {
+  if (start > 0 && /[A-Za-z0-9_:/]/.test(text[start - 1] ?? "")) return null;
+  const slice = text.slice(start, start + AGY_MAX_SILENT_MARKER_LENGTH + 1);
+  if (
+    slice.length >= AGY_DIRECTIVE_SILENT_TOKEN.length &&
+    slice.slice(0, AGY_DIRECTIVE_SILENT_TOKEN.length).toLowerCase() === AGY_DIRECTIVE_SILENT_TOKEN
+  ) {
+    const next = slice[AGY_DIRECTIVE_SILENT_TOKEN.length];
+    if (next === "{") {
+      let depth = 0;
+      let inQuotes = false;
+      let escaped = false;
+      for (let i = AGY_DIRECTIVE_SILENT_TOKEN.length; i < slice.length; i++) {
+        if (i >= AGY_MAX_SILENT_MARKER_LENGTH) return null;
+        const ch = slice[i]!;
+        if (inQuotes) {
+          if (escaped) escaped = false;
+          else if (ch === "\\") escaped = true;
+          else if (ch === '"') inQuotes = false;
+          continue;
+        }
+        if (ch === '"') inQuotes = true;
+        else if (ch === "{") depth++;
+        else if (ch === "}") {
+          depth--;
+          if (depth === 0) {
+            return parseAgySilentReason(slice.slice(AGY_DIRECTIVE_SILENT_TOKEN.length + 1, i))
+              ? start + i + 1
+              : null;
+          }
+        }
+      }
+      return null;
+    }
+    return next === undefined || /\s/.test(next) ? start + AGY_DIRECTIVE_SILENT_TOKEN.length : null;
+  }
+  if (AGY_SILENT_OPEN_PREFIX_RE.test(slice)) {
+    const selfClose = AGY_SILENT_SELF_CLOSE_RE.exec(slice);
+    if (selfClose) {
+      return selfClose[0].length <= AGY_MAX_SILENT_MARKER_LENGTH
+        ? start + selfClose[0].length
+        : null;
+    }
+    if (slice[AGY_SILENT_OPEN_TAG.length] === ">") {
+      const afterOpen = slice.slice(AGY_SILENT_OPEN_TAG.length + 1);
+      const closeMatch = AGY_SILENT_CLOSE_TAG_RE.exec(afterOpen);
+      if (!closeMatch) return null;
+      if (AGY_NESTED_SILENT_TAG_RE.test(afterOpen.slice(0, closeMatch.index))) return null;
+      const len = AGY_SILENT_OPEN_TAG.length + 1 + closeMatch.index + closeMatch[0].length;
+      return len <= AGY_MAX_SILENT_MARKER_LENGTH ? start + len : null;
+    }
+  }
+  return null;
+}
+
+function isAgyFenceCloser(line: string, fenceChar: string, fenceLen: number): boolean {
+  let i = 0;
+  while (i < line.length && i < 3 && (line[i] === " " || line[i] === "\t")) i++;
+  let count = 0;
+  while (i < line.length && line[i] === fenceChar) {
+    count++;
+    i++;
+  }
+  if (count < fenceLen) return false;
+  while (i < line.length) {
+    if (line[i] !== " " && line[i] !== "\t") return false;
+    i++;
+  }
+  return true;
+}
+
+function mayContainAgySilentDirective(text: string): boolean {
+  return (text.includes("::") || text.includes("<")) && /::silent|<silent/i.test(text);
+}
+
+function hasAgyIndentedCodePrefix(line: string): boolean {
+  let cols = 0;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === " ") cols += 1;
+    else if (ch === "\t") cols = Math.floor(cols / 4) * 4 + 4;
+    else break;
+    if (cols >= 4) return true;
+  }
+  return false;
+}
+
+function hasAgyIndentedFirstNonBlankLine(text: string): boolean {
+  let lineStart = 0;
+  while (lineStart < text.length) {
+    let pos = lineStart;
+    while (pos < text.length && (text[pos] === " " || text[pos] === "\t" || text[pos] === "\r")) {
+      pos++;
+    }
+    if (pos >= text.length) return false;
+    if (text[pos] === "\n") {
+      lineStart = pos + 1;
+      continue;
+    }
+    return hasAgyIndentedCodePrefix(text.slice(lineStart, pos));
+  }
+  return false;
+}
+
+function advanceAgyBacktickSpanOnLine(line: string, openTickLen: number): number {
+  let active = openTickLen;
+  let i = 0;
+  while (i < line.length) {
+    if (line[i] !== "`") {
+      i++;
+      continue;
+    }
+    let count = 0;
+    while (i + count < line.length && line[i + count] === "`") count++;
+    if (active === 0) active = count;
+    else if (count === active) active = 0;
+    i += count;
+  }
+  return active;
+}
+
+const AGY_SILENT_DEPTH_TOKEN_RE = /<\/?silent(?:\s*\/>|>)/gi;
+
+function findAgyMalformedSilentBlockEnd(text: string, startPos: number): number | null {
+  if (!/^<silent>/i.test(text.slice(startPos, startPos + 8))) return null;
+  AGY_SILENT_DEPTH_TOKEN_RE.lastIndex = startPos + 8;
+  let depth = 1;
+  let match = AGY_SILENT_DEPTH_TOKEN_RE.exec(text);
+  while (match !== null) {
+    const tok = match[0]!.toLowerCase();
+    if (tok === "</silent>") {
+      depth -= 1;
+      if (depth === 0) return match.index + match[0]!.length;
+    } else if (tok === "<silent>") {
+      depth += 1;
+    }
+    match = AGY_SILENT_DEPTH_TOKEN_RE.exec(text);
+  }
+  return null;
+}
+
+function finalizeAgyResponseText(raw: string): string {
+  if (isAgyStrictSilent(raw)) return raw.trim();
+  const stripped = stripAgySilentDirectives(raw);
+  const base = stripped.length > 0 ? stripped : raw;
+  return hasAgyIndentedFirstNonBlankLine(base) ? base.trimEnd() : base.trim();
+}
+
+function isAgyStrictlySilentLine(trimmed: string): boolean {
+  if (trimmed.length === 0) return false;
+  let pos = 0;
+  while (pos < trimmed.length) {
+    while (pos < trimmed.length && /\s/.test(trimmed[pos]!)) pos++;
+    if (pos >= trimmed.length) return true;
+    const end = matchAgySilentMarkerAt(trimmed, pos);
+    if (end === null) return false;
+    pos = end;
+  }
+  return true;
+}
+
+function stripAgySilentDirectives(text: string): string {
+  if (!mayContainAgySilentDirective(text)) return text;
+  let cursor = 0;
+  let strippedLeading = false;
+  while (cursor < text.length) {
+    let lineStart = cursor;
+    let pos = cursor;
+    while (pos < text.length) {
+      const ch = text[pos]!;
+      if (ch === " " || ch === "\t" || ch === "\r") {
+        pos++;
+      } else if (ch === "\n") {
+        pos++;
+        lineStart = pos;
+      } else {
+        break;
+      }
+    }
+    if (pos >= text.length) break;
+    const atLineStart = lineStart === 0 || text[lineStart - 1] === "\n";
+    if (atLineStart && hasAgyIndentedCodePrefix(text.slice(lineStart, pos))) break;
+    const end = matchAgySilentMarkerAt(text, pos);
+    if (end === null) break;
+    cursor = end;
+    strippedLeading = true;
+  }
+  let working = text;
+  if (strippedLeading) {
+    let afterLineStart = cursor;
+    let scan = cursor;
+    while (scan < text.length) {
+      const ch = text[scan]!;
+      if (ch === " " || ch === "\t" || ch === "\r") {
+        scan++;
+      } else if (ch === "\n") {
+        scan++;
+        afterLineStart = scan;
+      } else {
+        break;
+      }
+    }
+    const atNewLineStart =
+      afterLineStart > cursor || afterLineStart === 0 || text[afterLineStart - 1] === "\n";
+    if (atNewLineStart && hasAgyIndentedCodePrefix(text.slice(afterLineStart, scan))) {
+      working = text.slice(afterLineStart);
+    } else {
+      working = text.slice(scan);
+    }
+    if (working.length === 0) return "";
+  }
+  if (!mayContainAgySilentDirective(working)) return working;
+  const outLines: string[] = [];
+  let fenceChar: string | null = null;
+  let fenceLen = 0;
+  let backtickSpanLen = 0;
+  let removedLine = false;
+  let justRemoved = false;
+  let lineStart = 0;
+  while (lineStart < working.length) {
+    const nlIdx = working.indexOf("\n", lineStart);
+    const rawLineEnd = nlIdx === -1 ? working.length : nlIdx;
+    const lineEnd =
+      rawLineEnd > lineStart && working[rawLineEnd - 1] === "\r" ? rawLineEnd - 1 : rawLineEnd;
+    const line = working.slice(lineStart, lineEnd);
+    const nextLineStart = nlIdx === -1 ? working.length : nlIdx + 1;
+    if (fenceChar !== null) {
+      outLines.push(line);
+      justRemoved = false;
+      if (isAgyFenceCloser(line, fenceChar, fenceLen)) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+      lineStart = nextLineStart;
+      continue;
+    }
+    if (backtickSpanLen > 0) {
+      outLines.push(line);
+      justRemoved = false;
+      backtickSpanLen = advanceAgyBacktickSpanOnLine(line, backtickSpanLen);
+      lineStart = nextLineStart;
+      continue;
+    }
+    const fenceMatch = AGY_FENCE_OPEN_RE.exec(line);
+    if (fenceMatch) {
+      const marker = fenceMatch[1] ?? "";
+      const ch = marker[0] ?? "";
+      const info = line.slice(fenceMatch[0].length);
+      if (!(ch === "`" && info.includes("`"))) {
+        fenceChar = ch;
+        fenceLen = marker.length;
+        outLines.push(line);
+        justRemoved = false;
+        lineStart = nextLineStart;
+        continue;
+      }
+    }
+    if (!hasAgyIndentedCodePrefix(line)) {
+      const trimmed = line.trim();
+      if (isAgyStrictlySilentLine(trimmed)) {
+        removedLine = true;
+        justRemoved = true;
+        lineStart = nextLineStart;
+        continue;
+      }
+      if (/^(?:::silent\{|<silent>)/i.test(trimmed)) {
+        const leadingWs = line.length - line.trimStart().length;
+        const startPos = lineStart + leadingWs;
+        const endPos = matchAgySilentMarkerAt(working, startPos);
+        if (endPos !== null) {
+          const nlAfter = working.indexOf("\n", endPos);
+          const endLineEnd = nlAfter === -1 ? working.length : nlAfter;
+          if (working.slice(endPos, endLineEnd).trim().length === 0) {
+            lineStart = nlAfter === -1 ? working.length : nlAfter + 1;
+            removedLine = true;
+            justRemoved = true;
+            continue;
+          }
+        } else if (/^<silent>/i.test(trimmed)) {
+          const nestedEnd = findAgyMalformedSilentBlockEnd(working, startPos);
+          if (nestedEnd !== null) {
+            const nlAfter = working.indexOf("\n", nestedEnd);
+            const blockEnd = nlAfter === -1 ? working.length : nlAfter;
+            let cur = lineStart;
+            while (cur <= blockEnd) {
+              const nl = working.indexOf("\n", cur);
+              const rawEnd = nl === -1 || nl > blockEnd ? blockEnd : nl;
+              const segEnd = rawEnd > cur && working[rawEnd - 1] === "\r" ? rawEnd - 1 : rawEnd;
+              outLines.push(working.slice(cur, segEnd));
+              if (nl === -1 || nl >= blockEnd) break;
+              cur = nl + 1;
+            }
+            justRemoved = false;
+            lineStart = nlAfter === -1 ? working.length : nlAfter + 1;
+            continue;
+          }
+          if (!removedLine) return working;
+          let cur = lineStart;
+          while (cur < working.length) {
+            const nl = working.indexOf("\n", cur);
+            const rawEnd = nl === -1 ? working.length : nl;
+            const segEnd = rawEnd > cur && working[rawEnd - 1] === "\r" ? rawEnd - 1 : rawEnd;
+            outLines.push(working.slice(cur, segEnd));
+            if (nl === -1) break;
+            cur = nl + 1;
+          }
+          break;
+        }
+      }
+    }
+    if (
+      justRemoved &&
+      line.trim().length === 0 &&
+      (outLines.length === 0 || outLines[outLines.length - 1]!.trim().length === 0)
+    ) {
+      lineStart = nextLineStart;
+      continue;
+    }
+    justRemoved = false;
+    if (!hasAgyIndentedCodePrefix(line)) {
+      backtickSpanLen = advanceAgyBacktickSpanOnLine(line, 0);
+    }
+    outLines.push(line);
+    lineStart = nextLineStart;
+  }
+  if (!removedLine) return working;
+  let outEnd = outLines.length;
+  while (outEnd > 0 && outLines[outEnd - 1]!.trim().length === 0) {
+    outEnd--;
+  }
+  let outStart = 0;
+  if (!hasAgyIndentedFirstNonBlankLine(working)) {
+    while (outStart < outEnd && outLines[outStart]!.trim().length === 0) {
+      outStart++;
+    }
+  }
+  return outLines.slice(outStart, outEnd).join("\n");
+}
+
+function updateAgyLineSyntaxState(state: AntigravityTranslatorState, completedLine: string): void {
+  const cleanLine = completedLine.endsWith("\r") ? completedLine.slice(0, -1) : completedLine;
+  if (state.codeFenceChar != null) {
+    if (isAgyFenceCloser(cleanLine, state.codeFenceChar, state.codeFenceLen ?? 3)) {
+      state.codeFenceChar = null;
+      state.codeFenceLen = 0;
+    }
+    return;
+  }
+  if ((state.backtickSpanLen ?? 0) > 0) {
+    state.backtickSpanLen = advanceAgyBacktickSpanOnLine(cleanLine, state.backtickSpanLen ?? 0);
+    return;
+  }
+  const fenceMatch = AGY_FENCE_OPEN_RE.exec(cleanLine);
+  if (fenceMatch) {
+    const marker = fenceMatch[1] ?? "";
+    const ch = marker[0] ?? "";
+    const info = cleanLine.slice(fenceMatch[0].length);
+    if (!(ch === "`" && info.includes("`"))) {
+      state.codeFenceChar = ch;
+      state.codeFenceLen = marker.length;
+      return;
+    }
+  }
+  if (!hasAgyIndentedCodePrefix(cleanLine)) {
+    state.backtickSpanLen = advanceAgyBacktickSpanOnLine(cleanLine, 0);
+  }
+}
+
+function stripAgyLeadingMarkersOnly(text: string): string {
+  let cursor = 0;
+  let strippedLeading = false;
+  while (cursor < text.length) {
+    let lineStart = cursor;
+    let pos = cursor;
+    while (pos < text.length) {
+      const ch = text[pos]!;
+      if (ch === " " || ch === "\t" || ch === "\r") {
+        pos++;
+      } else if (ch === "\n") {
+        pos++;
+        lineStart = pos;
+      } else {
+        break;
+      }
+    }
+    if (pos >= text.length) break;
+    const atLineStart = lineStart === 0 || text[lineStart - 1] === "\n";
+    if (atLineStart && hasAgyIndentedCodePrefix(text.slice(lineStart, pos))) break;
+    const end = matchAgySilentMarkerAt(text, pos);
+    if (end === null) break;
+    cursor = end;
+    strippedLeading = true;
+  }
+  if (!strippedLeading) return text;
+  let afterLineStart = cursor;
+  let scan = cursor;
+  while (scan < text.length) {
+    const ch = text[scan]!;
+    if (ch === " " || ch === "\t" || ch === "\r") {
+      scan++;
+    } else if (ch === "\n") {
+      scan++;
+      afterLineStart = scan;
+    } else {
+      break;
+    }
+  }
+  const atNewLineStart =
+    afterLineStart > cursor || afterLineStart === 0 || text[afterLineStart - 1] === "\n";
+  return atNewLineStart && hasAgyIndentedCodePrefix(text.slice(afterLineStart, scan))
+    ? text.slice(afterLineStart)
+    : text.slice(scan);
+}
+
+function pushAgyMidstreamChunk(
+  chunk: string,
+  state: AntigravityTranslatorState,
+  events: CanonicalEvent[],
+): void {
+  let out = "";
+  let pos = 0;
+  const emitNow = (text: string): void => {
+    if (text.length === 0) return;
+    out += text;
+  };
+  const flushOut = (): void => {
+    if (out.length === 0) return;
+    state.accumulatedText += out;
+    events.push({ kind: "text_delta", text: out });
+    out = "";
+  };
+
+  while (pos < chunk.length) {
+    if (state.atLineStart && state.codeFenceChar == null && (state.backtickSpanLen ?? 0) === 0) {
+      const nlIdx = chunk.indexOf("\n", pos);
+      const piece = nlIdx === -1 ? chunk.slice(pos) : chunk.slice(pos, nlIdx);
+      const candidate = (state.heldLineSilentPrefix ?? "") + piece;
+      const cleanCandidate = candidate.endsWith("\r") ? candidate.slice(0, -1) : candidate;
+
+      if (nlIdx !== -1) {
+        pos = nlIdx + 1;
+        const indentedCandidate = hasAgyIndentedFirstNonBlankLine(cleanCandidate);
+        if (!indentedCandidate && isAgyStrictlySilentLine(cleanCandidate.trim())) {
+          // Complete single- or multi-line standalone silent marker: drop it completely.
+          state.heldLineSilentPrefix = "";
+          state.atLineStart = true;
+          state.currentLineText = "";
+          continue;
+        }
+        const withNewline = `${candidate}\n`;
+        if (!indentedCandidate && isAgyPotentialSilentPrefix(withNewline)) {
+          // Still a valid bounded incomplete multiline `::silent{...` or `<silent>...` directive.
+          state.heldLineSilentPrefix = withNewline;
+          state.atLineStart = true;
+          state.currentLineText = "";
+          continue;
+        }
+        // Not a silent directive (or malformed/nested/over-cap): flush accumulated lines verbatim.
+        state.heldLineSilentPrefix = "";
+        emitNow(withNewline);
+        let cur = 0;
+        while (cur < withNewline.length) {
+          const lnEnd = withNewline.indexOf("\n", cur);
+          if (lnEnd === -1) break;
+          updateAgyLineSyntaxState(state, withNewline.slice(cur, lnEnd));
+          cur = lnEnd + 1;
+        }
+        state.atLineStart = true;
+        state.currentLineText = "";
+        continue;
+      }
+
+      // Incomplete line (no newline yet).
+      if (
+        !hasAgyIndentedFirstNonBlankLine(cleanCandidate) &&
+        isAgyPotentialSilentPrefix(cleanCandidate)
+      ) {
+        state.heldLineSilentPrefix = candidate;
+        break;
+      }
+      state.heldLineSilentPrefix = "";
+      emitNow(candidate);
+      let cur = 0;
+      while (true) {
+        const lnEnd = candidate.indexOf("\n", cur);
+        if (lnEnd === -1) {
+          state.currentLineText = candidate.slice(cur);
+          break;
+        }
+        updateAgyLineSyntaxState(state, candidate.slice(cur, lnEnd));
+        cur = lnEnd + 1;
+      }
+      state.atLineStart = false;
+      pos = chunk.length;
+      break;
+    }
+
+    // Mid-line or inside fenced code block / multiline backtick span.
+    const nlIdx = chunk.indexOf("\n", pos);
+    if (nlIdx === -1) {
+      const rest = chunk.slice(pos);
+      emitNow(rest);
+      state.currentLineText = (state.currentLineText ?? "") + rest;
+      break;
+    }
+    const seg = chunk.slice(pos, nlIdx);
+    const fullLineText = (state.currentLineText ?? "") + seg;
+    emitNow(`${seg}\n`);
+    updateAgyLineSyntaxState(state, fullLineText);
+    state.currentLineText = "";
+    state.atLineStart = true;
+    pos = nlIdx + 1;
+  }
+
+  flushOut();
+}
+
+function flushAgyPendingLineSilent(state: AntigravityTranslatorState): void {
+  const pending = state.heldLineSilentPrefix ?? "";
+  if (pending.length === 0) return;
+  state.heldLineSilentPrefix = "";
+  const clean = pending.endsWith("\r") ? pending.slice(0, -1) : pending;
+  if (!hasAgyIndentedFirstNonBlankLine(clean) && isAgyStrictlySilentLine(clean.trim())) {
+    return;
+  }
+  state.accumulatedText += pending;
+}
+
+function emitAntigravityTextDelta(
+  delta: string,
+  state: AntigravityTranslatorState,
+  events: CanonicalEvent[],
+): void {
+  if (delta.length === 0) return;
+  if (
+    state.heldSilentPrefix === null ||
+    (state.heldSilentPrefix === undefined && state.accumulatedText.length > 0)
+  ) {
+    if (state.atLineStart === undefined) {
+      state.atLineStart = state.accumulatedText.endsWith("\n");
+    }
+    pushAgyMidstreamChunk(delta, state, events);
+    return;
+  }
+  const combined = (state.heldSilentPrefix ?? "") + delta;
+  if (!hasAgyIndentedFirstNonBlankLine(combined) && isAgyPotentialSilentPrefix(combined)) {
+    state.heldSilentPrefix = combined;
+    state.accumulatedText = combined;
+    return;
+  }
+  const afterLeading = stripAgyLeadingMarkersOnly(combined);
+  if (afterLeading.length === 0 && combined.length <= AGY_MAX_SILENT_MARKER_LENGTH) {
+    state.heldSilentPrefix = "";
+    state.accumulatedText = combined;
+    return;
+  }
+  state.heldSilentPrefix = null;
+  state.accumulatedText = "";
+  state.atLineStart = true;
+  state.heldLineSilentPrefix = "";
+  state.currentLineText = "";
+  pushAgyMidstreamChunk(afterLeading.length > 0 ? afterLeading : combined, state, events);
 }
 
 interface ParsedAntigravityUsage {
@@ -1350,8 +2052,7 @@ export function translateAntigravityLine(
         if (stepType === "thought" || stepType === "thinking") {
           events.push({ kind: "thinking_delta", text });
         } else {
-          state.accumulatedText += text;
-          events.push({ kind: "text_delta", text });
+          emitAntigravityTextDelta(text, state, events);
         }
       }
       const stepUsageParsed = parseAntigravityUsage(findUsageRecord(su) ?? findUsageRecord(frame), {
@@ -1419,8 +2120,7 @@ export function translateAntigravityLine(
         (typeof frame["text"] === "string" && frame["text"]) ||
         "";
       if (delta.length > 0) {
-        state.accumulatedText += delta;
-        events.push({ kind: "text_delta", text: delta });
+        emitAntigravityTextDelta(delta, state, events);
       }
       return { events, turnDone: false };
     }
@@ -1514,14 +2214,17 @@ export function translateAntigravityLine(
         events.push({ kind: "turn_completed", status: "failed" });
         return { events, turnDone: true };
       }
-      const responseText =
+      flushAgyPendingLineSilent(state);
+      const rawResponseText =
         (typeof resultObj?.["response"] === "string" && resultObj["response"].trim().length > 0
-          ? resultObj["response"].trim()
+          ? resultObj["response"]
           : undefined) ??
         (typeof frame["result"] === "string" && frame["result"].trim().length > 0
-          ? frame["result"].trim()
+          ? frame["result"]
           : undefined) ??
-        (state.accumulatedText.trim().length > 0 ? state.accumulatedText.trim() : undefined);
+        (state.accumulatedText.trim().length > 0 ? state.accumulatedText : undefined);
+      const responseText =
+        rawResponseText !== undefined ? finalizeAgyResponseText(rawResponseText) : undefined;
       events.push({
         kind: "turn_completed",
         status: "completed",
@@ -2060,12 +2763,15 @@ export class AntigravityProviderAdapter implements ProviderAdapter {
               translatorState.lastStepUsage = undefined;
             }
             turn.terminalEmitted = true;
+            flushAgyPendingLineSilent(translatorState);
+            const finalText =
+              translatorState.accumulatedText.trim().length > 0
+                ? finalizeAgyResponseText(translatorState.accumulatedText)
+                : undefined;
             queue.push({
               kind: "turn_completed",
               status: "completed",
-              ...(translatorState.accumulatedText.trim().length > 0
-                ? { finalText: translatorState.accumulatedText.trim() }
-                : {}),
+              ...(finalText !== undefined ? { finalText } : {}),
             });
             clearActiveTurn();
             queue.close();

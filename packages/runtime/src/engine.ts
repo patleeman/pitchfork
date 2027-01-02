@@ -131,9 +131,11 @@ import {
   isBlockingInboxItem,
   isPotentialSilentOutputPrefix,
   isValidInboxSource,
+  MAX_SILENT_OUTPUT_PREFIX_LENGTH,
   type MainFailureWakeupRequest,
   parseSilentOutput,
   shouldSuppressWakeupAssistantMessage,
+  stripSilentDirectives,
 } from "./wakeup-policy.js";
 import {
   executeWorktreeMerge,
@@ -2387,14 +2389,45 @@ export class PitchforkRuntime {
     const ephemeralSegmentId = newSegmentId();
     let recordedReplySeq: number | undefined;
     let heldSilentBuffer: string | null = null;
+    let hadStrippedSilent = false;
     let emittedVisibleDelta = false;
     const askSanitizer = createAskStreamSanitizer();
-    const flushHeldSilentBuffer = () => {
+    const flushHeldSilentBuffer = (final = false) => {
       if (heldSilentBuffer === null) return;
       const rawFlushed = heldSilentBuffer;
+      if (!final) {
+        const candidate = hadStrippedSilent ? rawFlushed.trimStart() : rawFlushed;
+        const stripped = stripSilentDirectives(candidate);
+        if (stripped.length === 0 && candidate.length <= MAX_SILENT_OUTPUT_PREFIX_LENGTH) {
+          hadStrippedSilent = hadStrippedSilent || candidate.trim().length > 0;
+          heldSilentBuffer = "";
+          return;
+        }
+        heldSilentBuffer = null;
+        hadStrippedSilent = false;
+        const toEmit = stripped.length > 0 ? stripped : candidate;
+        if (toEmit.length > 0 && !this.#shuttingDown) {
+          const flushed = askSanitizer.push(toEmit);
+          if (flushed.length > 0) {
+            emittedVisibleDelta = true;
+            this.#recordActiveTurnDelta(activeTurn, "streamingText", flushed);
+            this.#emit({
+              type: "text_delta",
+              ownerId: "main",
+              ...turnMeta,
+              text: flushed,
+            });
+          }
+        }
+        return;
+      }
       heldSilentBuffer = null;
-      if (rawFlushed.length > 0 && !this.#shuttingDown) {
-        const flushed = askSanitizer.push(rawFlushed);
+      const candidate = hadStrippedSilent ? rawFlushed.trimStart() : rawFlushed;
+      hadStrippedSilent = false;
+      if (candidate.length > 0 && !this.#shuttingDown) {
+        const stripped = stripSilentDirectives(candidate);
+        const toEmit = stripped.length > 0 ? stripped : candidate;
+        const flushed = askSanitizer.push(toEmit);
         if (flushed.length > 0) {
           emittedVisibleDelta = true;
           this.#recordActiveTurnDelta(activeTurn, "streamingText", flushed);
@@ -2452,6 +2485,7 @@ export class PitchforkRuntime {
                 askSanitizer.reset();
                 finalTextFromCompletion = undefined;
                 heldSilentBuffer = "";
+                hadStrippedSilent = false;
                 emittedVisibleDelta = false;
                 break;
               case "text_delta": {
@@ -2562,7 +2596,7 @@ export class PitchforkRuntime {
                 terminalError = event.message;
                 const errorChunk = `[error: ${event.message}]`;
                 textChunks.push(errorChunk);
-                flushHeldSilentBuffer();
+                flushHeldSilentBuffer(true);
                 break;
               }
               case "recovery_hint":
@@ -2604,16 +2638,19 @@ export class PitchforkRuntime {
             });
             return humanEntry;
           }
-          flushHeldSilentBuffer();
+          flushHeldSilentBuffer(true);
         }
       }
 
+      const strippedConcurrentFinal = stripSilentDirectives(finalText);
+      const cleanConcurrentFinal =
+        strippedConcurrentFinal.length > 0 ? strippedConcurrentFinal : finalText;
       const traceRef =
         traceLogPath && firstTraceSeq !== undefined && lastTraceSeq !== undefined
           ? `${traceLogPath}#${firstTraceSeq}-${lastTraceSeq}`
           : undefined;
       const toolCalls = toolCollector.toCompactToolCalls();
-      const { cleanText, asks } = this.#parseAndRecordAskDirectives(finalText);
+      const { cleanText, asks } = this.#parseAndRecordAskDirectives(cleanConcurrentFinal);
       const assistantEntry = this.#appendLedger(
         {
           kind: "message",
@@ -2650,7 +2687,7 @@ export class PitchforkRuntime {
 
       return assistantEntry;
     } catch (err) {
-      flushHeldSilentBuffer();
+      flushHeldSilentBuffer(true);
       terminalStatus = "failed";
       terminalError = err instanceof Error ? err.message : String(err);
       let replySeq = recordedReplySeq;
@@ -6360,14 +6397,40 @@ export class PitchforkRuntime {
     const recoveryHints = new Set<RecoveryHintKind>();
     let lastRecoveryHintMessage: string | undefined;
     let heldSilentBuffer: string | null = !bundle && !errorRecovery ? "" : null;
+    let hadStrippedWakeupSilent = false;
     let emittedVisibleDelta = false;
     const wakeupAskSanitizer = createAskStreamSanitizer();
-    const flushHeldSilentBuffer = () => {
+    const flushHeldSilentBuffer = (final = false) => {
       if (heldSilentBuffer === null) return;
       const rawFlushed = heldSilentBuffer;
+      if (!final) {
+        const candidate = hadStrippedWakeupSilent ? rawFlushed.trimStart() : rawFlushed;
+        const stripped = stripSilentDirectives(candidate);
+        if (stripped.length === 0 && candidate.length <= MAX_SILENT_OUTPUT_PREFIX_LENGTH) {
+          hadStrippedWakeupSilent = hadStrippedWakeupSilent || candidate.trim().length > 0;
+          heldSilentBuffer = "";
+          return;
+        }
+        heldSilentBuffer = null;
+        hadStrippedWakeupSilent = false;
+        const toEmit = stripped.length > 0 ? stripped : candidate;
+        if (toEmit.length > 0 && !this.#shuttingDown) {
+          const flushed = wakeupAskSanitizer.push(toEmit);
+          if (flushed.length > 0) {
+            emittedVisibleDelta = true;
+            this.#recordActiveTurnDelta(activeTurn, "streamingText", flushed);
+            this.#emit({ type: "text_delta", ownerId: "main", ...turnMeta, text: flushed });
+          }
+        }
+        return;
+      }
       heldSilentBuffer = null;
-      if (rawFlushed.length > 0 && !this.#shuttingDown) {
-        const flushed = wakeupAskSanitizer.push(rawFlushed);
+      const candidate = hadStrippedWakeupSilent ? rawFlushed.trimStart() : rawFlushed;
+      hadStrippedWakeupSilent = false;
+      if (candidate.length > 0 && !this.#shuttingDown) {
+        const stripped = stripSilentDirectives(candidate);
+        const toEmit = stripped.length > 0 ? stripped : candidate;
+        const flushed = wakeupAskSanitizer.push(toEmit);
         if (flushed.length > 0) {
           emittedVisibleDelta = true;
           this.#recordActiveTurnDelta(activeTurn, "streamingText", flushed);
@@ -6417,6 +6480,7 @@ export class PitchforkRuntime {
       const textChunks: string[] = [];
       let finalTextFromCompletion: string | undefined;
       heldSilentBuffer = !bundle && !errorRecovery ? "" : null;
+      hadStrippedWakeupSilent = false;
       emittedVisibleDelta = false;
       let firstTraceSeq: number | undefined;
       let lastTraceSeq: number | undefined;
@@ -6447,7 +6511,10 @@ export class PitchforkRuntime {
             this.#resetTurnOutput(activeTurn, textChunks);
             wakeupAskSanitizer.reset();
             finalTextFromCompletion = undefined;
-            if (!bundle && !errorRecovery) heldSilentBuffer = "";
+            if (!bundle && !errorRecovery) {
+              heldSilentBuffer = "";
+              hadStrippedWakeupSilent = false;
+            }
             emittedVisibleDelta = false;
             break;
           case "text_delta": {
@@ -6539,7 +6606,7 @@ export class PitchforkRuntime {
             terminalStatus = "failed";
             terminalError = event.message;
             textChunks.push(`[error: ${event.message}]`);
-            flushHeldSilentBuffer();
+            flushHeldSilentBuffer(true);
             break;
           default:
             break;
@@ -6582,9 +6649,11 @@ export class PitchforkRuntime {
           });
         }
       } else {
-        flushHeldSilentBuffer();
+        flushHeldSilentBuffer(true);
+        const strippedWakeupFinal = stripSilentDirectives(finalText);
+        const cleanWakeupFinal = strippedWakeupFinal.length > 0 ? strippedWakeupFinal : finalText;
         if (
-          finalText.length > 0 &&
+          cleanWakeupFinal.length > 0 &&
           !this.#shuttingDown &&
           (!bundle || terminalStatus === "completed")
         ) {
@@ -6592,7 +6661,7 @@ export class PitchforkRuntime {
             live.traceLogPath && firstTraceSeq !== undefined && lastTraceSeq !== undefined
               ? `${live.traceLogPath}#${firstTraceSeq}-${lastTraceSeq}`
               : undefined;
-          const { cleanText, asks } = this.#parseAndRecordAskDirectives(finalText);
+          const { cleanText, asks } = this.#parseAndRecordAskDirectives(cleanWakeupFinal);
           const wakeupEntry = this.#appendLedger({
             kind: "message",
             role: "assistant",
@@ -6618,7 +6687,7 @@ export class PitchforkRuntime {
         }
       }
     } catch (err) {
-      flushHeldSilentBuffer();
+      flushHeldSilentBuffer(true);
       terminalStatus = "failed";
       terminalError = err instanceof Error ? err.message : String(err);
     } finally {
@@ -6795,6 +6864,7 @@ export class PitchforkRuntime {
       const askHumanCountAtStart = this.#mainAskHumanCalledCount;
       let finalText = "";
       let heldSilentBuffer: string | null = "";
+      let hadStrippedMainSilent = false;
       let emittedVisibleDelta = false;
       let silentParsed: ReturnType<typeof parseSilentOutput> = { silent: false };
       let firstTraceSeq: number | undefined;
@@ -6803,12 +6873,37 @@ export class PitchforkRuntime {
       const recoveryHints = new Set<RecoveryHintKind>();
       let lastRecoveryHintMessage: string | undefined;
       const askSanitizer = createAskStreamSanitizer();
-      const flushHeldSilentBuffer = () => {
+      const flushHeldSilentBuffer = (final = false) => {
         if (heldSilentBuffer === null) return;
         const rawFlushed = heldSilentBuffer;
+        if (!final) {
+          const candidate = hadStrippedMainSilent ? rawFlushed.trimStart() : rawFlushed;
+          const stripped = stripSilentDirectives(candidate);
+          if (stripped.length === 0 && candidate.length <= MAX_SILENT_OUTPUT_PREFIX_LENGTH) {
+            hadStrippedMainSilent = hadStrippedMainSilent || candidate.trim().length > 0;
+            heldSilentBuffer = "";
+            return;
+          }
+          heldSilentBuffer = null;
+          hadStrippedMainSilent = false;
+          const toEmit = stripped.length > 0 ? stripped : candidate;
+          if (toEmit.length > 0 && !this.#shuttingDown) {
+            const flushed = askSanitizer.push(toEmit);
+            if (flushed.length > 0) {
+              emittedVisibleDelta = true;
+              this.#recordActiveTurnDelta(activeTurn, "streamingText", flushed);
+              this.#emit({ type: "text_delta", ownerId: "main", ...turnMeta, text: flushed });
+            }
+          }
+          return;
+        }
         heldSilentBuffer = null;
-        if (rawFlushed.length > 0 && !this.#shuttingDown) {
-          const flushed = askSanitizer.push(rawFlushed);
+        const candidate = hadStrippedMainSilent ? rawFlushed.trimStart() : rawFlushed;
+        hadStrippedMainSilent = false;
+        if (candidate.length > 0 && !this.#shuttingDown) {
+          const stripped = stripSilentDirectives(candidate);
+          const toEmit = stripped.length > 0 ? stripped : candidate;
+          const flushed = askSanitizer.push(toEmit);
           if (flushed.length > 0) {
             emittedVisibleDelta = true;
             this.#recordActiveTurnDelta(activeTurn, "streamingText", flushed);
@@ -6834,6 +6929,7 @@ export class PitchforkRuntime {
         const textChunks: string[] = [];
         let finalTextFromCompletion: string | undefined;
         heldSilentBuffer = "";
+        hadStrippedMainSilent = false;
         emittedVisibleDelta = false;
 
         const stream = adapter.sendTurn(live.active, {
@@ -6854,6 +6950,7 @@ export class PitchforkRuntime {
               askSanitizer.reset();
               finalTextFromCompletion = undefined;
               heldSilentBuffer = "";
+              hadStrippedMainSilent = false;
               emittedVisibleDelta = false;
               break;
             case "text_delta": {
@@ -6951,7 +7048,7 @@ export class PitchforkRuntime {
               terminalStatus = "failed";
               terminalError = event.message;
               textChunks.push(`[error: ${event.message}]`);
-              flushHeldSilentBuffer();
+              flushHeldSilentBuffer(true);
               break;
             default:
               break;
@@ -6968,10 +7065,10 @@ export class PitchforkRuntime {
             : { silent: false };
         if (!silentParsed.silent) {
           // Flush incomplete non-silent prefixes BEFORE finally emits turn_finished.
-          flushHeldSilentBuffer();
+          flushHeldSilentBuffer(true);
         }
       } catch (err) {
-        flushHeldSilentBuffer();
+        flushHeldSilentBuffer(true);
         terminalStatus = "failed";
         terminalError = err instanceof Error ? err.message : String(err);
         thrownErr = err;
@@ -7067,7 +7164,9 @@ export class PitchforkRuntime {
           : undefined;
       const toolCalls = toolCollector.toCompactToolCalls();
 
-      const { cleanText, asks } = this.#parseAndRecordAskDirectives(finalText);
+      const strippedMainFinal = stripSilentDirectives(finalText);
+      const cleanMainFinal = strippedMainFinal.length > 0 ? strippedMainFinal : finalText;
+      const { cleanText, asks } = this.#parseAndRecordAskDirectives(cleanMainFinal);
       const assistantEntry = this.#appendLedger({
         kind: "message",
         role: "assistant",

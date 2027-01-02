@@ -9,7 +9,11 @@ import {
   isMonologueWikiCommit,
 } from "./core";
 import { clockTime, dayLabel, plainTruncate } from "./format";
+import { isStrictlySilentAssistantMessage, stripSilentDirectives } from "./next-directive";
 import { normalizeTopicFilters } from "./topics";
+
+export { isStrictlySilentAssistantMessage };
+
 import type {
   ApprovalRecord,
   LedgerEntry,
@@ -588,23 +592,10 @@ export interface DayAnchor {
 export type FindScope = "all" | "messages" | "workers" | "pages";
 
 const IDLE_GAP_MS = 30 * 60_000;
-const MAX_SILENT_MESSAGE_LENGTH = 512;
-const SELF_CLOSING_SILENT_MESSAGE_RE = /^<silent\s*\/>$/i;
-const PAIRED_SILENT_MESSAGE_RE = /^<silent>([\s\S]*)<\/silent>$/i;
-const NESTED_SILENT_MESSAGE_TAG_RE = /<\/?silent/i;
 
-/**
- * Returns true when an assistant message is strictly `<silent/>`, `<silent />`,
- * or `<silent>...</silent>` (case-insensitive, bounded by 512 characters on raw input,
- * allowing `<` and `>` inside the note while rejecting nested `<silent`/`</silent` tags).
- */
-export function isStrictlySilentAssistantMessage(text: string): boolean {
-  if (text.length > MAX_SILENT_MESSAGE_LENGTH) return false;
-  const trimmed = text.trim();
-  if (SELF_CLOSING_SILENT_MESSAGE_RE.test(trimmed)) return true;
-  const paired = PAIRED_SILENT_MESSAGE_RE.exec(trimmed);
-  if (!paired) return false;
-  return !NESTED_SILENT_MESSAGE_TAG_RE.test(paired[1] ?? "");
+function cleanAssistantDisplayText(text: string): string {
+  const stripped = stripSilentDirectives(text);
+  return stripped.length > 0 ? stripped : text;
 }
 
 /** The [start, end) ledger window a topic covers: its anchor up to the next topic's anchor. */
@@ -633,7 +624,10 @@ function isAscendingSeq<T extends { seq: number }>(list: readonly T[]): boolean 
 
 function previewForEntry(entry: LedgerEntry | undefined): string | undefined {
   if (!entry) return undefined;
-  if (entry.kind === "message") return plainTruncate(entry.text, 96);
+  if (entry.kind === "message") {
+    const raw = entry.role === "assistant" ? cleanAssistantDisplayText(entry.text) : entry.text;
+    return plainTruncate(raw, 96);
+  }
   if (entry.kind === "thread_fork") return entry.title;
   if (entry.kind === "thread_land") return plainTruncate(entry.summary, 96);
   if (entry.kind === "approval") return plainTruncate(entry.summary, 96);
@@ -1614,7 +1608,7 @@ export function buildMainTimeline(input: MainTimelineInput): TimelineItem[] {
             ...base,
             ...meta,
             type: "assistant",
-            text: entry.text,
+            text: cleanAssistantDisplayText(entry.text),
             ...(entry.model ? { model: entry.model } : {}),
             ...(entry.provider ? { provider: entry.provider } : {}),
             ...(trace.toolCalls?.length ? { toolCalls: trace.toolCalls } : {}),
@@ -1815,7 +1809,7 @@ export function buildThreadTimeline(
     switch (event.kind) {
       case "message":
         if (event.actor === "assistant")
-          items.push({ ...base, type: "assistant", text: event.text });
+          items.push({ ...base, type: "assistant", text: cleanAssistantDisplayText(event.text) });
         else if (event.actor !== "system")
           items.push({ ...base, type: "user", text: event.text, actor: event.actor });
         break;

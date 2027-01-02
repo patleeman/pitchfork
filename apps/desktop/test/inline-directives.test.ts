@@ -6,7 +6,7 @@ import {
   transformEntityPillsInHtml,
 } from "../src/lib/entity-pills";
 import { parseMarkdownToHtml, renderMarkdown, renderStreamingMarkdown } from "../src/lib/markdown";
-import { cleanAssistantStreamingText } from "../src/lib/next-directive";
+import { cleanAssistantStreamingText, stripSilentDirectives } from "../src/lib/next-directive";
 
 const PG_ULID = "pg_01MAYAXHHZD056G4F1EX9BGYNH";
 const PG_OTHER = "pg_01MAYAXHHZD056G4F1EX9BOTHR";
@@ -224,5 +224,91 @@ describe("inline ::page and ::design directives in Desktop Markdown", () => {
     });
     expect(first).toContain("Draft One");
     expect(second).toContain("Draft Two");
+  });
+
+  it("preserves literal ::silent in generic markdown (Wiki/Pages/File previews) while assistant helpers strip stray directives", () => {
+    // Generic parseMarkdownToHtml must NEVER strip ::silent so Wiki, Pages, and File previews stay intact.
+    const wikiHtml = parseMarkdownToHtml('::silent{reason="docs"}\n\nWiki body');
+    expect(wikiHtml).toContain("::silent{reason=&quot;docs&quot;}");
+    expect(wikiHtml).toContain("<p>Wiki body</p>");
+
+    // Assistant chat stripping handles leading, standalone, and multiline legacy silent directives.
+    expect(
+      stripSilentDirectives(
+        '::silent{reason="Building packages/cli..."} Everything from this morning is now shipped.',
+      ),
+    ).toBe("Everything from this morning is now shipped.");
+    expect(stripSilentDirectives("<silent>waiting</silent>\n\nShipped cleanly.")).toBe(
+      "Shipped cleanly.",
+    );
+    expect(stripSilentDirectives('First.\n\n::silent{reason="checking"}\n\nSecond.')).toBe(
+      "First.\n\nSecond.",
+    );
+    const codePreserved =
+      'Use `::silent{reason="brief"}` or fenced:\n\n```md\n::silent{reason="example"}\n<silent/>\n```';
+    expect(stripSilentDirectives(codePreserved)).toBe(codePreserved);
+
+    // Every incomplete boundary inside `::silent{reason = "ok"}` stays buffered while streaming.
+    for (const partial of [
+      "::silent{",
+      "::silent{r",
+      "::silent{reason",
+      "::silent{reason ",
+      "::silent{reason=",
+      "::silent{reason= ",
+      '::silent{reason="ok"',
+      '::silent{reason="ok" ',
+      '::silent{reason="Building..."}',
+    ]) {
+      expect(cleanAssistantStreamingText(partial), partial).toBe("");
+    }
+    expect(cleanAssistantStreamingText('::silent{reason="Building..."} Done now.')).toBe(
+      "Done now.",
+    );
+    expect(cleanAssistantStreamingText('Tip: `::silent{reason="brief"}` works.')).toBe(
+      'Tip: `::silent{reason="brief"}` works.',
+    );
+
+    // O(n) linear runtime on 5,000 repeated malformed `::silent{reason="...` lines.
+    const pathological = Array.from({ length: 5_000 }, (_, i) => `::silent{reason="line ${i}`).join(
+      "\n",
+    );
+    const startMs = performance.now();
+    expect(cleanAssistantStreamingText(pathological)).toBe(pathological);
+    expect(performance.now() - startMs).toBeLessThan(500);
+
+    // Indented Markdown code and multiline backtick spans stay untouched.
+    expect(stripSilentDirectives("    ::silent\n    code")).toBe("    ::silent\n    code");
+    expect(cleanAssistantStreamingText("\t::silent\n\tcode")).toBe("\t::silent\n\tcode");
+    expect(cleanAssistantStreamingText("Here is `open\n::silent\nclose` end.")).toBe(
+      "Here is `open\n::silent\nclose` end.",
+    );
+
+    // Multiline legacy `<silent>...\n...</silent>` between prose strips cleanly.
+    expect(
+      stripSilentDirectives("Before.\n\n<silent>\nline one\nline two\n</silent>\n\nAfter."),
+    ).toBe("Before.\n\nAfter.");
+
+    // Malformed nested `<silent>\n<silent>x</silent>\n</silent>` keeps inner tags intact.
+    expect(
+      stripSilentDirectives("Before.\n\n<silent>\n<silent>x</silent>\n</silent>\n\nAfter."),
+    ).toBe("Before.\n\n<silent>\n<silent>x</silent>\n</silent>\n\nAfter.");
+
+    // Leading blank line before indented code stays intact.
+    expect(stripSilentDirectives("\n    ::silent\n    code")).toBe("\n    ::silent\n    code");
+    expect(cleanAssistantStreamingText("\n    ::silent\n    code")).toBe(
+      "\n    ::silent\n    code",
+    );
+
+    // Unclosed outer `<silent>` containing a balanced inner `<silent>x</silent>` stays intact.
+    expect(stripSilentDirectives("<silent>\nhello\n<silent>x</silent>")).toBe(
+      "<silent>\nhello\n<silent>x</silent>",
+    );
+
+    // 8,000 repeated unclosed `<silent>` lines run strictly in O(n) (< 250ms).
+    const unclosed8k = Array.from({ length: 8_000 }, () => "<silent>").join("\n");
+    const unclosedStart = performance.now();
+    expect(stripSilentDirectives(unclosed8k)).toBe(unclosed8k);
+    expect(performance.now() - unclosedStart).toBeLessThan(250);
   });
 });

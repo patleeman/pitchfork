@@ -847,4 +847,87 @@ describe("unified borderless Activity Drawer", () => {
       "Tip: use `<silent/>` for quiet wakes.",
     );
   });
+
+  it("hides strict ::silent / ::silent{reason=...} messages and strips leading ::silent before prose in timeline", () => {
+    expect(isStrictlySilentAssistantMessage("::silent")).toBe(true);
+    expect(isStrictlySilentAssistantMessage("  ::SILENT  ")).toBe(true);
+    expect(isStrictlySilentAssistantMessage("::silent{}")).toBe(true);
+    expect(
+      isStrictlySilentAssistantMessage('::silent{reason="waiting on 2 siblings (<16ms)"}'),
+    ).toBe(true);
+    expect(isStrictlySilentAssistantMessage('::silent{reason="a \\"b\\" {c}"}')).toBe(true);
+    expect(isStrictlySilentAssistantMessage('::silent{note="invalid"}')).toBe(false);
+    expect(
+      isStrictlySilentAssistantMessage('::silent{reason="Building packages/cli..."} Real update.'),
+    ).toBe(false);
+    expect(
+      isStrictlySilentAssistantMessage('Use `::silent{reason="brief"}` when nothing changed.'),
+    ).toBe(false);
+
+    const ledger: LedgerEntry[] = [
+      {
+        seq: 1,
+        id: "m1",
+        actor: "human",
+        createdAt: isoAt(-300_000),
+        refs: [],
+        kind: "message",
+        role: "human",
+        text: "What's the status?",
+      },
+      {
+        seq: 2,
+        id: "w1",
+        actor: "main",
+        createdAt: isoAt(-290_000),
+        refs: [],
+        kind: "thread_fork",
+        threadId: "thr_s2",
+        title: "Build",
+        goal: "Build CLI.",
+        role: "worker",
+        provider: "antigravity",
+        host: "local",
+      },
+      {
+        seq: 3,
+        id: "sil_dir1",
+        actor: "main",
+        createdAt: isoAt(-280_000),
+        refs: [],
+        kind: "message",
+        role: "assistant",
+        text: '::silent{reason="waiting on build"}',
+      },
+      {
+        seq: 4,
+        id: "wk1",
+        actor: "main",
+        createdAt: isoAt(-270_000),
+        refs: [],
+        kind: "wiki_commit",
+        gitCommit: "def",
+        paths: ["/projects/pitchfork/index.md"],
+      },
+      {
+        seq: 5,
+        id: "m2",
+        actor: "main",
+        createdAt: isoAt(-260_000),
+        refs: [],
+        kind: "message",
+        role: "assistant",
+        text: '::silent{reason="Building packages/cli..."} Everything from this morning is now shipped.',
+      },
+    ];
+
+    const items = buildMainTimeline({ ledger, threads: {}, now: new Date(NOW_MS) });
+    expect(items.map((i) => i.type)).toEqual(["day", "user", "activity_group", "assistant"]);
+    const grp = items.find((i) => i.type === "activity_group");
+    expect(grp?.type === "activity_group" && grp.entries).toHaveLength(2);
+    const assistant = items.find((i) => i.type === "assistant");
+    expect(assistant?.type === "assistant" && assistant.text).toBe(
+      "Everything from this morning is now shipped.",
+    );
+  });
 });

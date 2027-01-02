@@ -1638,6 +1638,404 @@ setInterval(() => {}, 1000);
     expect(alive).toBe(false);
   });
 
+  it("strips leading ::silent{reason=...} when a multi-step Antigravity turn resumes with prose while keeping strict silent turns intact", () => {
+    // Case 1: step 1 emits ::silent{reason="..."}, tool runs, step 3 emits prose, result.response concatenates both.
+    const state = {
+      accumulatedText: "",
+      startedSteps: new Set<number>(),
+      finishedSteps: new Set<number>(),
+    };
+    const step1 = translateAntigravityLine(
+      JSON.stringify({
+        type: "step_update",
+        step_update: {
+          step_index: 1,
+          step_type: "text",
+          text_delta: '::silent{reason="Building packages/cli..."}',
+        },
+      }),
+      state,
+    );
+    expect(step1.events.filter((ev) => ev.kind === "text_delta")).toEqual([]);
+
+    const step2 = translateAntigravityLine(
+      JSON.stringify({
+        type: "step_update",
+        step_update: {
+          step_index: 2,
+          step_type: "tool",
+          tool_name: "run_command",
+          state: "DONE",
+          tool_info: { output: "built" },
+        },
+      }),
+      state,
+    );
+    expect(step2.events.some((ev) => ev.kind === "tool_result")).toBe(true);
+
+    const step3 = translateAntigravityLine(
+      JSON.stringify({
+        type: "step_update",
+        step_update: {
+          step_index: 3,
+          step_type: "text",
+          text_delta: " Everything from this morning is now shipped.",
+        },
+      }),
+      state,
+    );
+    expect(step3.events).toEqual([
+      { kind: "text_delta", text: "Everything from this morning is now shipped." },
+    ]);
+
+    const done = translateAntigravityLine(
+      JSON.stringify({
+        type: "result",
+        result: {
+          status: "SUCCESS",
+          response:
+            '::silent{reason="Building packages/cli..."} Everything from this morning is now shipped.',
+        },
+      }),
+      state,
+    );
+    expect(done.turnDone).toBe(true);
+    expect(done.events).toEqual([
+      {
+        kind: "turn_completed",
+        status: "completed",
+        finalText: "Everything from this morning is now shipped.",
+      },
+    ]);
+
+    // Case 2: Strictly silent turn preserves ::silent{reason="..."} for runtime suppression.
+    const silentState = {
+      accumulatedText: "",
+      startedSteps: new Set<number>(),
+      finishedSteps: new Set<number>(),
+    };
+    const onlySilent = translateAntigravityLine(
+      JSON.stringify({
+        type: "step_update",
+        step_update: {
+          step_index: 1,
+          step_type: "text",
+          text_delta: '::silent{reason="Still waiting on task"}',
+        },
+      }),
+      silentState,
+    );
+    expect(onlySilent.events).toEqual([]);
+    const silentDone = translateAntigravityLine(
+      JSON.stringify({
+        type: "result",
+        result: { status: "SUCCESS" },
+      }),
+      silentState,
+    );
+    expect(silentDone.events).toEqual([
+      {
+        kind: "turn_completed",
+        status: "completed",
+        finalText: '::silent{reason="Still waiting on task"}',
+      },
+    ]);
+
+    // Case 3: Legacy text_delta frame type with inline code mentioning ::silent stays untouched.
+    const codeState = {
+      accumulatedText: "",
+      startedSteps: new Set<number>(),
+      finishedSteps: new Set<number>(),
+    };
+    const codeEv = translateAntigravityLine(
+      JSON.stringify({
+        type: "text_delta",
+        delta: 'Use `::silent{reason="brief"}` for quiet wakeups.',
+      }),
+      codeState,
+    );
+    expect(codeEv.events).toEqual([
+      { kind: "text_delta", text: 'Use `::silent{reason="brief"}` for quiet wakeups.' },
+    ]);
+  });
+
+  it("handles chunk split before }, mid-stream standalone ::silent lines, indented code, and multiline backtick spans", () => {
+    // 1. Chunk split right after closing quote, before `}`.
+    const splitState = {
+      accumulatedText: "",
+      startedSteps: new Set<number>(),
+      finishedSteps: new Set<number>(),
+    };
+    const part1 = translateAntigravityLine(
+      JSON.stringify({ type: "text_delta", delta: '::silent{reason="ok"' }),
+      splitState,
+    );
+    expect(part1.events).toEqual([]);
+    const part2 = translateAntigravityLine(
+      JSON.stringify({ type: "text_delta", delta: "} Shipped." }),
+      splitState,
+    );
+    expect(part2.events).toEqual([{ kind: "text_delta", text: "Shipped." }]);
+
+    // 4. Mid-stream standalone marker after initial prose: `First\n` + `::silent\n` + `Second`.
+    const midState = {
+      accumulatedText: "",
+      startedSteps: new Set<number>(),
+      finishedSteps: new Set<number>(),
+    };
+    const m1 = translateAntigravityLine(
+      JSON.stringify({ type: "text_delta", delta: "First\n" }),
+      midState,
+    );
+    const m2 = translateAntigravityLine(
+      JSON.stringify({ type: "text_delta", delta: "::silent\n" }),
+      midState,
+    );
+    const m3 = translateAntigravityLine(
+      JSON.stringify({ type: "text_delta", delta: "Second" }),
+      midState,
+    );
+    const streamedMid = [...m1.events, ...m2.events, ...m3.events]
+      .filter((ev) => ev.kind === "text_delta")
+      .map((ev) => ev.text)
+      .join("");
+    expect(streamedMid).toBe("First\nSecond");
+
+    // 3. Indented code block stays verbatim at start of turn and mid-stream.
+    const indentState = {
+      accumulatedText: "",
+      startedSteps: new Set<number>(),
+      finishedSteps: new Set<number>(),
+    };
+    const ind = translateAntigravityLine(
+      JSON.stringify({ type: "text_delta", delta: "    ::silent\n    code" }),
+      indentState,
+    );
+    expect(
+      ind.events
+        .filter((ev) => ev.kind === "text_delta")
+        .map((ev) => ev.text)
+        .join(""),
+    ).toBe("    ::silent\n    code");
+
+    // Multiline backtick code span keeps standalone ::silent line verbatim mid-stream.
+    const spanState = {
+      accumulatedText: "",
+      startedSteps: new Set<number>(),
+      finishedSteps: new Set<number>(),
+    };
+    const s1 = translateAntigravityLine(
+      JSON.stringify({ type: "text_delta", delta: "Here is `open\n" }),
+      spanState,
+    );
+    const s2 = translateAntigravityLine(
+      JSON.stringify({ type: "text_delta", delta: "::silent\n" }),
+      spanState,
+    );
+    const s3 = translateAntigravityLine(
+      JSON.stringify({ type: "text_delta", delta: "close`" }),
+      spanState,
+    );
+    expect(
+      [...s1.events, ...s2.events, ...s3.events]
+        .filter((ev) => ev.kind === "text_delta")
+        .map((ev) => ev.text)
+        .join(""),
+    ).toBe("Here is `open\n::silent\nclose`");
+
+    // 5. Result response with multiline legacy <silent>...\n...</silent> strips cleanly.
+    const legacyState = {
+      accumulatedText: "",
+      startedSteps: new Set<number>(),
+      finishedSteps: new Set<number>(),
+    };
+    const legacyDone = translateAntigravityLine(
+      JSON.stringify({
+        type: "result",
+        result: {
+          status: "SUCCESS",
+          response: "Before.\n\n<silent>\nline one\nline two\n</silent>\n\nAfter.",
+        },
+      }),
+      legacyState,
+    );
+    expect(legacyDone.events).toEqual([
+      { kind: "turn_completed", status: "completed", finalText: "Before.\n\nAfter." },
+    ]);
+
+    // 2. Provider completion preserves leading 4-space indentation on indented code blocks.
+    const indentCompleteState = {
+      accumulatedText: "",
+      startedSteps: new Set<number>(),
+      finishedSteps: new Set<number>(),
+    };
+    const indentResult = translateAntigravityLine(
+      JSON.stringify({
+        type: "result",
+        result: { status: "SUCCESS", response: "    ::silent\n    code" },
+      }),
+      indentCompleteState,
+    );
+    expect(indentResult.events).toEqual([
+      { kind: "turn_completed", status: "completed", finalText: "    ::silent\n    code" },
+    ]);
+
+    // 3. Chunk split at EVERY boundary inside `::silent{reason = "ok"}`.
+    const boundaryChunks = ["::silent{", "r", "eason", " ", "=", " ", '"ok"', " ", "}", " Done."];
+    const boundaryState = {
+      accumulatedText: "",
+      startedSteps: new Set<number>(),
+      finishedSteps: new Set<number>(),
+    };
+    const boundaryDeltas: string[] = [];
+    for (const chunk of boundaryChunks) {
+      const res = translateAntigravityLine(
+        JSON.stringify({ type: "text_delta", delta: chunk }),
+        boundaryState,
+      );
+      for (const ev of res.events) {
+        if (ev.kind === "text_delta") boundaryDeltas.push(ev.text);
+      }
+    }
+    expect(boundaryDeltas).toEqual(["Done."]);
+
+    // 5b. Midstream multiline `::silent{reason="a\nb"}\nNext` and `<silent>\na\n</silent>\nNext` leak zero deltas.
+    const multiDirState = {
+      accumulatedText: "",
+      startedSteps: new Set<number>(),
+      finishedSteps: new Set<number>(),
+    };
+    const multiDirDeltas: string[] = [];
+    for (const chunk of ["First\n", '::silent{reason="a\n', 'b"}\n', "Next"]) {
+      const res = translateAntigravityLine(
+        JSON.stringify({ type: "text_delta", delta: chunk }),
+        multiDirState,
+      );
+      for (const ev of res.events) {
+        if (ev.kind === "text_delta") multiDirDeltas.push(ev.text);
+      }
+    }
+    expect(multiDirDeltas.join("")).toBe("First\nNext");
+
+    const multiXmlState = {
+      accumulatedText: "",
+      startedSteps: new Set<number>(),
+      finishedSteps: new Set<number>(),
+    };
+    const multiXmlDeltas: string[] = [];
+    for (const chunk of ["First\n", "<silent>\n", "a\n", "</silent>\n", "Next"]) {
+      const res = translateAntigravityLine(
+        JSON.stringify({ type: "text_delta", delta: chunk }),
+        multiXmlState,
+      );
+      for (const ev of res.events) {
+        if (ev.kind === "text_delta") multiXmlDeltas.push(ev.text);
+      }
+    }
+    expect(multiXmlDeltas.join("")).toBe("First\nNext");
+
+    // 6. Malformed nested `<silent>\n<silent>x</silent>\n</silent>` keeps inner tags intact.
+    const nestedResState = {
+      accumulatedText: "",
+      startedSteps: new Set<number>(),
+      finishedSteps: new Set<number>(),
+    };
+    const nestedRes = translateAntigravityLine(
+      JSON.stringify({
+        type: "result",
+        result: {
+          status: "SUCCESS",
+          response: "Before.\n\n<silent>\n<silent>x</silent>\n</silent>\n\nAfter.",
+        },
+      }),
+      nestedResState,
+    );
+    expect(nestedRes.events).toEqual([
+      {
+        kind: "turn_completed",
+        status: "completed",
+        finalText: "Before.\n\n<silent>\n<silent>x</silent>\n</silent>\n\nAfter.",
+      },
+    ]);
+
+    const nestedStreamState = {
+      accumulatedText: "",
+      startedSteps: new Set<number>(),
+      finishedSteps: new Set<number>(),
+    };
+    const nestedStreamDeltas: string[] = [];
+    for (const chunk of [
+      "Before.\n\n",
+      "<silent>\n",
+      "<silent>x</silent>\n",
+      "</silent>\n",
+      "After.",
+    ]) {
+      const res = translateAntigravityLine(
+        JSON.stringify({ type: "text_delta", delta: chunk }),
+        nestedStreamState,
+      );
+      for (const ev of res.events) {
+        if (ev.kind === "text_delta") nestedStreamDeltas.push(ev.text);
+      }
+    }
+    expect(nestedStreamDeltas.join("")).toBe(
+      "Before.\n\n<silent>\n<silent>x</silent>\n</silent>\nAfter.",
+    );
+
+    // Leading blank line before indented code preserves blank line, indentation, and ::silent verbatim (streaming + completion).
+    const blankIndentStreamState = {
+      accumulatedText: "",
+      startedSteps: new Set<number>(),
+      finishedSteps: new Set<number>(),
+    };
+    const blankIndentDeltas: string[] = [];
+    for (const chunk of ["\n", "    ::silent\n", "    code"]) {
+      const res = translateAntigravityLine(
+        JSON.stringify({ type: "text_delta", delta: chunk }),
+        blankIndentStreamState,
+      );
+      for (const ev of res.events) {
+        if (ev.kind === "text_delta") blankIndentDeltas.push(ev.text);
+      }
+    }
+    expect(blankIndentDeltas.join("")).toBe("\n    ::silent\n    code");
+
+    const blankIndentDone = translateAntigravityLine(
+      JSON.stringify({
+        type: "result",
+        result: { status: "SUCCESS", response: "\n    ::silent\n    code" },
+      }),
+      {
+        accumulatedText: "",
+        startedSteps: new Set<number>(),
+        finishedSteps: new Set<number>(),
+      },
+    );
+    expect(blankIndentDone.events).toEqual([
+      { kind: "turn_completed", status: "completed", finalText: "\n    ::silent\n    code" },
+    ]);
+
+    // 8,000 repeated unclosed `<silent>` lines run strictly in O(n) (< 250ms).
+    const unclosed8k = Array.from({ length: 8_000 }, () => "<silent>").join("\n");
+    const unclosedStart = performance.now();
+    const unclosedRes = translateAntigravityLine(
+      JSON.stringify({
+        type: "result",
+        result: { status: "SUCCESS", response: unclosed8k },
+      }),
+      {
+        accumulatedText: "",
+        startedSteps: new Set<number>(),
+        finishedSteps: new Set<number>(),
+      },
+    );
+    expect(performance.now() - unclosedStart).toBeLessThan(250);
+    expect(unclosedRes.events).toEqual([
+      { kind: "turn_completed", status: "completed", finalText: unclosed8k },
+    ]);
+  });
+
   it("isolates plugin directories across concurrent main segments and removes each on stopSegment", async () => {
     const fakeAgy = makeFakeAgyExecutable(`
 import readline from "node:readline";

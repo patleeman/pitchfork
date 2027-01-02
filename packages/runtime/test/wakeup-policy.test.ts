@@ -16,6 +16,7 @@ import {
   resolveRuntimeConfig,
   SILENT_OUTPUT_TAG,
   shouldSuppressWakeupAssistantMessage,
+  stripSilentDirectives,
 } from "../src/index.js";
 import { MockProviderAdapter } from "../src/testing.js";
 
@@ -487,6 +488,279 @@ describe("blocking inbox eligibility and silent XML output policy", () => {
       const msgs = store.ledger.readTail(20).filter((e) => e.kind === "message");
       expect(msgs).toHaveLength(1);
       expect(msgs[0]).toMatchObject({ role: "assistant", text: "<silent/>" });
+    } finally {
+      unsubscribe();
+      await runtime.shutdown();
+      store.close();
+    }
+  });
+
+  it("strips stray leading and standalone ::silent and <silent> directives while preserving code spans and fences", () => {
+    expect(
+      stripSilentDirectives(
+        '::silent{reason="Building packages/cli..."} Everything from this morning is now shipped.',
+      ),
+    ).toBe("Everything from this morning is now shipped.");
+    expect(
+      stripSilentDirectives(
+        '::silent{reason="Building packages/cli..."}\n\nEverything from this morning is now shipped.',
+      ),
+    ).toBe("Everything from this morning is now shipped.");
+    expect(
+      stripSilentDirectives('::silent{reason="Building packages/cli..."}Everything shipped.'),
+    ).toBe("Everything shipped.");
+    expect(stripSilentDirectives("::silent Done.")).toBe("Done.");
+    expect(stripSilentDirectives("::silent{}\nDone.")).toBe("Done.");
+    expect(stripSilentDirectives('  ::silent{reason="a"}\n  ::silent{reason="b"}\n  Done!')).toBe(
+      "Done!",
+    );
+    expect(stripSilentDirectives("<silent/> Everything shipped.")).toBe("Everything shipped.");
+    expect(stripSilentDirectives("<silent>waiting</silent>\n\nEverything shipped.")).toBe(
+      "Everything shipped.",
+    );
+    expect(stripSilentDirectives('::silent{reason="Wait for \\"build\\" {cli}"} Ready.')).toBe(
+      "Ready.",
+    );
+    expect(stripSilentDirectives('::silent{reason="only silent"}')).toBe("");
+
+    // Standalone middle/trailing lines collapse blank lines cleanly.
+    expect(
+      stripSilentDirectives('First part.\n\n::silent{reason="checking tests"}\n\nSecond part.'),
+    ).toBe("First part.\n\nSecond part.");
+    expect(stripSilentDirectives('First part.\n\n::silent{reason="done"}')).toBe("First part.");
+
+    // Inline code spans, mid-sentence prose, identifiers, and fenced code blocks stay untouched.
+    const inlineCode = 'Use `::silent{reason="brief reason"}` or `<silent/>` when nothing changed.';
+    expect(stripSilentDirectives(inlineCode)).toBe(inlineCode);
+    expect(stripSilentDirectives("Done! ::silent")).toBe("Done! ::silent");
+    expect(stripSilentDirectives("::silentfoo bar")).toBe("::silentfoo bar");
+    expect(stripSilentDirectives(':::silent{reason="x"} bar')).toBe(':::silent{reason="x"} bar');
+
+    const fenced = [
+      "Example:",
+      "",
+      "```md",
+      '::silent{reason="example"}',
+      "::silent",
+      "<silent/>",
+      "<silent>note</silent>",
+      "```",
+    ].join("\n");
+    expect(stripSilentDirectives(fenced)).toBe(fenced);
+
+    // Overall message may exceed 512 chars when a bounded leading marker precedes real prose.
+    const longProse = `Shipped details: ${"a".repeat(700)}.`;
+    expect(stripSilentDirectives(`::silent{reason="Building..."} ${longProse}`)).toBe(longProse);
+
+    // Over-cap individual markers (>512 chars) are left untouched (fail closed).
+    const overCapMarker = `<silent>${"x".repeat(MAX_SILENT_OUTPUT_PREFIX_LENGTH)}</silent>`;
+    expect(stripSilentDirectives(overCapMarker)).toBe(overCapMarker);
+    expect(stripSilentDirectives(`${overCapMarker} trailing`)).toBe(`${overCapMarker} trailing`);
+  });
+
+  it("strips leading ::silent{reason=...} emitted before prose in one turn without flashing or leaking", async () => {
+    const dir = makeTempDir();
+    const store = openDataStore(path.join(dir, "data"));
+    const wiki = new GitWikiStore(path.join(dir, "data", "wiki"));
+
+    let turnIdx = 0;
+    const adapter = new MockProviderAdapter("mock", async function* ({ input }) {
+      const current = turnIdx++;
+      yield { kind: "turn_accepted", clientRequestId: input.clientRequestId };
+      if (current === 0) {
+        const chunks = [
+          "::sil",
+          'ent{reason="Building packages/cli..."}',
+          " Everything from this morning is now shipped.",
+        ];
+        for (const chunk of chunks) {
+          yield { kind: "text_delta", text: chunk };
+        }
+        yield { kind: "turn_completed", status: "completed", finalText: chunks.join("") };
+        return;
+      }
+      if (current === 1) {
+        // Consecutive silent markers before prose in a single turn.
+        const chunks = [
+          '::silent{reason="Step 1"}',
+          ' ::silent{reason="Step 2"}',
+          " Final update.",
+        ];
+        for (const chunk of chunks) {
+          yield { kind: "text_delta", text: chunk };
+        }
+        yield { kind: "turn_completed", status: "completed", finalText: chunks.join("") };
+        return;
+      }
+      // Internal wakeup with multi-step ::silent prefix followed by real prose.
+      const wakeChunks = ['::silent{reason="Checking tests..."}', " Build is green and ready."];
+      for (const chunk of wakeChunks) {
+        yield { kind: "text_delta", text: chunk };
+      }
+      yield { kind: "turn_completed", status: "completed", finalText: wakeChunks.join("") };
+    });
+
+    const providers = new ProviderRegistry();
+    providers.register(adapter);
+    const runtime = new PitchforkRuntime({
+      store,
+      wiki,
+      providers,
+      config: resolveRuntimeConfig({ dataDir: path.join(dir, "data"), defaultProvider: "mock" }),
+    });
+
+    const streamed: string[] = [];
+    const unsubscribe = runtime.onEvent((ev: RuntimeEvent) => {
+      if (ev.type === "text_delta" && ev.ownerId === "main") {
+        streamed.push(ev.text);
+      }
+    });
+
+    try {
+      runtime.recoverOnStartup();
+
+      const first = await runtime.sendMainMessage("Ship it");
+      expect(first.kind === "message" && first.role === "assistant").toBe(true);
+      expect(first.kind === "message" ? first.text : "").toBe(
+        "Everything from this morning is now shipped.",
+      );
+      expect(streamed.join("")).toBe("Everything from this morning is now shipped.");
+
+      streamed.length = 0;
+      const second = await runtime.sendMainMessage("Status?");
+      expect(second.kind === "message" && second.role === "assistant").toBe(true);
+      expect(second.kind === "message" ? second.text : "").toBe("Final update.");
+      expect(streamed.join("")).toBe("Final update.");
+
+      streamed.length = 0;
+      await runtime.wakeMainInternal("[Internal check] Build");
+      expect(streamed.join("")).toBe("Build is green and ready.");
+      const latest = store.ledger
+        .readTail(10)
+        .filter((e) => e.kind === "message")
+        .at(-1);
+      expect(latest).toMatchObject({ role: "assistant", text: "Build is green and ready." });
+    } finally {
+      unsubscribe();
+      await runtime.shutdown();
+      store.close();
+    }
+  });
+
+  it("handles quote/brace split, indented code, multiline backtick spans, multiline <silent>, and O(n) malformed input", async () => {
+    // 1. Premature-release guard across EVERY split boundary inside `::silent{reason="ok"}`.
+    const partialBoundaries = [
+      "::silent{",
+      "::silent{r",
+      "::silent{reason",
+      "::silent{reason ",
+      "::silent{reason=",
+      "::silent{reason= ",
+      '::silent{reason="ok"',
+      '::silent{reason="ok" ',
+      '::silent{reason="a\\',
+    ];
+    for (const partial of partialBoundaries) {
+      expect(isPotentialSilentOutputPrefix(partial), partial).toBe(true);
+    }
+    expect(isPotentialSilentOutputPrefix('::silent{reason="ok" x')).toBe(false);
+    expect(isPotentialSilentOutputPrefix("::silent{r e")).toBe(false);
+
+    // 2. O(n) linear runtime on 5,000 repeated malformed `::silent{reason="...` lines.
+    const pathological = Array.from({ length: 5_000 }, (_, i) => `::silent{reason="line ${i}`).join(
+      "\n",
+    );
+    const startMs = performance.now();
+    expect(stripSilentDirectives(pathological)).toBe(pathological);
+    expect(performance.now() - startMs).toBeLessThan(500);
+
+    // 3. Indented Markdown code blocks (>=4 spaces or tab) stay verbatim at start and mid-message.
+    expect(stripSilentDirectives("    ::silent\n    code")).toBe("    ::silent\n    code");
+    expect(stripSilentDirectives("\t::silent\n\tcode")).toBe("\t::silent\n\tcode");
+    expect(stripSilentDirectives('::silent{reason="a"}\n    code')).toBe("    code");
+    expect(stripSilentDirectives("Intro\n\n    ::silent\n    code")).toBe(
+      "Intro\n\n    ::silent\n    code",
+    );
+    expect(stripSilentDirectives("Intro\n\n \t::silent\n \tcode")).toBe(
+      "Intro\n\n \t::silent\n \tcode",
+    );
+
+    // Multiline backtick code spans stay completely untouched.
+    const multiSpan = "Here is `open\n::silent\nclose` after.";
+    expect(stripSilentDirectives(multiSpan)).toBe(multiSpan);
+    const doubleSpan = 'Here is ``open `\n::silent{reason="x"}\nclose`` after.';
+    expect(stripSilentDirectives(doubleSpan)).toBe(doubleSpan);
+
+    // 5. Multiline legacy `<silent>...\n...</silent>` between prose is stripped cleanly.
+    expect(
+      stripSilentDirectives("Before.\n\n<silent>\nline one\nline two\n</silent>\n\nAfter."),
+    ).toBe("Before.\n\nAfter.");
+    // 6. Malformed nested `<silent>\n<silent>x</silent>\n</silent>` keeps inner tags verbatim.
+    expect(
+      stripSilentDirectives(
+        "Before.\n\n<silent>\nnested <silent>tag</silent>\n</silent>\n\nAfter.",
+      ),
+    ).toBe("Before.\n\n<silent>\nnested <silent>tag</silent>\n</silent>\n\nAfter.");
+    expect(
+      stripSilentDirectives("Before.\n\n<silent>\n<silent>x</silent>\n</silent>\n\nAfter."),
+    ).toBe("Before.\n\n<silent>\n<silent>x</silent>\n</silent>\n\nAfter.");
+    expect(stripSilentDirectives("<silent>\n<silent>x</silent>\n</silent>")).toBe(
+      "<silent>\n<silent>x</silent>\n</silent>",
+    );
+
+    // Leading blank line(s) before indented code preserve both blank line and indentation verbatim.
+    expect(stripSilentDirectives("\n    ::silent\n    code")).toBe("\n    ::silent\n    code");
+    expect(stripSilentDirectives("\n\n\t::silent\n\tcode")).toBe("\n\n\t::silent\n\tcode");
+
+    // Unclosed outer `<silent>` containing a balanced inner `<silent>x</silent>` stays intact.
+    expect(stripSilentDirectives("<silent>\nhello\n<silent>x</silent>")).toBe(
+      "<silent>\nhello\n<silent>x</silent>",
+    );
+
+    // 8,000 repeated unclosed `<silent>` lines run strictly in O(n) (< 250ms).
+    const unclosed8k = Array.from({ length: 8_000 }, () => "<silent>").join("\n");
+    const unclosedStart = performance.now();
+    expect(stripSilentDirectives(unclosed8k)).toBe(unclosed8k);
+    expect(performance.now() - unclosedStart).toBeLessThan(250);
+
+    // End-to-end streaming test splitting right after `reason ` AND after closing quote before `}`.
+    const dir = makeTempDir();
+    const store = openDataStore(path.join(dir, "data"));
+    const wiki = new GitWikiStore(path.join(dir, "data", "wiki"));
+    let turnNum = 0;
+    const adapter = new MockProviderAdapter("mock", async function* ({ input }) {
+      const chunks =
+        turnNum++ === 0
+          ? ['::silent{reason="ok"', "} ", "Clean update."]
+          : ["::silent{reason ", '= "ok"', "} ", "Second update."];
+      yield { kind: "turn_accepted", clientRequestId: input.clientRequestId };
+      for (const chunk of chunks) {
+        yield { kind: "text_delta", text: chunk };
+      }
+      yield { kind: "turn_completed", status: "completed", finalText: chunks.join("") };
+    });
+    const providers = new ProviderRegistry();
+    providers.register(adapter);
+    const runtime = new PitchforkRuntime({
+      store,
+      wiki,
+      providers,
+      config: resolveRuntimeConfig({ dataDir: path.join(dir, "data"), defaultProvider: "mock" }),
+    });
+    const streamed: string[] = [];
+    const unsubscribe = runtime.onEvent((ev: RuntimeEvent) => {
+      if (ev.type === "text_delta" && ev.ownerId === "main") streamed.push(ev.text);
+    });
+    try {
+      runtime.recoverOnStartup();
+      const reply = await runtime.sendMainMessage("Check split");
+      expect(streamed.join("")).toBe("Clean update.");
+      expect(reply.kind === "message" ? reply.text : "").toBe("Clean update.");
+
+      streamed.length = 0;
+      const reply2 = await runtime.sendMainMessage("Check space after reason");
+      expect(streamed.join("")).toBe("Second update.");
+      expect(reply2.kind === "message" ? reply2.text : "").toBe("Second update.");
     } finally {
       unsubscribe();
       await runtime.shutdown();
