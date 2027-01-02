@@ -1,5 +1,8 @@
 name: CI
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
 
 permissions:
   contents: read
@@ -22,7 +25,20 @@ jobs:
           version: 12.26.0
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - run: pnpm check
+      # Mirror `pnpm check`, but run the real-Chromium thumbnail suite after
+      # the parallel Vitest fan-out so cold browser launches are uncontended.
+      - run: pnpm lint
+      - run: pnpm format:check
+      - run: pnpm typecheck
+      - run: pnpm check:repo
+      - name: Run unit tests (excluding real Chromium capture)
+        env:
+          FK_TEST_PI_OFFLINE: "1"
+        run: pnpm exec vitest run --exclude packages/cli/test/design-thumbnails.test.ts
+      - name: Run design thumbnail Chromium tests uncontended
+        env:
+          FK_TEST_PI_OFFLINE: "1"
+        run: pnpm exec vitest run packages/cli/test/design-thumbnails.test.ts
 
   desktop:
     name: desktop

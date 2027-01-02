@@ -5,6 +5,7 @@ import * as os from "node:os";
 import path from "node:path";
 import type { DesignScreen } from "@pitchfork/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { loadDaemonConfig } from "../src/config.js";
 import {
   buildThumbnailUrl,
   captureHtmlToPng,
@@ -16,7 +17,6 @@ import {
   sanitizeHtmlForThumbnail,
 } from "../src/design-thumbnails.js";
 import { DesignsStore } from "../src/designs-store.js";
-import { loadDaemonConfig } from "../src/config.js";
 import { designsStoreFor } from "../src/extensions/designs.js";
 import { startPitchforkDaemon } from "../src/server.js";
 
@@ -556,6 +556,49 @@ describe("Designs HTTP thumbnail endpoint & store integration", () => {
       .trim();
     expect(fs.existsSync(recordedProfileDir)).toBe(false);
     expect(fs.existsSync(path.dirname(recordedProfileDir))).toBe(false);
+  });
+
+  it("preserves trimmed stderr in timeout rejection messages", async () => {
+    const fakeDir = makeTempDir("pf-thumb-stderr-");
+    const fakeBin = path.join(fakeDir, "noisy-chrome.mjs");
+    fs.writeFileSync(
+      fakeBin,
+      `#!${process.execPath}\nprocess.stderr.write("  GPU process stalled on init\\n\\n");\nsetInterval(() => {}, 1000);\n`,
+      { mode: 0o755 },
+    );
+    await expect(
+      captureHtmlToPng({
+        html: "<html><body>hang</body></html>",
+        width: 1280,
+        height: 800,
+        chromiumPath: fakeBin,
+        timeoutMs: 120,
+      }),
+    ).rejects.toThrow("Headless Chromium screenshot timed out: GPU process stalled on init");
+  });
+
+  it("caps a single oversized stderr chunk to 4096 characters on timeout", async () => {
+    const fakeDir = makeTempDir("pf-thumb-stderr-cap-");
+    const fakeBin = path.join(fakeDir, "loud-chrome.mjs");
+    fs.writeFileSync(
+      fakeBin,
+      `#!${process.execPath}\nprocess.stderr.write("x".repeat(32768));\nsetInterval(() => {}, 1000);\n`,
+      { mode: 0o755 },
+    );
+    const err = await captureHtmlToPng({
+      html: "<html><body>hang</body></html>",
+      width: 1280,
+      height: 800,
+      chromiumPath: fakeBin,
+      timeoutMs: 120,
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    const prefix = "Headless Chromium screenshot timed out: ";
+    const message = (err as Error).message;
+    expect(message.startsWith(prefix)).toBe(true);
+    const capturedStderr = message.slice(prefix.length);
+    expect(capturedStderr.length).toBe(4096);
+    expect(capturedStderr).toBe("x".repeat(4096));
   });
 
   const chromiumPath = findChromiumBinary();

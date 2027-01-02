@@ -343,6 +343,7 @@ export async function captureHtmlToPng(input: {
         "--disable-extensions",
         "--disable-sync",
         "--no-first-run",
+        "--metrics-recording-only",
         "--hide-scrollbars",
         "--disable-dev-shm-usage",
         "--proxy-server=http://127.0.0.1:1",
@@ -360,7 +361,8 @@ export async function captureHtmlToPng(input: {
       let stderr = "";
 
       child.stderr?.on("data", (chunk: Buffer) => {
-        if (stderr.length < 4096) stderr += chunk.toString("utf8");
+        const remaining = 4096 - stderr.length;
+        if (remaining > 0) stderr += chunk.toString("utf8").slice(0, remaining);
       });
 
       const terminateChild = (reason: Error) => {
@@ -420,12 +422,13 @@ export async function captureHtmlToPng(input: {
         if (settled) return;
         settled = true;
         cleanup();
+        const trimmedStderr = stderr.trim();
         if (killReason) {
-          reject(killReason);
+          reject(trimmedStderr ? new Error(`${killReason.message}: ${trimmedStderr}`) : killReason);
         } else if (code !== 0) {
           reject(
             new Error(
-              `Headless Chromium exited with ${code !== null ? `code ${code}` : `signal ${String(sig)}`}${stderr.trim() ? `: ${stderr.trim()}` : ""}`,
+              `Headless Chromium exited with ${code !== null ? `code ${code}` : `signal ${String(sig)}`}${trimmedStderr ? `: ${trimmedStderr}` : ""}`,
             ),
           );
         } else {
