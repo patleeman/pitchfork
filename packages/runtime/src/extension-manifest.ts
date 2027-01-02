@@ -458,7 +458,94 @@ export interface ExtensionRegistryEntry {
   readonly enabled: boolean;
   readonly approved?: boolean;
   readonly approvedCapabilities?: readonly string[];
+  readonly approvedHash?: string;
   readonly source?: string;
+}
+
+const APPROVED_HASH_RE = /^sha256:[0-9a-f]{64}$/;
+const MAX_DIGEST_FILES = 500;
+const MAX_DIGEST_TOTAL_BYTES = 20 * 1024 * 1024;
+let manifestReloadCounter = 0;
+
+function collectExtensionDigestFiles(
+  realRoot: string,
+): readonly { readonly relPath: string; readonly absPath: string; readonly size: number }[] {
+  const files: { relPath: string; absPath: string; size: number }[] = [];
+  let totalBytes = 0;
+
+  const walk = (currentDir: string, relPrefix: string): void => {
+    const entries = fs
+      .readdirSync(currentDir, { withFileTypes: true })
+      .sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (entry.name === ".git" || entry.name === "node_modules") continue;
+      const absPath = path.join(currentDir, entry.name);
+      const relPath = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+      if (entry.isSymbolicLink()) {
+        // Reject symlinks escaping the extension directory.
+        resolveWithinExtensionDir(realRoot, relPath);
+        continue;
+      }
+      if (entry.isDirectory()) {
+        walk(absPath, relPath);
+      } else if (entry.isFile()) {
+        const st = fs.statSync(absPath);
+        totalBytes += st.size;
+        files.push({ relPath, absPath, size: st.size });
+        if (files.length > MAX_DIGEST_FILES) {
+          throw new ManifestError(
+            `extension exceeds maximum file count for approval digest (${MAX_DIGEST_FILES})`,
+          );
+        }
+        if (totalBytes > MAX_DIGEST_TOTAL_BYTES) {
+          throw new ManifestError(
+            `extension exceeds maximum total size for approval digest (${MAX_DIGEST_TOTAL_BYTES} bytes)`,
+          );
+        }
+      }
+    }
+  };
+
+  walk(realRoot, "");
+  files.sort((a, b) => a.relPath.localeCompare(b.relPath));
+  return files;
+}
+
+/**
+ * Compute a deterministic SHA-256 fingerprint across `pitchfork.json`, the resolved entry module,
+ * and all local code/config files (including hidden sibling modules, skipping only `.git` and `node_modules`)
+ * so mutating any imported helper invalidates prior approval.
+ */
+export function computeExtensionDigest(dir: string, manifest?: PitchforkExtensionManifest): string {
+  const realRoot = fs.realpathSync(dir);
+  const realManifest = resolveWithinExtensionDir(realRoot, "pitchfork.json");
+  if (!fs.statSync(realManifest).isFile()) {
+    throw new ManifestError(`pitchfork.json must be a regular file in '${dir}'`);
+  }
+  const manifestBytes = fs.readFileSync(realManifest);
+  const parsed = manifest ?? parsePitchforkManifest(manifestBytes.toString("utf8"));
+  const entryRel = parsed.entry ?? "index.js";
+  const realEntry = resolveWithinExtensionDir(realRoot, entryRel);
+  if (!fs.statSync(realEntry).isFile()) {
+    throw new ManifestError(`entry must be a regular file: ${entryRel}`);
+  }
+  const files = collectExtensionDigestFiles(realRoot);
+  const hash = crypto.createHash("sha256");
+  hash.update("pitchfork-ext-v2\0");
+  hash.update(parsed.id);
+  hash.update("\0");
+  hash.update(parsed.version);
+  hash.update("\0");
+  for (const file of files) {
+    const bytes = fs.readFileSync(file.absPath);
+    hash.update(file.relPath);
+    hash.update("\0");
+    hash.update(String(bytes.byteLength));
+    hash.update("\0");
+    hash.update(bytes);
+    hash.update("\0");
+  }
+  return `sha256:${hash.digest("hex")}`;
 }
 
 function validateRegistryEntry(raw: unknown, index: number): ExtensionRegistryEntry {
@@ -487,6 +574,12 @@ function validateRegistryEntry(raw: unknown, index: number): ExtensionRegistryEn
       );
     }
   }
+  if (
+    raw.approvedHash !== undefined &&
+    (typeof raw.approvedHash !== "string" || !APPROVED_HASH_RE.test(raw.approvedHash))
+  ) {
+    throw new ManifestError(`registry.json: extensions[${index}] has invalid 'approvedHash'`);
+  }
   if (raw.source !== undefined && typeof raw.source !== "string") {
     throw new ManifestError(`registry.json: extensions[${index}] has invalid 'source'`);
   }
@@ -498,6 +591,7 @@ function validateRegistryEntry(raw: unknown, index: number): ExtensionRegistryEn
     ...(raw.approvedCapabilities !== undefined
       ? { approvedCapabilities: raw.approvedCapabilities as string[] }
       : {}),
+    ...(raw.approvedHash !== undefined ? { approvedHash: raw.approvedHash } : {}),
     ...(raw.source !== undefined ? { source: raw.source } : {}),
   };
 }
@@ -588,7 +682,7 @@ interface ContributionIndex {
   readonly decisionProviders: Map<string, string>;
 }
 
-function buildContributionIndex(host: ExtensionHost): ContributionIndex {
+function buildContributionIndex(host: ExtensionHost, excludeId?: string): ContributionIndex {
   const idx: ContributionIndex = {
     commands: new Map(),
     views: new Map(),
@@ -596,6 +690,7 @@ function buildContributionIndex(host: ExtensionHost): ContributionIndex {
     decisionProviders: new Map(),
   };
   for (const contrib of host.listContributions()) {
+    if (excludeId && contrib.extensionId === excludeId) continue;
     for (const c of contrib.commands) idx.commands.set(c.name, contrib.extensionId);
     for (const v of contrib.views) idx.views.set(v.id, contrib.extensionId);
     for (const p of contrib.panels) idx.panels.set(p.id, contrib.extensionId);
@@ -648,16 +743,29 @@ function recordManifestContributions(
   }
 }
 
-export async function loadManifestExtensionDir(
+export interface PreparedManifestExtension {
+  readonly status: "ready";
+  readonly id: string;
+  readonly manifest: PitchforkExtensionManifest;
+  readonly extension: PitchforkExtension;
+  readonly extensionDir: string;
+  readonly capabilities: readonly string[];
+  readonly contributionIndex: ContributionIndex;
+}
+
+export async function prepareManifestExtensionDir(
   host: ExtensionHost,
   dir: string,
   registry: readonly ExtensionRegistryEntry[],
-  options: { readonly autoApprove?: boolean; readonly contributionIndex?: ContributionIndex } = {},
-): Promise<{
-  readonly status: "loaded" | "skipped";
-  readonly id: string;
-  readonly reason?: string;
-}> {
+  options: {
+    readonly autoApprove?: boolean;
+    readonly contributionIndex?: ContributionIndex;
+    readonly replacingId?: string;
+  } = {},
+): Promise<
+  | PreparedManifestExtension
+  | { readonly status: "skipped"; readonly id: string; readonly reason: string }
+> {
   const manifestFile = path.join(dir, "pitchfork.json");
   const realManifest = resolveWithinExtensionDir(dir, "pitchfork.json");
   if (!fs.statSync(realManifest).isFile()) {
@@ -688,8 +796,8 @@ export async function loadManifestExtensionDir(
     throw new Error(`capability escalation paused for '${manifest.id}': ${escalated.join(", ")}`);
   }
 
-  // Refuse already-loaded (or pending) extension IDs strictly BEFORE import().
-  if (host.has(manifest.id)) {
+  // Refuse already-loaded (or pending) extension IDs strictly BEFORE import() (unless replacing).
+  if (host.has(manifest.id) && options.replacingId !== manifest.id) {
     throw new Error(`Extension already loaded: ${manifest.id}`);
   }
 
@@ -701,12 +809,28 @@ export async function loadManifestExtensionDir(
     throw new ManifestError(`entry must be a regular file: ${entryRel}`);
   }
 
+  // Verify approval is bound to both version AND content digest (manifest + entry module).
+  if (reg) {
+    if (reg.version !== manifest.version) {
+      throw new Error(
+        `approval invalidated for '${manifest.id}': approved version ${reg.version} != manifest version ${manifest.version}`,
+      );
+    }
+    const actualDigest = computeExtensionDigest(dir, manifest);
+    if (!reg.approvedHash || reg.approvedHash !== actualDigest) {
+      throw new Error(
+        `approval invalidated for '${manifest.id}': extension content hash mismatch (re-approve required)`,
+      );
+    }
+  }
+
   // Check cross-extension contribution conflicts BEFORE import().
-  const idx = options.contributionIndex ?? buildContributionIndex(host);
+  const idx = options.contributionIndex ?? buildContributionIndex(host, options.replacingId);
   checkManifestContributionConflicts(manifest, idx);
 
   // Only after every check passes may the module be imported and executed.
-  const mod = (await import(`${pathToFileURL(entryFile).href}?reload=${Date.now()}`)) as {
+  const cacheBust = `?reload=${Date.now()}-${++manifestReloadCounter}`;
+  const mod = (await import(`${pathToFileURL(entryFile).href}${cacheBust}`)) as {
     default?: PitchforkExtension;
     extension?: PitchforkExtension;
   };
@@ -715,14 +839,39 @@ export async function loadManifestExtensionDir(
     throw new Error(`module must export a PitchforkExtension with id '${manifest.id}'`);
   }
 
-  await host.register(ext, {
-    source: "user",
-    trusted: false,
+  return {
+    status: "ready",
+    id: manifest.id,
+    manifest,
+    extension: ext,
     extensionDir: fs.realpathSync(dir),
     capabilities: requestedCaps,
+    contributionIndex: idx,
+  };
+}
+
+export async function loadManifestExtensionDir(
+  host: ExtensionHost,
+  dir: string,
+  registry: readonly ExtensionRegistryEntry[],
+  options: { readonly autoApprove?: boolean; readonly contributionIndex?: ContributionIndex } = {},
+): Promise<{
+  readonly status: "loaded" | "skipped";
+  readonly id: string;
+  readonly reason?: string;
+}> {
+  const prepared = await prepareManifestExtensionDir(host, dir, registry, options);
+  if (prepared.status === "skipped") {
+    return prepared;
+  }
+  await host.register(prepared.extension, {
+    source: "user",
+    trusted: false,
+    extensionDir: prepared.extensionDir,
+    capabilities: prepared.capabilities,
   });
-  recordManifestContributions(manifest, idx);
-  return { status: "loaded", id: manifest.id };
+  recordManifestContributions(prepared.manifest, prepared.contributionIndex);
+  return { status: "loaded", id: prepared.id };
 }
 
 export async function loadExternalExtensions(

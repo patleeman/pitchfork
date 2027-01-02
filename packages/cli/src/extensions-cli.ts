@@ -5,8 +5,10 @@ import readline from "node:readline/promises";
 import type { PitchforkExtensionManifest } from "@pitchfork/core";
 import {
   canonicalizeCapability,
+  computeExtensionDigest,
   type ExtensionRegistryEntry,
   isValidExtensionId,
+  KNOWN_CAPABILITIES,
   ManifestError,
   parsePitchforkManifest,
   readRegistry,
@@ -260,9 +262,25 @@ export function discoverInstalledExtensions(dataDir: string): {
       const escalated =
         reg?.approved === true ? computeEscalatedCapabilities(requested, approvedCaps) : [];
       const enabled = registryOk ? (reg?.enabled ?? true) : false;
-      const approved = registryOk && reg?.approved === true;
+      let approved = registryOk && reg?.approved === true;
       let status: DiscoveredExtensionRecord["status"] = "ready";
       let error: string | undefined;
+      let digestMismatch = false;
+      if (approved && reg) {
+        if (reg.version !== manifest.version) {
+          digestMismatch = true;
+          error = `approval invalidated: approved version ${reg.version} != manifest version ${manifest.version}`;
+        } else {
+          const actualDigest = computeExtensionDigest(full, manifest);
+          if (!reg.approvedHash || reg.approvedHash !== actualDigest) {
+            digestMismatch = true;
+            error = "approval invalidated: extension content hash mismatch (re-approve required)";
+          }
+        }
+        if (digestMismatch) {
+          approved = false;
+        }
+      }
       if (!registryOk) {
         status = "error";
         error = registryError;
@@ -402,12 +420,14 @@ export function installLocalExtension(options: {
     movedNewToTarget = true;
 
     const requestedCaps = [...(manifest.capabilities ?? [])];
+    const approvedHash = options.approve ? computeExtensionDigest(targetDir, manifest) : undefined;
     const entry: ExtensionRegistryEntry = {
       id: manifest.id,
       version: manifest.version,
       enabled: true,
       approved: options.approve,
       approvedCapabilities: options.approve ? requestedCaps : [],
+      ...(approvedHash !== undefined ? { approvedHash } : {}),
       source: "local",
     };
     const nextRegistry = [...existingRegistry.filter((e) => e.id !== manifest.id), entry];
@@ -474,6 +494,9 @@ export function setInstalledExtensionEnabled(
     enabled,
     approved: current?.approved === true,
     approvedCapabilities: current?.approvedCapabilities ?? [],
+    ...(current?.approvedHash !== undefined && current.version === version
+      ? { approvedHash: current.approvedHash }
+      : {}),
     ...(current?.source !== undefined ? { source: current.source } : {}),
   };
   writeExtensionRegistry(dataDir, [...existing.filter((e) => e.id !== id), nextEntry]);
@@ -508,8 +531,17 @@ export function approveInstalledExtension(
   }
   const manifest = loadManifestFromInstalledDir(extDir, id);
   const requested = manifest.capabilities ?? [];
+  if (capabilitiesOverride !== undefined) {
+    const unknown = capabilitiesOverride.filter(
+      (c) => typeof c !== "string" || !KNOWN_CAPABILITIES.has(c),
+    );
+    if (unknown.length > 0) {
+      throw new ManifestError(`Unknown capability name(s): ${unknown.join(", ")}`);
+    }
+  }
   const approvedCapabilities = [...(capabilitiesOverride ?? requested)];
   const escalatedCapabilities = computeEscalatedCapabilities(requested, approvedCapabilities);
+  const approvedHash = computeExtensionDigest(extDir, manifest);
   const current = existing.find((e) => e.id === id);
   const nextEntry: ExtensionRegistryEntry = {
     id,
@@ -517,6 +549,7 @@ export function approveInstalledExtension(
     enabled: current?.enabled ?? true,
     approved: true,
     approvedCapabilities,
+    approvedHash,
     ...(current?.source !== undefined ? { source: current.source } : { source: "local" }),
   };
   writeExtensionRegistry(dataDir, [...existing.filter((e) => e.id !== id), nextEntry]);

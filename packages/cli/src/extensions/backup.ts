@@ -174,7 +174,7 @@ function prepareBackupStage(options: BackupOptions) {
     throw new Error(`Pitchfork data directory does not exist: ${dataDir}`);
   }
   const outDir = path.resolve(options.outDir ?? path.join(dataDir, "backups"));
-  const keep = Math.max(1, Math.floor(options.keep ?? 14));
+  const keep = parseKeepCount(options.keep);
   fs.mkdirSync(outDir, { recursive: true });
 
   const now = new Date();
@@ -269,14 +269,77 @@ function writeBackupManifest(
   );
 }
 
-function parseRemoteTarget(remote: string): { readonly host: string; readonly remoteDir: string } {
-  const colonIdx = remote.indexOf(":");
-  const host = remote.slice(0, colonIdx).trim();
-  const remoteDir = remote.slice(colonIdx + 1).trim();
+export function parseKeepCount(keep: unknown): number {
+  if (keep === undefined) return 14;
+  if (typeof keep !== "number" || !Number.isInteger(keep) || keep < 1 || keep > 10_000) {
+    throw new Error(`Invalid backup retention count '${String(keep)}' (expected integer 1..10000)`);
+  }
+  return keep;
+}
+
+export function quoteRemoteShellArg(val: string): string {
+  if (val.includes("\0")) {
+    throw new Error("Remote path contains NUL byte");
+  }
+  return `'${val.replace(/'/g, "'\\''")}'`;
+}
+
+const SAFE_SSH_HOST_RE = /^(?:[A-Za-z0-9._-]+@)?(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)$/;
+
+export function parseRemoteTarget(remote: string): {
+  readonly host: string;
+  readonly remoteDir: string;
+} {
+  let host = "";
+  let remoteDir = "";
+  const trimmed = remote.trim();
+  const bracketStart = trimmed.startsWith("[")
+    ? 0
+    : trimmed.includes("@[")
+      ? trimmed.indexOf("@[") + 1
+      : -1;
+  if (bracketStart >= 0) {
+    const bracketEnd = trimmed.indexOf("]", bracketStart + 1);
+    if (bracketEnd < 0 || trimmed[bracketEnd + 1] !== ":") {
+      throw new Error(`Invalid remote target '${remote}' (expected [ipv6]:/path/to/dir)`);
+    }
+    host = trimmed.slice(0, bracketEnd + 1).trim();
+    remoteDir = trimmed.slice(bracketEnd + 2).trim();
+  } else {
+    const colonIdx = trimmed.indexOf(":");
+    if (colonIdx <= 0) {
+      throw new Error(`Invalid remote target '${remote}' (expected host:/path/to/dir)`);
+    }
+    host = trimmed.slice(0, colonIdx).trim();
+    remoteDir = trimmed.slice(colonIdx + 1).trim();
+  }
   if (!host || !remoteDir) {
     throw new Error(`Invalid remote target '${remote}' (expected host:/path/to/dir)`);
   }
+  if (host.startsWith("-") || !SAFE_SSH_HOST_RE.test(host)) {
+    throw new Error(
+      `Invalid SSH host '${host}': only hostname/user@hostname/IP characters are allowed`,
+    );
+  }
+  if (remoteDir.startsWith("-")) {
+    throw new Error(`Invalid remote directory '${remoteDir}': must not start with '-'`);
+  }
+  for (let i = 0; i < remoteDir.length; i++) {
+    const code = remoteDir.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      throw new Error("Invalid remote directory: control characters are not allowed");
+    }
+  }
   return { host, remoteDir };
+}
+
+export function buildRemoteMkdirCommand(remoteDir: string): string {
+  return `mkdir -p -- ${quoteRemoteShellArg(remoteDir)}`;
+}
+
+export function buildRemotePruneCommand(remoteDir: string, keep: number): string {
+  const safeKeep = parseKeepCount(keep);
+  return `cd -- ${quoteRemoteShellArg(remoteDir)} && ls -1t pitchfork-backup-*.tar.gz 2>/dev/null | tail -n +${safeKeep + 1} | while IFS= read -r f; do rm -f -- "$f"; done`;
 }
 
 /**
@@ -314,19 +377,14 @@ export function createPitchforkBackup(options: BackupOptions): BackupResult {
     let remotePath: string | undefined;
     if (options.remote && options.remote.includes(":")) {
       const { host, remoteDir } = parseRemoteTarget(options.remote);
-      execFileSync("ssh", ["-o", "BatchMode=yes", host, `mkdir -p ${JSON.stringify(remoteDir)}`], {
+      execFileSync("ssh", ["-o", "BatchMode=yes", "--", host, buildRemoteMkdirCommand(remoteDir)], {
         stdio: "pipe",
       });
       const destSpec = `${host}:${remoteDir.replace(/\/+$/, "")}/${stage.archiveName}`;
-      execFileSync("scp", ["-q", "-p", stage.archivePath, destSpec], { stdio: "pipe" });
+      execFileSync("scp", ["-q", "-p", "--", stage.archivePath, destSpec], { stdio: "pipe" });
       execFileSync(
         "ssh",
-        [
-          "-o",
-          "BatchMode=yes",
-          host,
-          `cd ${JSON.stringify(remoteDir)} && ls -1t pitchfork-backup-*.tar.gz 2>/dev/null | tail -n +${stage.keep + 1} | xargs -r rm -f`,
-        ],
+        ["-o", "BatchMode=yes", "--", host, buildRemotePruneCommand(remoteDir, stage.keep)],
         { stdio: "pipe" },
       );
       remotePath = destSpec;
@@ -384,16 +442,18 @@ export async function createPitchforkBackupAsync(options: BackupOptions): Promis
       await execFileAsync("ssh", [
         "-o",
         "BatchMode=yes",
+        "--",
         host,
-        `mkdir -p ${JSON.stringify(remoteDir)}`,
+        buildRemoteMkdirCommand(remoteDir),
       ]);
       const destSpec = `${host}:${remoteDir.replace(/\/+$/, "")}/${stage.archiveName}`;
-      await execFileAsync("scp", ["-q", "-p", stage.archivePath, destSpec]);
+      await execFileAsync("scp", ["-q", "-p", "--", stage.archivePath, destSpec]);
       await execFileAsync("ssh", [
         "-o",
         "BatchMode=yes",
+        "--",
         host,
-        `cd ${JSON.stringify(remoteDir)} && ls -1t pitchfork-backup-*.tar.gz 2>/dev/null | tail -n +${stage.keep + 1} | xargs -r rm -f`,
+        buildRemotePruneCommand(remoteDir, stage.keep),
       ]);
       remotePath = destSpec;
     }
@@ -483,13 +543,22 @@ export function createBackupExtension(): PitchforkExtension {
       );
       api.settings.onChange(() => api.emitUpdate("backup"));
 
+      const parseConfiguredKeep = (raw: unknown): number => {
+        if (raw === undefined) return 14;
+        if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 1 || raw > 365) {
+          throw new Error(
+            `Invalid backup retention count '${String(raw)}' (expected integer 1..365)`,
+          );
+        }
+        return raw;
+      };
+
       const getConfig = (): BackupConfig => {
         const s = api.settings.get<Partial<BackupConfig>>();
-        const keepNum = Number(s.keep ?? 14);
         const rawOut = typeof s.outDir === "string" ? s.outDir.trim() : "";
         return {
           remote: typeof s.remote === "string" ? s.remote : "",
-          keep: Number.isFinite(keepNum) && keepNum > 0 ? Math.floor(keepNum) : 14,
+          keep: parseConfiguredKeep(s.keep),
           outDir: rawOut || defaultOutDir,
         };
       };
@@ -497,8 +566,7 @@ export function createBackupExtension(): PitchforkExtension {
       const setConfig = (patch: Partial<BackupConfig>): BackupConfig => {
         const cur = getConfig();
         const nextRemote = patch.remote !== undefined ? patch.remote.trim() : cur.remote;
-        const nextKeep =
-          patch.keep !== undefined ? Math.max(1, Math.min(365, Math.floor(patch.keep))) : cur.keep;
+        const nextKeep = patch.keep !== undefined ? parseConfiguredKeep(patch.keep) : cur.keep;
         const nextOutDir =
           patch.outDir !== undefined && patch.outDir.trim() ? patch.outDir.trim() : cur.outDir;
         api.settings.update({
@@ -641,9 +709,11 @@ export function createBackupExtension(): PitchforkExtension {
           },
         },
         async (_claims, args) => {
+          const hasKeep = args["keep"] !== undefined;
+          const keep = hasKeep ? parseConfiguredKeep(args["keep"]) : undefined;
           const { record, prunedLocal } = await runBackup({
             ...(typeof args["remote"] === "string" ? { remote: args["remote"] } : {}),
-            ...(typeof args["keep"] === "number" ? { keep: args["keep"] } : {}),
+            ...(keep !== undefined ? { keep } : {}),
             ...(typeof args["out_dir"] === "string" ? { outDir: args["out_dir"] } : {}),
           });
           return { backup: record, prunedLocal };
@@ -684,12 +754,12 @@ export function createBackupExtension(): PitchforkExtension {
         (_claims, args) => {
           const hasUpdate =
             typeof args["remote"] === "string" ||
-            typeof args["keep"] === "number" ||
+            args["keep"] !== undefined ||
             typeof args["out_dir"] === "string";
           const config = hasUpdate
             ? setConfig({
                 ...(typeof args["remote"] === "string" ? { remote: args["remote"] } : {}),
-                ...(typeof args["keep"] === "number" ? { keep: args["keep"] } : {}),
+                ...(args["keep"] !== undefined ? { keep: args["keep"] as number } : {}),
                 ...(typeof args["out_dir"] === "string" ? { outDir: args["out_dir"] } : {}),
               })
             : getConfig();
@@ -811,9 +881,11 @@ export function createBackupExtension(): PitchforkExtension {
       );
 
       api.registerAction("run_now", async (payload) => {
+        const hasKeep = payload["keep"] !== undefined;
+        const keep = hasKeep ? parseConfiguredKeep(payload["keep"]) : undefined;
         const { record } = await runBackup({
           ...(typeof payload["remote"] === "string" ? { remote: payload["remote"] } : {}),
-          ...(typeof payload["keep"] === "number" ? { keep: payload["keep"] } : {}),
+          ...(keep !== undefined ? { keep } : {}),
           ...(typeof payload["out_dir"] === "string" ? { outDir: payload["out_dir"] } : {}),
         });
         const kb = Math.max(1, Math.round(record.sizeBytes / 1024));
@@ -828,7 +900,7 @@ export function createBackupExtension(): PitchforkExtension {
       api.registerAction("configure", (payload) => {
         const updated = setConfig({
           ...(typeof payload["remote"] === "string" ? { remote: payload["remote"] } : {}),
-          ...(typeof payload["keep"] === "number" ? { keep: payload["keep"] } : {}),
+          ...(payload["keep"] !== undefined ? { keep: payload["keep"] as number } : {}),
           ...(typeof payload["out_dir"] === "string" ? { outDir: payload["out_dir"] } : {}),
         });
         return {

@@ -16,6 +16,9 @@ interface WorkspaceRow {
   reaped_at: string | null;
 }
 
+export const MAX_WORKSPACE_ARTIFACT_BYTES = 50 * 1024 * 1024;
+const OPEN_NOFOLLOW_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
+
 function isPathInside(parentDir: string, candidate: string): boolean {
   const rel = path.relative(path.resolve(parentDir), path.resolve(candidate));
   return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
@@ -235,25 +238,91 @@ export function createWorkspacesExtension(): PitchforkExtension {
         let modified = false;
         const nextArtifacts: ArtifactRef[] = [];
 
+        let realWsPath: string | null = null;
+        if (ws && fs.existsSync(ws.path)) {
+          try {
+            realWsPath = fs.realpathSync(ws.path);
+          } catch {
+            realWsPath = null;
+          }
+        }
+
         for (const art of ctx.artifacts) {
-          if (ws && art.kind === "file") {
+          if (ws && realWsPath && art.kind === "file") {
             const candidate = path.isAbsolute(art.value)
               ? art.value
               : path.resolve(ws.path, art.value);
-            if (
-              (candidate === ws.path || isPathInside(ws.path, candidate)) &&
-              fs.existsSync(candidate) &&
-              fs.statSync(candidate).isFile()
-            ) {
-              const data = fs.readFileSync(candidate);
-              const put = api.runtime.store.blobs.put(data);
-              nextArtifacts.push({
-                kind: "blob",
-                value: put.blobHash,
-                label: art.label ?? path.relative(ws.path, candidate),
-              });
-              modified = true;
-              continue;
+            if (fs.existsSync(candidate)) {
+              let realCandidate: string | null = null;
+              try {
+                realCandidate = fs.realpathSync(candidate);
+              } catch {
+                realCandidate = null;
+              }
+              if (
+                realCandidate &&
+                (realCandidate === realWsPath || isPathInside(realWsPath, realCandidate))
+              ) {
+                let expectedStat: fs.Stats;
+                try {
+                  expectedStat = fs.lstatSync(realCandidate);
+                } catch {
+                  nextArtifacts.push(art);
+                  continue;
+                }
+                if (
+                  expectedStat.isSymbolicLink() ||
+                  !expectedStat.isFile() ||
+                  expectedStat.size > MAX_WORKSPACE_ARTIFACT_BYTES
+                ) {
+                  nextArtifacts.push(art);
+                  continue;
+                }
+                let fd: number;
+                try {
+                  fd = fs.openSync(realCandidate, OPEN_NOFOLLOW_FLAGS);
+                } catch {
+                  nextArtifacts.push(art);
+                  continue;
+                }
+                try {
+                  const st = fs.fstatSync(fd);
+                  if (
+                    st.isFile() &&
+                    st.dev === expectedStat.dev &&
+                    st.ino === expectedStat.ino &&
+                    st.size <= MAX_WORKSPACE_ARTIFACT_BYTES
+                  ) {
+                    const chunks: Buffer[] = [];
+                    const chunk = Buffer.allocUnsafe(64 * 1024);
+                    let total = 0;
+                    let exceeded = false;
+                    while (true) {
+                      const n = fs.readSync(fd, chunk, 0, chunk.length, null);
+                      if (n === 0) break;
+                      total += n;
+                      if (total > MAX_WORKSPACE_ARTIFACT_BYTES) {
+                        exceeded = true;
+                        break;
+                      }
+                      chunks.push(Buffer.from(chunk.subarray(0, n)));
+                    }
+                    if (!exceeded) {
+                      const payload = Buffer.concat(chunks, total);
+                      const put = api.runtime.store.blobs.put(payload);
+                      nextArtifacts.push({
+                        kind: "blob",
+                        value: put.blobHash,
+                        label: art.label ?? path.relative(realWsPath, realCandidate),
+                      });
+                      modified = true;
+                      continue;
+                    }
+                  }
+                } finally {
+                  fs.closeSync(fd);
+                }
+              }
             }
           }
           nextArtifacts.push(art);

@@ -23,7 +23,7 @@ import type {
   StopIntent,
   TurnInput,
 } from "@pitchfork/core";
-import { ProviderRegistry, ThreadTokenManager } from "@pitchfork/runtime";
+import { computeExtensionDigest, ProviderRegistry, ThreadTokenManager } from "@pitchfork/runtime";
 import { afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 
@@ -167,6 +167,7 @@ describe("Extensions & Automations adversarial stress suite", () => {
       enabled: boolean;
       approved: boolean;
       approvedCapabilities: string[];
+      approvedHash?: string;
     }> = [];
     const writeManifestExt = (
       id: string,
@@ -187,12 +188,19 @@ describe("Extensions & Automations adversarial stress suite", () => {
         "utf8",
       );
       fs.writeFileSync(path.join(targetDir, "index.mjs"), code, "utf8");
+      let approvedHash: string | undefined;
+      try {
+        approvedHash = computeExtensionDigest(targetDir);
+      } catch {
+        // Invalid/traversal fixtures intentionally fail digest computation and remain unapproved.
+      }
       registryEntries.push({
         id,
         version,
         enabled: true,
         approved: true,
         approvedCapabilities: capabilities,
+        ...(approvedHash !== undefined ? { approvedHash } : {}),
       });
     };
 

@@ -270,7 +270,8 @@ export function createPushNotificationsExtension(
           {
             key: "command",
             label: "Alert command",
-            description: "Optional shell command invoked when a notification fires.",
+            description:
+              "Optional shell command invoked when a notification fires (host-only: edit settings.json directly; blocked from settings_set).",
             type: "string",
             default: "",
           },
@@ -388,12 +389,42 @@ export function createPushNotificationsExtension(
       };
 
       const writeApnsVault = (vault: Record<string, VaultRecord>): void => {
-        fs.mkdirSync(path.dirname(apnsVaultPath), { recursive: true });
-        fs.writeFileSync(apnsVaultPath, `${JSON.stringify(vault, null, 2)}\n`, {
-          encoding: "utf8",
-          mode: 0o600,
-        });
-        fs.chmodSync(apnsVaultPath, 0o600);
+        const dir = path.dirname(apnsVaultPath);
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+        fs.chmodSync(dir, 0o700);
+        if (fs.existsSync(apnsVaultPath) && fs.lstatSync(apnsVaultPath).isSymbolicLink()) {
+          throw new Error(`Refusing to write APNs key vault to symlink path: ${apnsVaultPath}`);
+        }
+        const nonce = crypto.randomBytes(8).toString("hex");
+        const tmpPath = path.join(
+          dir,
+          `.${path.basename(apnsVaultPath)}.${process.pid}.${nonce}.tmp`,
+        );
+        const content = `${JSON.stringify(vault, null, 2)}\n`;
+        let fd: number | undefined;
+        try {
+          fd = fs.openSync(tmpPath, "wx", 0o600);
+          fs.writeFileSync(fd, content, { encoding: "utf8" });
+          fs.fchmodSync(fd, 0o600);
+          fs.closeSync(fd);
+          fd = undefined;
+          fs.renameSync(tmpPath, apnsVaultPath);
+          fs.chmodSync(apnsVaultPath, 0o600);
+        } catch (err) {
+          if (fd !== undefined) {
+            try {
+              fs.closeSync(fd);
+            } catch {
+              // ignore
+            }
+          }
+          try {
+            fs.unlinkSync(tmpPath);
+          } catch {
+            // ignore
+          }
+          throw err;
+        }
       };
 
       const getProviderConfig = (

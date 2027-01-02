@@ -6,9 +6,9 @@ import type { ExtensionHost, PitchforkRuntime } from "@pitchfork/runtime";
 import {
   isValidExtensionId,
   KNOWN_CAPABILITIES,
-  loadExternalExtensions,
-  loadManifestExtensionDir,
   ManifestError,
+  type PreparedManifestExtension,
+  prepareManifestExtensionDir,
   readRegistry,
   resolveWithinExtensionDir,
   validateRelativeExtensionPath,
@@ -179,9 +179,10 @@ export function buildExtensionsSnapshot(ctx: ExtensionRoutesContext): {
 
   for (const m of loadedManifests) {
     seen.add(m.id);
-    const disc = discoveredById.get(m.id);
+    const loadedSource = ctx.extensions.getSource(m.id);
+    const disc = loadedSource === "builtin" ? undefined : discoveredById.get(m.id);
     const contrib = contribById.get(m.id);
-    const source = disc ? "user" : "builtin";
+    const source = loadedSource ?? (disc ? "user" : "builtin");
     const panels: readonly ExtensionWebPanelDescriptor[] = contrib?.panels ?? [];
     const decisionProviders = (contrib?.decisionProviders ?? []).map((dp) => ({
       id: dp.id,
@@ -383,11 +384,13 @@ export async function handleExtensionManagementRoutes(
   }
 
   if (method === "POST" && pathname === "/api/v1/extensions/reload") {
-    const result = await runSerializedExtensionMutation(ctx.extensions, async () => {
+    const outcome = await runSerializedExtensionMutation(ctx.extensions, async () => {
       const extensionsDir = path.join(path.resolve(ctx.dataDir), "extensions");
+      let rootExists = false;
       try {
         fs.lstatSync(extensionsDir);
         resolveExtensionsRootStrict(ctx.dataDir);
+        rootExists = true;
       } catch (err) {
         const code = (err as NodeJS.ErrnoException)?.code;
         if (code !== "ENOENT") {
@@ -396,31 +399,204 @@ export async function handleExtensionManagementRoutes(
           throw new HttpApiError(403, msg);
         }
       }
+
+      // Phase 1: Validate registry, manifests, approval hashes, and import EVERY candidate
+      // BEFORE unloading any currently running user extension.
+      let registry: ReturnType<typeof readRegistry>;
+      try {
+        registry = readRegistry(ctx.dataDir);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        ctx.externalLoadErrors.set("registry.json", msg);
+        ctx.runtime.emitExtensionUpdated("*");
+        return {
+          status: 409,
+          body: {
+            ok: false,
+            loaded: [],
+            unloaded: [],
+            skipped: [],
+            errors: [{ entry: "registry.json", error: msg }],
+          },
+        };
+      }
+
+      const candidateDirs: string[] = [];
+      if (rootExists) {
+        for (const e of fs
+          .readdirSync(extensionsDir, { withFileTypes: true })
+          .sort((a, b) => a.name.localeCompare(b.name))) {
+          if (e.name.startsWith(".") || e.name.startsWith("_") || e.name === "registry.json") {
+            continue;
+          }
+          const full = path.join(extensionsDir, e.name);
+          if (e.isDirectory() && fs.existsSync(path.join(full, "pitchfork.json"))) {
+            candidateDirs.push(full);
+          }
+        }
+      }
+
+      const prepared: PreparedManifestExtension[] = [];
+      const skipped: { id: string; reason: string }[] = [];
+      const errors: { entry: string; error: string }[] = [];
+      const seenCommands = new Map<string, string>();
+      const seenViews = new Map<string, string>();
+      const seenPanels = new Map<string, string>();
+      const seenDecisionProviders = new Map<string, string>();
+
+      for (const contrib of ctx.extensions.listContributions()) {
+        if (ctx.extensions.getSource(contrib.extensionId) === "user") continue;
+        for (const c of contrib.commands) seenCommands.set(c.name, contrib.extensionId);
+        for (const v of contrib.views) seenViews.set(v.id, contrib.extensionId);
+        for (const p of contrib.panels) seenPanels.set(p.id, contrib.extensionId);
+        for (const dp of contrib.decisionProviders) {
+          seenDecisionProviders.set(dp.id, contrib.extensionId);
+        }
+      }
+
+      const preparedIds = new Set<string>();
+      for (const dir of candidateDirs) {
+        const label = path.basename(dir);
+        try {
+          const outcomePrep = await prepareManifestExtensionDir(ctx.extensions, dir, registry, {
+            replacingId: label,
+          });
+          if (outcomePrep.status === "skipped") {
+            skipped.push({ id: outcomePrep.id, reason: outcomePrep.reason });
+            continue;
+          }
+          if (
+            ctx.extensions.getSource(outcomePrep.id) === "builtin" ||
+            preparedIds.has(outcomePrep.id)
+          ) {
+            throw new Error(`Extension already loaded: ${outcomePrep.id}`);
+          }
+          for (const c of outcomePrep.manifest.contributes?.commands ?? []) {
+            const owner = seenCommands.get(c.name);
+            if (owner) {
+              throw new ManifestError(`command '${c.name}' conflicts with extension '${owner}'`);
+            }
+          }
+          for (const v of outcomePrep.manifest.contributes?.views ?? []) {
+            const owner = seenViews.get(v.id);
+            if (owner) {
+              throw new ManifestError(`view '${v.id}' conflicts with extension '${owner}'`);
+            }
+          }
+          for (const p of outcomePrep.manifest.contributes?.panels ?? []) {
+            const owner = seenPanels.get(p.id);
+            if (owner) {
+              throw new ManifestError(`panel '${p.id}' conflicts with extension '${owner}'`);
+            }
+          }
+          for (const dpId of outcomePrep.manifest.contributes?.decisionProviders ?? []) {
+            const owner = seenDecisionProviders.get(dpId);
+            if (owner) {
+              throw new ManifestError(
+                `decisionProvider '${dpId}' conflicts with extension '${owner}'`,
+              );
+            }
+          }
+          for (const c of outcomePrep.manifest.contributes?.commands ?? []) {
+            seenCommands.set(c.name, outcomePrep.id);
+          }
+          for (const v of outcomePrep.manifest.contributes?.views ?? []) {
+            seenViews.set(v.id, outcomePrep.id);
+          }
+          for (const p of outcomePrep.manifest.contributes?.panels ?? []) {
+            seenPanels.set(p.id, outcomePrep.id);
+          }
+          for (const dpId of outcomePrep.manifest.contributes?.decisionProviders ?? []) {
+            seenDecisionProviders.set(dpId, outcomePrep.id);
+          }
+          preparedIds.add(outcomePrep.id);
+          prepared.push(outcomePrep);
+        } catch (err) {
+          errors.push({ entry: label, error: err instanceof Error ? err.message : String(err) });
+        }
+      }
+
+      if (errors.length > 0) {
+        // Preserve all currently running user extensions when any candidate fails validation.
+        for (const err of errors) {
+          ctx.externalLoadErrors.set(err.entry, err.error);
+        }
+        ctx.runtime.emitExtensionUpdated("*");
+        return {
+          status: 409,
+          body: {
+            ok: false,
+            loaded: [],
+            unloaded: [],
+            skipped,
+            errors,
+          },
+        };
+      }
+
+      // Phase 2: All candidates validated & imported cleanly; snapshot prior user extensions
+      // before unloading so any Phase 2 setup/register failure rolls back cleanly.
+      const previousDefs = new Map<
+        string,
+        NonNullable<ReturnType<ExtensionHost["getLoadedDefinition"]>>
+      >();
       const unloaded: string[] = [];
       for (const id of Array.from(ctx.loadedUserExtensionIds).reverse()) {
+        const snap = ctx.extensions.getLoadedDefinition(id);
+        if (snap) previousDefs.set(id, snap);
         if (await ctx.extensions.unload(id)) {
           unloaded.push(id);
         }
       }
       ctx.loadedUserExtensionIds.clear();
       ctx.externalLoadErrors.clear();
-      const reloaded = await loadExternalExtensions(ctx.extensions, { dataDir: ctx.dataDir });
-      for (const id of reloaded.loaded) {
-        ctx.loadedUserExtensionIds.add(id);
-      }
-      for (const err of reloaded.errors) {
-        ctx.externalLoadErrors.set(err.entry, err.error);
+
+      const loaded: string[] = [];
+      for (const p of prepared) {
+        try {
+          await ctx.extensions.register(p.extension, {
+            source: "user",
+            trusted: false,
+            extensionDir: p.extensionDir,
+            capabilities: p.capabilities,
+          });
+          loaded.push(p.id);
+          ctx.loadedUserExtensionIds.add(p.id);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          errors.push({ entry: p.id, error: msg });
+          ctx.externalLoadErrors.set(p.id, msg);
+          // Restore previously loaded version if one existed so failed reload never drops it.
+          const prev = previousDefs.get(p.id);
+          if (prev) {
+            try {
+              await ctx.extensions.register(prev.extension, prev.options);
+              ctx.loadedUserExtensionIds.add(p.id);
+              const uIdx = unloaded.indexOf(p.id);
+              if (uIdx >= 0) unloaded.splice(uIdx, 1);
+            } catch (rollbackErr) {
+              const rollbackMsg =
+                rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr);
+              errors.push({ entry: p.id, error: `rollback failed: ${rollbackMsg}` });
+              ctx.externalLoadErrors.set(p.id, `${msg}; rollback failed: ${rollbackMsg}`);
+            }
+          }
+        }
       }
       ctx.runtime.emitExtensionUpdated("*");
       refreshSettingsSchema(ctx.settings);
       return {
-        loaded: reloaded.loaded,
-        unloaded,
-        skipped: reloaded.skipped,
-        errors: reloaded.errors,
+        status: 200,
+        body: {
+          ok: errors.length === 0,
+          loaded,
+          unloaded,
+          skipped,
+          errors,
+        },
       };
     });
-    sendJson(res, 200, result);
+    sendJson(res, outcome.status, outcome.body);
     return true;
   }
 
@@ -452,9 +628,20 @@ export async function handleExtensionManagementRoutes(
 
   const enableMatch = /^\/api\/v1\/extensions\/([^/]+)\/enable$/.exec(pathname);
   if (method === "POST" && enableMatch) {
-    const extId = decodeURIComponent(enableMatch[1]!);
+    let extId: string;
+    try {
+      extId = decodeURIComponent(enableMatch[1]!);
+    } catch {
+      throw new HttpApiError(400, "Malformed extension id encoding");
+    }
     if (!isValidExtensionId(extId)) {
       throw new HttpApiError(400, `Invalid extension id '${extId}'`);
+    }
+    if (ctx.extensions.getSource(extId) === "builtin") {
+      throw new HttpApiError(
+        403,
+        `Cannot mutate built-in extension '${extId}' via user extension routes; use settings.json instead`,
+      );
     }
     const outcome = await runSerializedExtensionMutation(ctx.extensions, async () => {
       let extDir: string;
@@ -487,12 +674,37 @@ export async function handleExtensionManagementRoutes(
         };
       }
       const registry = readRegistry(ctx.dataDir);
-      await ctx.extensions.unload(extId);
-      ctx.loadedUserExtensionIds.delete(extId);
       try {
-        const resLoad = await loadManifestExtensionDir(ctx.extensions, extDir, registry);
-        const loaded = resLoad.status === "loaded";
-        if (loaded) ctx.loadedUserExtensionIds.add(extId);
+        // Validate manifest, approval hash/version, and import candidate BEFORE unloading live extension.
+        const prepared = await prepareManifestExtensionDir(ctx.extensions, extDir, registry, {
+          replacingId: extId,
+        });
+        if (prepared.status === "skipped") {
+          ctx.runtime.emitExtensionUpdated(extId);
+          refreshSettingsSchema(ctx.settings);
+          return {
+            status: 200,
+            body: {
+              ok: true,
+              id: extId,
+              enabled: true,
+              approved: true,
+              loaded: false,
+              reason: prepared.reason,
+            },
+          };
+        }
+        if (ctx.loadedUserExtensionIds.has(extId) || ctx.extensions.getSource(extId) === "user") {
+          await ctx.extensions.unload(extId);
+          ctx.loadedUserExtensionIds.delete(extId);
+        }
+        await ctx.extensions.register(prepared.extension, {
+          source: "user",
+          trusted: false,
+          extensionDir: prepared.extensionDir,
+          capabilities: prepared.capabilities,
+        });
+        ctx.loadedUserExtensionIds.add(extId);
         ctx.externalLoadErrors.delete(extId);
         ctx.runtime.emitExtensionUpdated(extId);
         refreshSettingsSchema(ctx.settings);
@@ -503,8 +715,7 @@ export async function handleExtensionManagementRoutes(
             id: extId,
             enabled: true,
             approved: true,
-            loaded,
-            ...(resLoad.reason !== undefined ? { reason: resLoad.reason } : {}),
+            loaded: true,
           },
         };
       } catch (err) {
@@ -531,9 +742,20 @@ export async function handleExtensionManagementRoutes(
 
   const disableMatch = /^\/api\/v1\/extensions\/([^/]+)\/disable$/.exec(pathname);
   if (method === "POST" && disableMatch) {
-    const extId = decodeURIComponent(disableMatch[1]!);
+    let extId: string;
+    try {
+      extId = decodeURIComponent(disableMatch[1]!);
+    } catch {
+      throw new HttpApiError(400, "Malformed extension id encoding");
+    }
     if (!isValidExtensionId(extId)) {
       throw new HttpApiError(400, `Invalid extension id '${extId}'`);
+    }
+    if (ctx.extensions.getSource(extId) === "builtin") {
+      throw new HttpApiError(
+        403,
+        `Cannot mutate built-in extension '${extId}' via user extension routes; use settings.json instead`,
+      );
     }
     const body = await runSerializedExtensionMutation(ctx.extensions, async () => {
       let entry: ReturnType<typeof setInstalledExtensionEnabled>;
@@ -546,7 +768,10 @@ export async function handleExtensionManagementRoutes(
         }
         throw new HttpApiError(/not installed/i.test(msg) ? 404 : 409, msg);
       }
-      const unloaded = await ctx.extensions.unload(extId);
+      const unloaded =
+        ctx.loadedUserExtensionIds.has(extId) || ctx.extensions.getSource(extId) === "user"
+          ? await ctx.extensions.unload(extId)
+          : false;
       ctx.loadedUserExtensionIds.delete(extId);
       ctx.externalLoadErrors.delete(extId);
       ctx.runtime.emitExtensionUpdated(extId);
@@ -565,9 +790,20 @@ export async function handleExtensionManagementRoutes(
 
   const approveMatch = /^\/api\/v1\/extensions\/([^/]+)\/approve$/.exec(pathname);
   if (method === "POST" && approveMatch) {
-    const extId = decodeURIComponent(approveMatch[1]!);
+    let extId: string;
+    try {
+      extId = decodeURIComponent(approveMatch[1]!);
+    } catch {
+      throw new HttpApiError(400, "Malformed extension id encoding");
+    }
     if (!isValidExtensionId(extId)) {
       throw new HttpApiError(400, `Invalid extension id '${extId}'`);
+    }
+    if (ctx.extensions.getSource(extId) === "builtin") {
+      throw new HttpApiError(
+        403,
+        `Cannot mutate built-in extension '${extId}' via user extension routes; use settings.json instead`,
+      );
     }
     const body = await readJsonBody(req);
     let capabilitiesOverride: string[] | undefined;
@@ -599,13 +835,29 @@ export async function handleExtensionManagementRoutes(
       let loadError: string | undefined;
       if (approved.entry.enabled && approved.escalatedCapabilities.length === 0) {
         const registry = readRegistry(ctx.dataDir);
-        await ctx.extensions.unload(extId);
-        ctx.loadedUserExtensionIds.delete(extId);
         try {
-          const resLoad = await loadManifestExtensionDir(ctx.extensions, extDir, registry);
-          loaded = resLoad.status === "loaded";
-          if (loaded) ctx.loadedUserExtensionIds.add(extId);
-          ctx.externalLoadErrors.delete(extId);
+          // Validate candidate manifest, approval hash/version, and import BEFORE unloading live extension.
+          const prepared = await prepareManifestExtensionDir(ctx.extensions, extDir, registry, {
+            replacingId: extId,
+          });
+          if (prepared.status === "ready") {
+            if (
+              ctx.loadedUserExtensionIds.has(extId) ||
+              ctx.extensions.getSource(extId) === "user"
+            ) {
+              await ctx.extensions.unload(extId);
+              ctx.loadedUserExtensionIds.delete(extId);
+            }
+            await ctx.extensions.register(prepared.extension, {
+              source: "user",
+              trusted: false,
+              extensionDir: prepared.extensionDir,
+              capabilities: prepared.capabilities,
+            });
+            loaded = true;
+            ctx.loadedUserExtensionIds.add(extId);
+            ctx.externalLoadErrors.delete(extId);
+          }
         } catch (err) {
           loadError = err instanceof Error ? err.message : String(err);
           ctx.externalLoadErrors.set(extId, loadError);
@@ -613,10 +865,11 @@ export async function handleExtensionManagementRoutes(
       }
       ctx.runtime.emitExtensionUpdated(extId);
       refreshSettingsSchema(ctx.settings);
+      const hasEscalation = approved.escalatedCapabilities.length > 0;
       return {
-        status: loadError ? 409 : 200,
+        status: loadError || hasEscalation ? 409 : 200,
         body: {
-          ok: !loadError,
+          ok: !loadError && !hasEscalation,
           id: extId,
           enabled: approved.entry.enabled,
           approved: true,

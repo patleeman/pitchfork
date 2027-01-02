@@ -668,7 +668,7 @@ export function createWorkbenchExtension(): PitchforkExtension {
           name: "browser_navigate",
           description:
             "Navigate the built-in Pitchfork Desktop browser to a URL or run a navigation action (back, forward, reload), opening the Browser tab if needed.",
-          supervisorOnly: false,
+          supervisorOnly: true,
           inputSchema: {
             type: "object",
             additionalProperties: false,
@@ -733,7 +733,7 @@ export function createWorkbenchExtension(): PitchforkExtension {
           name: "browser_click",
           description:
             "Click an element in the built-in Desktop browser by CSS selector, snapshot ref, or visible text.",
-          supervisorOnly: false,
+          supervisorOnly: true,
           inputSchema: {
             type: "object",
             additionalProperties: false,
@@ -764,7 +764,7 @@ export function createWorkbenchExtension(): PitchforkExtension {
           name: "browser_type",
           description:
             "Type text into an input in the built-in Desktop browser by selector or snapshot ref, with optional clear and submit.",
-          supervisorOnly: false,
+          supervisorOnly: true,
           inputSchema: {
             type: "object",
             additionalProperties: false,
@@ -797,7 +797,7 @@ export function createWorkbenchExtension(): PitchforkExtension {
           name: "browser_eval",
           description:
             "Evaluate JavaScript inside the built-in Pitchfork Desktop browser webview and return the JSON result.",
-          supervisorOnly: false,
+          supervisorOnly: true,
           inputSchema: {
             type: "object",
             additionalProperties: false,

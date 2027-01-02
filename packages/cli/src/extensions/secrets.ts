@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { ExtensionViewItem, ExtensionViewPayload } from "@pitchfork/core";
 import type { ExtensionApi, PitchforkExtension } from "@pitchfork/runtime";
@@ -23,6 +24,7 @@ function formatEnvValue(val: string): string {
 
 const FORBIDDEN_SECRET_PREFIXES = [
   "/etc/",
+  "/private/etc/",
   "/proc/",
   "/sys/",
   "/dev/",
@@ -30,16 +32,96 @@ const FORBIDDEN_SECRET_PREFIXES = [
   "/sbin/",
   "/usr/",
   "/bin/",
+  "/root/",
+  "/System/",
+  "/Library/",
+  "/var/log/",
+  "/var/run/",
+  "/var/db/",
+  "/private/var/log/",
+  "/private/var/run/",
+  "/private/var/db/",
 ];
 
-function assertSafeRealDestination(candidatePath: string, originalLabel: string): void {
+const FORBIDDEN_HOME_SECRET_NAMES = [
+  ".ssh",
+  ".gnupg",
+  ".aws",
+  ".bashrc",
+  ".zshrc",
+  ".profile",
+  ".bash_profile",
+  ".zprofile",
+];
+
+function writeAtomicSecureFile(
+  targetPath: string,
+  content: string,
+  label: string,
+  opts?: { readonly lockDir?: boolean },
+): void {
+  const dir = path.dirname(targetPath);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (opts?.lockDir) {
+    fs.chmodSync(dir, 0o700);
+  }
+  if (fs.existsSync(targetPath) && fs.lstatSync(targetPath).isSymbolicLink()) {
+    throw new Error(`Refusing to write secret to symlink path: ${label}`);
+  }
+  const nonce = crypto.randomBytes(8).toString("hex");
+  const tmpPath = path.join(dir, `.${path.basename(targetPath)}.${process.pid}.${nonce}.tmp`);
+  // Exclusive creation (O_CREAT | O_EXCL via "wx") prevents pre-created temp file / symlink attacks.
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(tmpPath, "wx", 0o600);
+    fs.writeFileSync(fd, content, { encoding: "utf8" });
+    fs.fchmodSync(fd, 0o600);
+    fs.closeSync(fd);
+    fd = undefined;
+    fs.renameSync(tmpPath, targetPath);
+    fs.chmodSync(targetPath, 0o600);
+  } catch (err) {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+}
+
+export function assertSafeRealDestination(candidatePath: string, originalLabel: string): void {
   if (
     FORBIDDEN_SECRET_PREFIXES.some(
       (p) => candidatePath === p.slice(0, -1) || candidatePath.startsWith(p),
     ) ||
-    /(?:^|\/)\.ssh(?:\/|$)/.test(candidatePath)
+    /(?:^|\/)\.(?:ssh|gnupg|aws|bashrc|zshrc|profile|bash_profile|zprofile)(?:\/|$)/.test(
+      candidatePath,
+    )
   ) {
     throw new Error(`Unsafe env_file path '${originalLabel}': forbidden destination`);
+  }
+  const home = os.homedir();
+  if (home) {
+    let realHome = home;
+    try {
+      realHome = fs.realpathSync(home);
+    } catch {
+      // fallback to raw home
+    }
+    for (const name of FORBIDDEN_HOME_SECRET_NAMES) {
+      const blocked = path.join(realHome, name);
+      if (candidatePath === blocked || candidatePath.startsWith(`${blocked}${path.sep}`)) {
+        throw new Error(`Unsafe env_file path '${originalLabel}': forbidden destination`);
+      }
+    }
   }
 }
 
@@ -99,26 +181,7 @@ function reconcileDotenv(envFilePath: string, key: string, value: string): void 
     }
   }
   const content = out.join("\n").replace(/\n*$/, "\n");
-  const nonce = crypto.randomBytes(8).toString("hex");
-  const tmpPath = path.join(
-    realParent,
-    `.${path.basename(realTarget)}.${process.pid}.${nonce}.tmp`,
-  );
-  // Exclusive creation (O_CREAT | O_EXCL via "wx") prevents pre-created temp file / symlink attacks.
-  const fd = fs.openSync(tmpPath, "wx", 0o600);
-  try {
-    fs.writeFileSync(fd, content, { encoding: "utf8" });
-    fs.fchmodSync(fd, 0o600);
-  } finally {
-    fs.closeSync(fd);
-  }
-  try {
-    fs.renameSync(tmpPath, realTarget);
-    fs.chmodSync(realTarget, 0o600);
-  } catch (err) {
-    if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
-    throw err;
-  }
+  writeAtomicSecureFile(realTarget, content, envFilePath);
 }
 
 /**
@@ -166,10 +229,8 @@ export function createSecretsExtension(): PitchforkExtension {
       };
 
       const writeVault = (vault: Record<string, string>): void => {
-        fs.mkdirSync(path.dirname(vaultPath), { recursive: true });
-        fs.writeFileSync(vaultPath, `${JSON.stringify(vault, null, 2)}\n`, {
-          encoding: "utf8",
-          mode: 0o600,
+        writeAtomicSecureFile(vaultPath, `${JSON.stringify(vault, null, 2)}\n`, vaultPath, {
+          lockDir: true,
         });
       };
 

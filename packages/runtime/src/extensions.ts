@@ -213,6 +213,7 @@ interface LoadedExtensionRecord {
   readonly version: string;
   readonly description: string;
   readonly ext: PitchforkExtension;
+  readonly registerOptions?: ExtensionRegisterOptions;
   readonly source: "builtin" | "user";
   readonly instanceToken: symbol;
   disposed: boolean;
@@ -287,6 +288,23 @@ export class ExtensionHost {
 
   has(id: string): boolean {
     return this.#loaded.has(id) || this.#pendingRegistrations.has(id);
+  }
+
+  getSource(id: string): "builtin" | "user" | undefined {
+    return this.#loaded.get(id)?.source;
+  }
+
+  getLoadedDefinition(
+    id: string,
+  ):
+    | { readonly extension: PitchforkExtension; readonly options?: ExtensionRegisterOptions }
+    | undefined {
+    const rec = this.#loaded.get(id);
+    if (!rec) return undefined;
+    return {
+      extension: rec.ext,
+      ...(rec.registerOptions !== undefined ? { options: rec.registerOptions } : {}),
+    };
   }
 
   async #teardownRecord(
@@ -379,6 +397,7 @@ export class ExtensionHost {
         version: extVersion,
         description: extDescription,
         ext,
+        ...(options !== undefined ? { registerOptions: { ...options } } : {}),
         source,
         instanceToken: Symbol(`ext:${extId}`),
         disposed: false,
@@ -1188,6 +1207,9 @@ export class ExtensionHost {
   async unload(id: string): Promise<boolean> {
     const rec = this.#loaded.get(id);
     if (!rec) return false;
+    if (rec.source !== "user") {
+      throw new Error(`Refusing to unload built-in extension '${id}'`);
+    }
     if (this.#loaded.get(id)?.instanceToken === rec.instanceToken) {
       this.#loaded.delete(id);
     }

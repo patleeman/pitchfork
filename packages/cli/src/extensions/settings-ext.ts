@@ -13,6 +13,169 @@ const LOCAL_MODEL_CACHE_TTL_MS = 30_000;
 const DEFAULT_MODEL_FETCH_TIMEOUT_MS = 2_500;
 const FALLBACK_REASONING_LEVELS: readonly string[] = ["low", "medium", "high", "xhigh"];
 
+const SENSITIVE_SETTING_KEY_RE =
+  /(?:^|\.)(?:command|webhook|webhookUrl|token|secret|secrets|apiKey|apikey|password|privateKey|auth|authorization|headers|env|credential|credentials)$/i;
+
+const HOST_ONLY_SETTING_KEYS = new Set(["extensions.push-notifications.command"]);
+const FORBIDDEN_PROTO_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+export function isSensitiveSettingKey(key: string): boolean {
+  return SENSITIVE_SETTING_KEY_RE.test(key);
+}
+
+export function isHostOnlySettingKey(key: string): boolean {
+  const parts = key
+    .trim()
+    .split(".")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const normalized = parts.join(".");
+  if (HOST_ONLY_SETTING_KEYS.has(normalized)) return true;
+  if (normalized === "push-notifications.command") return true;
+  return false;
+}
+
+function getNestedValue(doc: unknown, parts: readonly string[]): unknown {
+  let cursor: unknown = doc;
+  for (const part of parts) {
+    if (!cursor || typeof cursor !== "object" || Array.isArray(cursor)) return undefined;
+    cursor = (cursor as Record<string, unknown>)[part];
+  }
+  return cursor;
+}
+
+function extractEffectivePushCommands(doc: unknown): {
+  readonly extCommand: unknown;
+  readonly aliasCommand: unknown;
+} {
+  return {
+    extCommand: getNestedValue(doc, ["extensions", "push-notifications", "command"]),
+    aliasCommand: getNestedValue(doc, ["push-notifications", "command"]),
+  };
+}
+
+function cloneJsonObject(doc: unknown): Record<string, unknown> {
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) return {};
+  return JSON.parse(JSON.stringify(doc)) as Record<string, unknown>;
+}
+
+function applyPathPatchToClone(
+  current: unknown,
+  dotPath: string,
+  value: unknown,
+  unset: boolean,
+): Record<string, unknown> {
+  const parts = dotPath
+    .trim()
+    .split(".")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length === 0) {
+    throw new Error("Setting key path is required");
+  }
+  for (const part of parts) {
+    if (FORBIDDEN_PROTO_KEYS.has(part)) {
+      throw new Error(`Forbidden setting key segment '${part}'`);
+    }
+  }
+  const clone = cloneJsonObject(current);
+  let cursor: Record<string, unknown> = clone;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const p = parts[i]!;
+    const existing = cursor[p];
+    if (!existing || typeof existing !== "object" || Array.isArray(existing)) {
+      if (unset) return clone;
+      cursor[p] = {};
+    }
+    cursor = cursor[p] as Record<string, unknown>;
+  }
+  const leaf = parts[parts.length - 1]!;
+  if (unset) {
+    delete cursor[leaf];
+  } else {
+    cursor[leaf] = value;
+  }
+  return clone;
+}
+
+function coerceJsonLikeSettingValue(raw: unknown): unknown {
+  if (typeof raw !== "string") return raw;
+  const t = raw.trim();
+  if (t === "true") return true;
+  if (t === "false") return false;
+  if (/^-?\d+(\.\d+)?$/.test(t)) return Number(t);
+  if ((t.startsWith("[") && t.endsWith("]")) || (t.startsWith("{") && t.endsWith("}"))) {
+    try {
+      return JSON.parse(t) as unknown;
+    } catch {
+      return raw;
+    }
+  }
+  return raw;
+}
+
+/**
+ * Rejects direct, normalized-alias, JSON-string-encoded, and parent-object mutations
+ * that modify host-only `push-notifications.command` settings.
+ */
+export function assertHostOnlySettingsUnchanged(
+  currentSettings: unknown,
+  dotPath: string,
+  value: unknown,
+  unset = false,
+): void {
+  if (isHostOnlySettingKey(dotPath)) {
+    throw new Error(
+      `Setting '${dotPath.trim()}' is host-only and cannot be modified via settings tools; edit settings.json directly on the host.`,
+    );
+  }
+  const coercedValue = unset ? value : coerceJsonLikeSettingValue(value);
+  const before = extractEffectivePushCommands(currentSettings);
+  const proposed = applyPathPatchToClone(currentSettings, dotPath, coercedValue, unset);
+  const after = extractEffectivePushCommands(proposed);
+  if (
+    JSON.stringify(before.extCommand) !== JSON.stringify(after.extCommand) ||
+    JSON.stringify(before.aliasCommand) !== JSON.stringify(after.aliasCommand)
+  ) {
+    throw new Error(
+      `Setting 'extensions.push-notifications.command' is host-only and cannot be modified via '${dotPath.trim()}'; edit settings.json directly on the host.`,
+    );
+  }
+}
+
+function hasSensitivePathSegment(dotPath: string): boolean {
+  const parts = dotPath
+    .trim()
+    .split(".")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  return parts.some((part) => isSensitiveSettingKey(part));
+}
+
+export function redactSettingsTree(value: unknown, prefix = "", forceRedact = false): unknown {
+  if (value === null || value === undefined) return value;
+  const shouldRedactHere =
+    forceRedact ||
+    (prefix !== "" && (isSensitiveSettingKey(prefix) || hasSensitivePathSegment(prefix)));
+  if (Array.isArray(value)) {
+    return value.map((item) => redactSettingsTree(item, prefix, shouldRedactHere));
+  }
+  if (typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      const dotPath = prefix ? `${prefix}.${k}` : k;
+      const redactChild = shouldRedactHere || isSensitiveSettingKey(dotPath);
+      out[k] = redactSettingsTree(v, dotPath, redactChild);
+    }
+    return out;
+  }
+  if (shouldRedactHere) {
+    if (typeof value === "string" && value.length === 0) return value;
+    return "[redacted]";
+  }
+  return value;
+}
+
 export interface SettingsExtensionOptions {
   /** Optional shared model catalog fetcher (for example daemon's cached listModels). */
   readonly listModels?: (
@@ -348,8 +511,8 @@ export function createSettingsExtension(
             body: {
               filePath: b.filePath,
               schemaPath: b.schemaPath,
-              raw: b.read(),
-              resolved: b.readResolved(),
+              raw: redactSettingsTree(b.read()),
+              resolved: redactSettingsTree(b.readResolved()),
             },
           };
         },
@@ -359,8 +522,8 @@ export function createSettingsExtension(
         {
           name: "settings_read",
           description:
-            "Read Pitchfork's single-file rich settings (`<dataDir>/settings.json`), optionally for one dot-path key, along with schema metadata.",
-          supervisorOnly: false,
+            "Read Pitchfork's single-file rich settings (`<dataDir>/settings.json`), optionally for one dot-path key, along with schema metadata. Sensitive fields (tokens, webhooks, commands) are redacted.",
+          supervisorOnly: true,
           inputSchema: {
             type: "object",
             properties: {
@@ -381,14 +544,14 @@ export function createSettingsExtension(
             return {
               filePath: b.filePath,
               key,
-              value: b.getPath(key),
+              value: redactSettingsTree(b.getPath(key), key),
             };
           }
           return {
             filePath: b.filePath,
             schemaPath: b.schemaPath,
-            resolved: b.readResolved(),
-            overrides: b.read(),
+            resolved: redactSettingsTree(b.readResolved()),
+            overrides: redactSettingsTree(b.read()),
             ...(args["include_schema"] === true ? { sections: b.listSections() } : {}),
           };
         },
@@ -398,7 +561,7 @@ export function createSettingsExtension(
         {
           name: "settings_set",
           description:
-            "Update or unset a validated setting in `<dataDir>/settings.json` using dot-path notation. Changes hot-reload immediately.",
+            "Update or unset a validated setting in `<dataDir>/settings.json` using dot-path notation. Changes hot-reload immediately. Host-only shell command settings cannot be mutated here.",
           supervisorOnly: true,
           inputSchema: {
             type: "object",
@@ -417,16 +580,22 @@ export function createSettingsExtension(
           const b = getBackend();
           const key = String(args["key"] ?? "").trim();
           if (!key) throw new Error("key is required");
-          if (args["unset"] === true) {
+          const isUnset = args["unset"] === true;
+          assertHostOnlySettingsUnchanged(b.read(), key, args["value"], isUnset);
+          if (isUnset) {
             b.unsetPath(key);
             api.emitUpdate("main");
-            return { key, unset: true, effectiveValue: b.getPath(key) };
+            return {
+              key,
+              unset: true,
+              effectiveValue: redactSettingsTree(b.getPath(key), key),
+            };
           }
           const res = b.setPath(key, args["value"]);
           api.emitUpdate("main");
           return {
             key,
-            value: res.value,
+            value: redactSettingsTree(res.value, key),
             restartRequired: res.restartRequired,
             filePath: b.filePath,
           };
@@ -457,6 +626,8 @@ export function createSettingsExtension(
             for (const field of section.fields) {
               const dotPath = fullKeyFor(section, field);
               const val = b.getPath(dotPath);
+              const isSensitive = isSensitiveSettingKey(dotPath);
+              const displayVal = redactSettingsTree(val, dotPath);
               const isDefault = JSON.stringify(val) === JSON.stringify(field.default);
               const extraDetailLines: string[] = [];
               if (dotPath === "defaultModel") {
@@ -479,16 +650,22 @@ export function createSettingsExtension(
                 extraDetailLines.push(`- Provider: \`${modelCtx.provider}\``);
                 extraDetailLines.push(`- Supported levels: \`${levels.join(" | ")}\``);
               }
+              const actionField = isSensitive
+                ? {
+                    ...fieldToActionField(dotPath, field, "", modelCtx, currentModel),
+                    placeholder: "Enter new value (current value hidden)",
+                  }
+                : fieldToActionField(dotPath, field, displayVal, modelCtx, currentModel);
               items.push({
                 id: dotPath,
                 label: `${section.title}: ${field.label}`,
-                badge: `${formatValue(val)}${isDefault ? "" : " *"}`,
+                badge: `${formatValue(displayVal)}${isDefault ? "" : " *"}`,
                 description: `${dotPath} — ${field.description}`,
                 detailMarkdown: [
                   `## ${field.label}`,
                   `- Key: \`${dotPath}\``,
-                  `- Value: \`${formatValue(val)}\` ${isDefault ? "(default)" : "(overridden in settings.json)"}`,
-                  `- Default: \`${formatValue(field.default)}\``,
+                  `- Value: \`${formatValue(displayVal)}\` ${isDefault ? "(default)" : "(overridden in settings.json)"}`,
+                  `- Default: \`${formatValue(redactSettingsTree(field.default, dotPath))}\``,
                   `- Type: \`${field.type}\`${field.enum ? ` (${field.enum.join(" | ")})` : ""}${field.min !== undefined || field.max !== undefined ? ` [${field.min ?? ""}..${field.max ?? ""}]` : ""}`,
                   ...extraDetailLines,
                   ...(field.restartRequired
@@ -504,7 +681,7 @@ export function createSettingsExtension(
                     key: "e",
                     style: "primary",
                     payload: { key: dotPath },
-                    fields: [fieldToActionField(dotPath, field, val, modelCtx, currentModel)],
+                    fields: [actionField],
                   },
                   ...(!isDefault
                     ? [{ id: "unset", label: "Reset Default", key: "r", payload: { key: dotPath } }]
@@ -530,12 +707,14 @@ export function createSettingsExtension(
         const key = String(payload["key"] ?? "").trim();
         if (!key) return { ok: false, message: "key is required" };
         try {
+          assertHostOnlySettingsUnchanged(b.read(), key, payload["value"], false);
           const res = b.setPath(key, payload["value"]);
+          const safeVal = redactSettingsTree(res.value, key);
           api.emitUpdate("main");
           return {
             ok: true,
-            message: `Set ${key} = ${formatValue(res.value)}${res.restartRequired ? " (restart fkd to apply)" : ""}.`,
-            data: res,
+            message: `Set ${key} = ${formatValue(safeVal)}${res.restartRequired ? " (restart fkd to apply)" : ""}.`,
+            data: { ...res, value: safeVal, settings: redactSettingsTree(res.settings) },
             refresh: true,
           };
         } catch (err) {
@@ -547,11 +726,16 @@ export function createSettingsExtension(
         const b = getBackend();
         const key = String(payload["key"] ?? "").trim();
         if (!key) return { ok: false, message: "key is required" };
+        try {
+          assertHostOnlySettingsUnchanged(b.read(), key, undefined, true);
+        } catch (err) {
+          return { ok: false, message: err instanceof Error ? err.message : String(err) };
+        }
         b.unsetPath(key);
         api.emitUpdate("main");
         return {
           ok: true,
-          message: `Reset ${key} to default (${formatValue(b.getPath(key))}).`,
+          message: `Reset ${key} to default (${formatValue(redactSettingsTree(b.getPath(key), key))}).`,
           refresh: true,
         };
       });

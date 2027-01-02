@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import type { DecisionModelProvider, ProviderAdapter } from "@pitchfork/core";
 import {
+  computeExtensionDigest,
   ExtensionHost,
   loadExternalExtensions,
   PitchforkMcpServer,
@@ -432,6 +433,145 @@ describe("pre-import approval, corrupt registry, and atomic writes (Finding 2)",
     expect(res.loaded).toContain("good");
     expect(res.errors.some((e) => e.entry === "bad")).toBe(true);
     expect(host.listContributions("good")[0]?.views).toHaveLength(1);
+  });
+
+  it("binds approval strictly to both manifest version and content digest", async () => {
+    const dataDir = makeTempDir();
+    const { host } = makeHost(dataDir);
+    const canary = path.join(dataDir, "tamper-canary.txt");
+    const extDir = writeExt(
+      dataDir,
+      "hashed",
+      `export default { id:"hashed", name:"Hashed", version:"1.0.0", description:"ok", setup(){} };`,
+    );
+    const digest = computeExtensionDigest(extDir);
+    expect(digest).toMatch(/^sha256:[0-9a-f]{64}$/);
+
+    // Invalid approvedHash format rejected by registry validator.
+    expect(() =>
+      writeExtensionRegistry(dataDir, [
+        {
+          id: "hashed",
+          version: "1.0.0",
+          enabled: true,
+          approved: true,
+          approvedCapabilities: baseManifest.capabilities,
+          approvedHash: "not-a-sha256",
+        },
+      ]),
+    ).toThrow(/approvedHash/);
+
+    // Version mismatch invalidates approval pre-import.
+    writeExtensionRegistry(dataDir, [
+      {
+        id: "hashed",
+        version: "0.9.0",
+        enabled: true,
+        approved: true,
+        approvedCapabilities: baseManifest.capabilities,
+        approvedHash: digest,
+      },
+    ]);
+    const verMismatch = await loadExternalExtensions(host, { dataDir });
+    expect(verMismatch.loaded).toHaveLength(0);
+    expect(verMismatch.errors.some((e) => /approved version/i.test(e.error))).toBe(true);
+
+    // Mutating entry module invalidates approval pre-import (canary never executes).
+    writeExtensionRegistry(dataDir, [
+      {
+        id: "hashed",
+        version: "1.0.0",
+        enabled: true,
+        approved: true,
+        approvedCapabilities: baseManifest.capabilities,
+        approvedHash: digest,
+      },
+    ]);
+    fs.writeFileSync(
+      path.join(extDir, "index.js"),
+      `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(canary)}, "pwned"); export default { id:"hashed", name:"Hashed", version:"1.0.0", description:"ok", setup(){} };`,
+    );
+    const tampered = await loadExternalExtensions(host, { dataDir });
+    expect(tampered.loaded).toHaveLength(0);
+    expect(tampered.errors.some((e) => /content hash mismatch/i.test(e.error))).toBe(true);
+    expect(fs.existsSync(canary)).toBe(false);
+
+    // Re-approving with the fresh digest allows loading cleanly.
+    const freshDigest = computeExtensionDigest(extDir);
+    writeExtensionRegistry(dataDir, [
+      {
+        id: "hashed",
+        version: "1.0.0",
+        enabled: true,
+        approved: true,
+        approvedCapabilities: baseManifest.capabilities,
+        approvedHash: freshDigest,
+      },
+    ]);
+    const ok = await loadExternalExtensions(host, { dataDir });
+    expect(ok.loaded).toEqual(["hashed"]);
+
+    // Adding or mutating a sibling helper module MUST also invalidate the directory digest!
+    const siblingPath = path.join(extDir, "helper.mjs");
+    fs.writeFileSync(siblingPath, "export const helper = 1;\n");
+    const digestWithHelper = computeExtensionDigest(extDir);
+    expect(digestWithHelper).not.toBe(freshDigest);
+    await host.unload("hashed");
+    const staleAfterAdd = await loadExternalExtensions(host, { dataDir });
+    expect(staleAfterAdd.loaded).toHaveLength(0);
+    expect(staleAfterAdd.errors.some((e) => /content hash mismatch/i.test(e.error))).toBe(true);
+
+    writeExtensionRegistry(dataDir, [
+      {
+        id: "hashed",
+        version: "1.0.0",
+        enabled: true,
+        approved: true,
+        approvedCapabilities: baseManifest.capabilities,
+        approvedHash: digestWithHelper,
+      },
+    ]);
+    fs.writeFileSync(siblingPath, "export const helper = 2;\n");
+    const staleAfterEdit = await loadExternalExtensions(host, { dataDir });
+    expect(staleAfterEdit.loaded).toHaveLength(0);
+    expect(staleAfterEdit.errors.some((e) => /content hash mismatch/i.test(e.error))).toBe(true);
+
+    // Hidden sibling module (e.g. `.helper.mjs`) MUST also be covered by the digest!
+    const hiddenPath = path.join(extDir, ".helper.mjs");
+    fs.writeFileSync(hiddenPath, "export const secret = 1;\n");
+    const digestWithHidden = computeExtensionDigest(extDir);
+    expect(digestWithHidden).not.toBe(digestWithHelper);
+    writeExtensionRegistry(dataDir, [
+      {
+        id: "hashed",
+        version: "1.0.0",
+        enabled: true,
+        approved: true,
+        approvedCapabilities: baseManifest.capabilities,
+        approvedHash: digestWithHidden,
+      },
+    ]);
+    fs.writeFileSync(hiddenPath, "export const secret = 2;\n");
+    const staleAfterHiddenEdit = await loadExternalExtensions(host, { dataDir });
+    expect(staleAfterHiddenEdit.loaded).toHaveLength(0);
+    expect(staleAfterHiddenEdit.errors.some((e) => /content hash mismatch/i.test(e.error))).toBe(
+      true,
+    );
+  });
+
+  it("refuses ExtensionHost.unload on built-in extensions", async () => {
+    const dataDir = makeTempDir();
+    const { host } = makeHost(dataDir);
+    await host.register({
+      id: "core-builtin",
+      name: "Core",
+      version: "1.0.0",
+      description: "builtin",
+      setup() {},
+    });
+    expect(host.getSource("core-builtin")).toBe("builtin");
+    await expect(host.unload("core-builtin")).rejects.toThrow(/built-in/i);
+    expect(host.has("core-builtin")).toBe(true);
   });
 });
 

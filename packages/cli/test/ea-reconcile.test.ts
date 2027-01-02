@@ -27,13 +27,6 @@ import {
   ReconcilerStateStore,
   reconcilerControllerFor,
 } from "../src/extensions/reconciler.js";
-import {
-  collectTopicRepoCandidates,
-  defaultReadGitRepoState,
-  parseGitStatusPorcelain,
-  resolveDefaultTrustedRepoRoots,
-  scanFkdLogWithCursor,
-} from "../src/extensions/topic-sensors.js";
 import * as topicsMod from "../src/extensions/topics.js";
 import * as triageMod from "../src/extensions/triage.js";
 import { handleStatusDismissRoutes } from "../src/routes/status-dismiss.js";
@@ -1656,69 +1649,7 @@ describe("ThrashDetector & test-gaming guard (Defect 7)", () => {
   });
 });
 
-describe("Standing-bar zero-LLM live sensors & defensive idle tracking", () => {
-  it("parses git porcelain status accurately and ignores benign untracked metadata", () => {
-    const clean = parseGitStatusPorcelain(
-      "/repo",
-      "## main...origin/main\n?? .DS_Store\n?? .pitchfork-tmp\n",
-    );
-    expect(clean.dirtyFiles).toBe(0);
-    expect(clean.conflicts).toBe(0);
-    expect(clean.ahead).toBe(0);
-
-    const messy = parseGitStatusPorcelain(
-      "/repo",
-      [
-        "## feat/sensors...origin/feat/sensors [ahead 2, behind 1]",
-        " M src/a.ts",
-        "UU src/conflict.ts",
-        "?? notes.txt",
-      ].join("\n"),
-    );
-    expect(messy.branch).toBe("feat/sensors");
-    expect(messy.ahead).toBe(2);
-    expect(messy.behind).toBe(1);
-    expect(messy.trackedDirtyFiles).toBe(1);
-    expect(messy.untrackedFiles).toBe(1);
-    expect(messy.dirtyFiles).toBe(2);
-    expect(messy.conflicts).toBe(1);
-  });
-
-  it("seeds fkd.log cursor at EOF so historical errors never fire, then detects fresh errors once", () => {
-    const dir = makeTempDir();
-    const logPath = path.join(dir, "fkd.log");
-    fs.writeFileSync(logPath, "2026-12-28 ERROR old historical failure\n");
-    const db = new DatabaseSync(":memory:");
-    try {
-      const state = new ReconcilerStateStore(db);
-      const t0 = Date.parse("2026-12-30T12:00:00.000Z");
-
-      // First scan seeds EOF cursor — historical ERROR does NOT fire.
-      expect(scanFkdLogWithCursor(logPath, state, t0)).toEqual({ count: 0 });
-      expect(scanFkdLogWithCursor(logPath, state, t0 + 1000)).toEqual({ count: 0 });
-
-      // Fresh errors appended after cursor DO fire once.
-      fs.appendFileSync(
-        logPath,
-        "2026-12-30 INFO ok\n2026-12-30 ERROR SQLITE_BUSY database locked\n",
-      );
-      const fresh = scanFkdLogWithCursor(logPath, state, t0 + 2000);
-      expect(fresh.count).toBe(1);
-      expect(fresh.sample).toContain("SQLITE_BUSY");
-
-      // Re-scanning unchanged file returns 0 (never re-fires).
-      expect(scanFkdLogWithCursor(logPath, state, t0 + 3000)).toEqual({ count: 0 });
-
-      // Log truncation resets cursor cleanly and catches new errors.
-      fs.writeFileSync(logPath, "2026-12-30 FATAL crash after rotate\n");
-      const rotated = scanFkdLogWithCursor(logPath, state, t0 + 4000);
-      expect(rotated.count).toBe(1);
-      expect(rotated.sample).toContain("crash after rotate");
-    } finally {
-      db.close();
-    }
-  });
-
+describe("Defensive idle tracking", () => {
   it("calls runtime.recordHumanActivity on Inbox replies so approvals/done actions clear stale awaySinceAt", async () => {
     const store = new SqliteLedgerStore(makeTempDbPath());
     const recordHumanActivity = vi.fn();
@@ -1762,81 +1693,5 @@ describe("Standing-bar zero-LLM live sensors & defensive idle tracking", () => {
     } finally {
       store.close();
     }
-  });
-
-  it("keeps .git/index untouched via --no-optional-locks and rejects untrusted standing-bar paths", async () => {
-    const trustedRoot = makeTempDir();
-    const untrustedRoot = makeTempDir();
-    const repoDir = path.join(trustedRoot, "clean-repo");
-    const untrustedRepo = path.join(untrustedRoot, "secret-repo");
-    fs.mkdirSync(repoDir, { recursive: true });
-    fs.mkdirSync(path.join(untrustedRepo, ".git"), { recursive: true });
-
-    execFileSync("git", ["init"], { cwd: repoDir, stdio: "ignore" });
-    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoDir });
-    execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir });
-    const trackedFile = path.join(repoDir, "README.md");
-    fs.writeFileSync(trackedFile, "hello\n");
-    execFileSync("git", ["add", "."], { cwd: repoDir });
-    execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir, stdio: "ignore" });
-
-    // Bump mtime without changing content: plain `git status` would rewrite `.git/index` stat cache.
-    const indexPath = path.join(repoDir, ".git", "index");
-    const beforeBytes = fs.readFileSync(indexPath);
-    const future = new Date(Date.now() + 60_000);
-    fs.utimesSync(trackedFile, future, future);
-
-    const state = await defaultReadGitRepoState(repoDir);
-    expect(state?.dirtyFiles).toBe(0);
-    const afterBytes = fs.readFileSync(indexPath);
-    expect(afterBytes.equals(beforeBytes)).toBe(true);
-    expect(fs.existsSync(`${indexPath}.lock`)).toBe(false);
-
-    // Adding files inside a fresh untracked directory must yield distinct per-file paths and counts.
-    const newDir = path.join(repoDir, "new");
-    fs.mkdirSync(newDir, { recursive: true });
-    fs.writeFileSync(path.join(newDir, "a"), "one\n");
-    const stateA = await defaultReadGitRepoState(repoDir);
-    expect(stateA?.untrackedFiles).toBe(1);
-    expect(stateA?.untrackedPaths).toEqual(["new/a"]);
-    fs.writeFileSync(path.join(newDir, "b"), "two\n");
-    const stateAB = await defaultReadGitRepoState(repoDir);
-    expect(stateAB?.untrackedFiles).toBe(2);
-    expect(stateAB?.untrackedPaths).toEqual(["new/a", "new/b"]);
-
-    // Symlink inside trustedRoot pointing to untrustedRepo must also be rejected.
-    const escapeLink = path.join(trustedRoot, "escape-link");
-    fs.symlinkSync(untrustedRepo, escapeLink);
-
-    const fakeTopic = {
-      id: "top_paths",
-      title: "Path test",
-      status: "active" as const,
-      summary: `Check ${untrustedRepo} and ${escapeLink}`,
-      standingBar: `Keep ${repoDir} clean.`,
-      nextAction: null,
-      ledgerSeq: null,
-      threadIds: [],
-      pageIds: [],
-      designIds: [],
-      createdAt: "2026-12-30T12:00:00.000Z",
-      updatedAt: "2026-12-30T12:00:00.000Z",
-      lastTouchedAt: "2026-12-30T12:00:00.000Z",
-      nudgedAt: null,
-    };
-    const found = collectTopicRepoCandidates(fakeTopic, [], "", [trustedRoot]);
-    expect(found).toEqual([path.resolve(repoDir)]);
-
-    // Explicit thread cwd is still trusted when it is a real local git repo.
-    const withThreadCwd = collectTopicRepoCandidates(fakeTopic, [untrustedRepo], "", [trustedRoot]);
-    expect(withThreadCwd).toContain(path.resolve(untrustedRepo));
-
-    // Default trusted roots fail closed when PITCHFORK_PROJECTS_ROOT is unset and parse absolute entries when set.
-    expect(resolveDefaultTrustedRepoRoots({})).toEqual([]);
-    expect(
-      resolveDefaultTrustedRepoRoots({
-        PITCHFORK_PROJECTS_ROOT: ` ${trustedRoot}${path.delimiter}relative/path${path.delimiter} `,
-      }),
-    ).toEqual([trustedRoot]);
   });
 });

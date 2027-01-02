@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  computeExtensionDigest,
   ExtensionHost,
   loadExternalExtensions,
   PitchforkMcpServer,
@@ -68,8 +69,9 @@ function approveAll(dataDir: string): void {
   writeExtensionRegistry(
     dataDir,
     ids.map((id) => {
+      const extDir = path.join(extRoot, id);
       const m = parsePitchforkManifest(
-        fs.readFileSync(path.join(extRoot, id, "pitchfork.json"), "utf8"),
+        fs.readFileSync(path.join(extDir, "pitchfork.json"), "utf8"),
       );
       return {
         id,
@@ -77,6 +79,7 @@ function approveAll(dataDir: string): void {
         enabled: true,
         approved: true,
         approvedCapabilities: m.capabilities ?? [],
+        approvedHash: computeExtensionDigest(extDir, m),
       };
     }),
   );

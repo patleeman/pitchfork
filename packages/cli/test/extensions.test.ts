@@ -25,7 +25,7 @@ import type {
   StopIntent,
   TurnInput,
 } from "@pitchfork/core";
-import { ProviderRegistry } from "@pitchfork/runtime";
+import { computeExtensionDigest, ProviderRegistry } from "@pitchfork/runtime";
 import { afterEach, describe, expect, it } from "vitest";
 
 const tempDirs: string[] = [];
@@ -136,25 +136,6 @@ describe("Client-agnostic extension framework & script-based automations", () =>
       "utf8",
     );
     fs.writeFileSync(
-      path.join(extDir, "registry.json"),
-      JSON.stringify(
-        {
-          extensions: [
-            {
-              id: "hello",
-              version: "1.2.3",
-              enabled: true,
-              approved: true,
-              approvedCapabilities: ["tools:mcp", "ui:slots", "routes:public"],
-            },
-          ],
-        },
-        null,
-        2,
-      ),
-      "utf8",
-    );
-    fs.writeFileSync(
       path.join(helloDir, "index.mjs"),
       `
 export default {
@@ -195,6 +176,26 @@ export default {
   }
 };
 `,
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(extDir, "registry.json"),
+      JSON.stringify(
+        {
+          extensions: [
+            {
+              id: "hello",
+              version: "1.2.3",
+              enabled: true,
+              approved: true,
+              approvedCapabilities: ["tools:mcp", "ui:slots", "routes:public"],
+              approvedHash: computeExtensionDigest(helloDir),
+            },
+          ],
+        },
+        null,
+        2,
+      ),
       "utf8",
     );
 

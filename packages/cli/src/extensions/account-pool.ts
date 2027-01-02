@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { ExtensionViewItem, ExtensionViewPayload, OwnerId } from "@pitchfork/core";
@@ -58,11 +59,42 @@ export function createAccountPoolExtension(): PitchforkExtension {
       };
 
       const writeEnvVault = (vault: Record<string, Record<string, string>>): void => {
-        fs.mkdirSync(path.dirname(envVaultPath), { recursive: true });
-        fs.writeFileSync(envVaultPath, `${JSON.stringify(vault, null, 2)}\n`, {
-          encoding: "utf8",
-          mode: 0o600,
-        });
+        const dir = path.dirname(envVaultPath);
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+        fs.chmodSync(dir, 0o700);
+        if (fs.existsSync(envVaultPath) && fs.lstatSync(envVaultPath).isSymbolicLink()) {
+          throw new Error(`Refusing to write account vault to symlink path: ${envVaultPath}`);
+        }
+        const nonce = crypto.randomBytes(8).toString("hex");
+        const tmpPath = path.join(
+          dir,
+          `.${path.basename(envVaultPath)}.${process.pid}.${nonce}.tmp`,
+        );
+        const content = `${JSON.stringify(vault, null, 2)}\n`;
+        let fd: number | undefined;
+        try {
+          fd = fs.openSync(tmpPath, "wx", 0o600);
+          fs.writeFileSync(fd, content, { encoding: "utf8" });
+          fs.fchmodSync(fd, 0o600);
+          fs.closeSync(fd);
+          fd = undefined;
+          fs.renameSync(tmpPath, envVaultPath);
+          fs.chmodSync(envVaultPath, 0o600);
+        } catch (err) {
+          if (fd !== undefined) {
+            try {
+              fs.closeSync(fd);
+            } catch {
+              // ignore
+            }
+          }
+          try {
+            fs.unlinkSync(tmpPath);
+          } catch {
+            // ignore
+          }
+          throw err;
+        }
       };
 
       const pickHealthyAccount = (provider: string, excludeId?: string): AccountRow | undefined => {

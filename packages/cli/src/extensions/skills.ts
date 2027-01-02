@@ -1,7 +1,33 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { ExtensionViewItem, ExtensionViewPayload } from "@pitchfork/core";
 import type { ExtensionApi, PitchforkExtension } from "@pitchfork/runtime";
+
+export const MAX_SKILL_FILE_BYTES = 256 * 1024;
+
+const FORBIDDEN_SKILL_SYSTEM_PREFIXES = [
+  "/etc/",
+  "/private/etc/",
+  "/proc/",
+  "/sys/",
+  "/dev/",
+  "/boot/",
+  "/root/",
+  "/System/",
+  "/Library/Keychains/",
+  "/var/run/",
+  "/private/var/run/",
+  "/var/log/",
+  "/private/var/log/",
+  "/var/db/",
+  "/private/var/db/",
+];
+
+const FORBIDDEN_SKILL_PATH_RE =
+  /(?:^|\/)\.(?:ssh|gnupg|aws|kube|docker|config|netrc|npmrc|pypirc|bashrc|zshrc|profile|bash_profile|zprofile)(?:\/|$)/i;
+
+const ALLOWED_SKILL_EXTENSIONS = new Set([".md", ".markdown"]);
 
 const SUSPICIOUS_PATTERNS: readonly {
   readonly code: string;
@@ -25,7 +51,7 @@ const SUSPICIOUS_PATTERNS: readonly {
   },
 ];
 
-function vetSkillMarkdown(raw: string): string[] {
+export function vetSkillMarkdown(raw: string): string[] {
   const warnings: string[] = [];
   for (const check of SUSPICIOUS_PATTERNS) {
     if (check.re.test(raw)) {
@@ -33,6 +59,137 @@ function vetSkillMarkdown(raw: string): string[] {
     }
   }
   return warnings;
+}
+
+export function assertSafeSkillSourcePath(
+  filePath: string,
+  options?: { readonly dataDir?: string },
+): string {
+  if (!filePath || typeof filePath !== "string" || filePath.includes("\0")) {
+    throw new Error("Invalid skill file path");
+  }
+  const resolved = path.resolve(filePath);
+  if (!fs.existsSync(resolved)) {
+    throw new Error(`Skill file not found: ${resolved}`);
+  }
+  const realPath = fs.realpathSync(resolved);
+  const stat = fs.statSync(realPath);
+  if (!stat.isFile()) {
+    throw new Error(`Skill path is not a regular file: ${resolved}`);
+  }
+  if (
+    FORBIDDEN_SKILL_SYSTEM_PREFIXES.some(
+      (p) => realPath === p.slice(0, -1) || realPath.startsWith(p),
+    ) ||
+    FORBIDDEN_SKILL_PATH_RE.test(realPath)
+  ) {
+    throw new Error(`Refusing to import skill from protected path: ${filePath}`);
+  }
+  const home = os.homedir();
+  if (home) {
+    let realHome = home;
+    try {
+      realHome = fs.realpathSync(home);
+    } catch {
+      // fallback to raw home
+    }
+    const homeSensitivePrefixes = [
+      path.join(realHome, ".ssh"),
+      path.join(realHome, ".gnupg"),
+      path.join(realHome, ".aws"),
+      path.join(realHome, ".config"),
+      path.join(realHome, ".bashrc"),
+      path.join(realHome, ".zshrc"),
+      path.join(realHome, ".profile"),
+      path.join(realHome, ".bash_profile"),
+      path.join(realHome, ".zprofile"),
+    ];
+    if (
+      homeSensitivePrefixes.some(
+        (prefix) => realPath === prefix || realPath.startsWith(`${prefix}${path.sep}`),
+      )
+    ) {
+      throw new Error(`Refusing to import skill from protected path: ${filePath}`);
+    }
+  }
+  if (options?.dataDir) {
+    const resolvedDataDir = path.resolve(options.dataDir);
+    let realDataDir = resolvedDataDir;
+    try {
+      realDataDir = fs.realpathSync(resolvedDataDir);
+    } catch {
+      // ignore
+    }
+    const blockedDataPaths = [
+      path.join(realDataDir, "settings.json"),
+      path.join(realDataDir, "ledger.db"),
+      path.join(realDataDir, "ext"),
+      path.join(realDataDir, "extensions"),
+    ];
+    if (
+      blockedDataPaths.some(
+        (prefix) => realPath === prefix || realPath.startsWith(`${prefix}${path.sep}`),
+      )
+    ) {
+      throw new Error(`Refusing to import skill from Pitchfork data path: ${filePath}`);
+    }
+  }
+  const ext = path.extname(realPath).toLowerCase();
+  if (!ALLOWED_SKILL_EXTENSIONS.has(ext)) {
+    throw new Error(
+      `Skill file must be a Markdown file (.md or .markdown): ${path.basename(realPath)}`,
+    );
+  }
+  if (stat.size > MAX_SKILL_FILE_BYTES) {
+    throw new Error(
+      `Skill file exceeds maximum allowed size (${MAX_SKILL_FILE_BYTES} bytes): ${stat.size} bytes`,
+    );
+  }
+  return realPath;
+}
+
+const SKILL_OPEN_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
+
+/**
+ * Validates `filePath` and reads its contents from a single `O_NOFOLLOW` descriptor,
+ * verifying `(dev, ino)` identity and enforcing `MAX_SKILL_FILE_BYTES` on the open fd.
+ */
+export function readSafeSkillFile(
+  filePath: string,
+  options?: { readonly dataDir?: string },
+): { readonly realPath: string; readonly raw: string } {
+  const realPath = assertSafeSkillSourcePath(filePath, options);
+  const expectedStat = fs.lstatSync(realPath);
+  if (expectedStat.isSymbolicLink() || !expectedStat.isFile()) {
+    throw new Error(`Skill path is not a regular file: ${filePath}`);
+  }
+  const fd = fs.openSync(realPath, SKILL_OPEN_FLAGS);
+  try {
+    const fdStat = fs.fstatSync(fd);
+    if (!fdStat.isFile() || fdStat.dev !== expectedStat.dev || fdStat.ino !== expectedStat.ino) {
+      throw new Error(`Skill file changed during open: ${filePath}`);
+    }
+    if (fdStat.size > MAX_SKILL_FILE_BYTES) {
+      throw new Error(
+        `Skill file exceeds maximum allowed size (${MAX_SKILL_FILE_BYTES} bytes): ${fdStat.size} bytes`,
+      );
+    }
+    const chunks: Buffer[] = [];
+    const chunk = Buffer.allocUnsafe(16 * 1024);
+    let total = 0;
+    while (true) {
+      const n = fs.readSync(fd, chunk, 0, chunk.length, null);
+      if (n === 0) break;
+      total += n;
+      if (total > MAX_SKILL_FILE_BYTES) {
+        throw new Error(`Skill file exceeds maximum allowed size (${MAX_SKILL_FILE_BYTES} bytes)`);
+      }
+      chunks.push(Buffer.from(chunk.subarray(0, n)));
+    }
+    return { realPath, raw: Buffer.concat(chunks, total).toString("utf8") };
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 function wrapAsWikiSkill(slug: string, raw: string, _sourceRef: string): string {
@@ -169,22 +326,27 @@ export function createSkillsExtension(): PitchforkExtension {
           }));
 
       const importSkillFile = async (filePath: string, customSlug?: string) => {
-        const resolved = path.resolve(filePath);
-        if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
-          throw new Error(`Skill file not found: ${resolved}`);
-        }
-        const raw = fs.readFileSync(resolved, "utf8");
+        const { realPath, raw } = readSafeSkillFile(filePath, {
+          dataDir: api.runtime.store.dataDir,
+        });
         const warnings = vetSkillMarkdown(raw);
         const rawSlug =
           customSlug?.trim() ||
-          (path.basename(resolved).toLowerCase() === "skill.md"
-            ? path.basename(path.dirname(resolved))
-            : path.basename(resolved, path.extname(resolved)));
+          (path.basename(realPath).toLowerCase() === "skill.md"
+            ? path.basename(path.dirname(realPath))
+            : path.basename(realPath, path.extname(realPath)));
         const slug = rawSlug
           .toLowerCase()
           .replace(/[^a-z0-9_-]+/g, "-")
           .replace(/^-+|-+$/g, "");
         if (!slug) throw new Error("Could not derive a valid skill slug");
+
+        // Fail closed when vetting flags critical prompt-injection or credential exfiltration patterns.
+        if (warnings.length > 0) {
+          throw new Error(
+            `Refusing to import skill '${slug}': vetting detected unsafe content (${warnings.join("; ")})`,
+          );
+        }
 
         const targetPath = `/skills/${slug}.md`;
         const content = wrapAsWikiSkill(slug, raw, "system:bootstrap");
@@ -197,10 +359,7 @@ export function createSkillsExtension(): PitchforkExtension {
           path: targetPath,
           action: "upsert",
           content,
-          reason:
-            warnings.length > 0
-              ? `Import skill '${slug}' (VET WARNINGS: ${warnings.join("; ")})`
-              : `Import vetted skill '${slug}' from ${path.basename(resolved)}`,
+          reason: `Import vetted skill '${slug}' from ${path.basename(realPath)}`,
           sourceEntries: ["system:bootstrap"],
         });
         api.emitUpdate("main");

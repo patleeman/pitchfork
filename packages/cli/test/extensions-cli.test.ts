@@ -15,6 +15,7 @@ import {
   uninstallExtension,
 } from "@pitchfork/cli";
 import {
+  computeExtensionDigest,
   ExtensionHost,
   loadExternalExtensions,
   PitchforkMcpServer,
@@ -618,6 +619,7 @@ describe("daemon loadExternalExtensions, /api/v1/extensions*, and CSP panel asse
       enabled: true,
       approved: true,
       approvedCapabilities: [],
+      approvedHash: computeExtensionDigest(brokenDir),
     });
     fs.writeFileSync(regPath, JSON.stringify(reg, null, 2), "utf8");
 
@@ -786,6 +788,8 @@ describe("daemon loadExternalExtensions, /api/v1/extensions*, and CSP panel asse
         const text = await res.text();
         expect(text).not.toContain("NEVER-SERVE-THIS");
       }
+      // Clean up the planted escaping symlink before testing normal disable/re-enable lifecycle.
+      fs.unlinkSync(plantSymlink);
 
       // Disable unloads cleanly (panel returns 404, approved stays true).
       const disableRes = await fetch(`${daemon.baseUrl}/api/v1/extensions/demo-panel/disable`, {

@@ -1,6 +1,8 @@
 import type { ChildProcess } from "node:child_process";
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
+import dns from "node:dns";
+import net from "node:net";
 import type { ExtensionViewItem, ExtensionViewPayload } from "@pitchfork/core";
 import type { ExtensionApi, PitchforkExtension } from "@pitchfork/runtime";
 
@@ -63,6 +65,168 @@ interface StdioSession {
 
 const RPC_TIMEOUT_MS = 20_000;
 
+const SAFE_STDIO_ENV_ALLOWLIST = new Set([
+  "PATH",
+  "HOME",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "TERM",
+  "TMPDIR",
+  "TMP",
+  "TEMP",
+  "USER",
+  "LOGNAME",
+  "SHELL",
+  "XDG_CACHE_HOME",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "XDG_RUNTIME_DIR",
+  "NODE_EXTRA_CA_CERTS",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+]);
+
+const BLOCKED_METADATA_HOSTS = new Set([
+  "metadata.google.internal",
+  "metadata.goog",
+  "metadata",
+  "instance-data",
+]);
+
+function isBlockedLinkLocalOrMetadataIp(hostname: string): boolean {
+  const clean = hostname
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.+$/, "");
+  if (!clean) return true;
+  if (BLOCKED_METADATA_HOSTS.has(clean)) return true;
+
+  // IPv4 dotted-quad (Node's URL parser normalizes decimal/octal/hex forms here too)
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(clean);
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1]);
+    const b = Number(ipv4Match[2]);
+    const c = Number(ipv4Match[3]);
+    const d = Number(ipv4Match[4]);
+    if (a === 169 && b === 254) return true; // link-local & AWS/GCP/Azure IMDS
+    if (a === 100 && b === 100 && c === 100 && d === 200) return true; // Alibaba IMDS
+    if (a === 0) return true; // unspecified / current network (0.0.0.0/8)
+    if (a === 10) return true; // RFC1918 private (10.0.0.0/8)
+    if (a === 172 && b >= 16 && b <= 31) return true; // RFC1918 private (172.16.0.0/12)
+    if (a === 192 && b === 168) return true; // RFC1918 private (192.168.0.0/16)
+    return false;
+  }
+
+  // IPv6 link-local (fe80::/10), unspecified (::), unique-local (fc00::/7 incl. fd00:ec2::254), and IPv4-mapped forms
+  if (clean === "::" || clean === "0:0:0:0:0:0:0:0") return true;
+  if (/^fe[89ab][0-9a-f]:/.test(clean)) return true;
+  if (/^f[cd][0-9a-f]{2}:/.test(clean)) return true;
+  if (clean.startsWith("::ffff:")) {
+    const mapped = clean.slice("::ffff:".length);
+    if (isBlockedLinkLocalOrMetadataIp(mapped)) return true;
+    const hexPair = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(mapped);
+    if (hexPair) {
+      const hi = Number.parseInt(hexPair[1]!, 16);
+      const lo = Number.parseInt(hexPair[2]!, 16);
+      const dotted = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+      if (isBlockedLinkLocalOrMetadataIp(dotted)) return true;
+    }
+  }
+  return false;
+}
+
+export type DnsLookupAllFn = (
+  hostname: string,
+  options: { readonly all: true },
+) => Promise<readonly { readonly address: string; readonly family: number }[]>;
+
+export function validateMcpHttpUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error("HTTP MCP server requires a valid http:// or https:// url");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("HTTP MCP server requires an http:// or https:// url");
+  }
+  if (isBlockedLinkLocalOrMetadataIp(parsed.hostname)) {
+    throw new Error(
+      `Blocked MCP server URL destination '${parsed.hostname}': link-local and cloud metadata hosts are forbidden`,
+    );
+  }
+  return parsed.toString();
+}
+
+export async function validateMcpHttpUrlWithDns(
+  rawUrl: string,
+  lookupFn: DnsLookupAllFn = (hostname, options) => dns.promises.lookup(hostname, options),
+): Promise<string> {
+  const normalized = validateMcpHttpUrl(rawUrl);
+  const parsed = new URL(normalized);
+  const cleanHost = parsed.hostname
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.+$/, "");
+  if (net.isIP(cleanHost) === 0) {
+    const records = await lookupFn(cleanHost, { all: true });
+    for (const rec of records) {
+      if (isBlockedLinkLocalOrMetadataIp(rec.address)) {
+        throw new Error(
+          `Blocked MCP server URL destination '${cleanHost}' (resolved to forbidden address '${rec.address}')`,
+        );
+      }
+    }
+  }
+  return normalized;
+}
+
+export function redactServerSecrets(s: ExternalMcpServerRecord): ExternalMcpServerRecord {
+  const headers: Record<string, string> = {};
+  for (const k of Object.keys(s.headers)) {
+    headers[k] = "[redacted]";
+  }
+  const env: Record<string, string> = {};
+  for (const k of Object.keys(s.env)) {
+    env[k] = "[redacted]";
+  }
+  return { ...s, headers, env };
+}
+
+function expandAllowlistedTemplate(
+  raw: string,
+  allowlist: ReadonlySet<string>,
+  baseEnv: NodeJS.ProcessEnv,
+  explicitEnv?: Readonly<Record<string, string>>,
+): string {
+  return raw.replace(/\$\{([A-Z0-9_]+)\}/gi, (_m, name: string) => {
+    if (explicitEnv && Object.hasOwn(explicitEnv, name)) {
+      return explicitEnv[name] ?? "";
+    }
+    if (allowlist.has(name)) {
+      return baseEnv[name] ?? "";
+    }
+    return "";
+  });
+}
+
+export function buildStdioChildEnv(
+  serverEnv: Readonly<Record<string, string>>,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const key of SAFE_STDIO_ENV_ALLOWLIST) {
+    const val = baseEnv[key];
+    if (typeof val === "string") out[key] = val;
+  }
+  for (const [k, v] of Object.entries(serverEnv)) {
+    out[k] = expandAllowlistedTemplate(v, SAFE_STDIO_ENV_ALLOWLIST, baseEnv);
+  }
+  return out;
+}
+
 function sanitizeSlug(raw: string): string {
   return (
     raw
@@ -97,11 +261,18 @@ function parseJsonStringRecord(raw: string): Record<string, string> {
   }
 }
 
-/** Expands `${ENV_VAR}` references at runtime so secrets stay in process env rather than SQLite. */
-function expandEnvTemplates(input: Readonly<Record<string, string>>): Record<string, string> {
+/**
+ * Expands `${ENV_VAR}` references strictly from the safe allowlisted baseline env
+ * (plus explicit server-scoped `env`) so arbitrary daemon secrets are never leaked.
+ */
+export function expandEnvTemplates(
+  input: Readonly<Record<string, string>>,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  explicitEnv?: Readonly<Record<string, string>>,
+): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(input)) {
-    out[k] = v.replace(/\$\{([A-Z0-9_]+)\}/gi, (_m, name: string) => process.env[name] ?? "");
+    out[k] = expandAllowlistedTemplate(v, SAFE_STDIO_ENV_ALLOWLIST, baseEnv, explicitEnv);
   }
   return out;
 }
@@ -238,9 +409,11 @@ export function createMcpBridgeExtension(): PitchforkExtension {
         method: string,
         params: Record<string, unknown>,
       ): Promise<unknown> => {
-        const expandedHeaders = expandEnvTemplates(srv.headers);
-        const res = await fetch(srv.url, {
+        const safeUrl = await validateMcpHttpUrlWithDns(srv.url);
+        const expandedHeaders = expandEnvTemplates(srv.headers, process.env, srv.env);
+        const res = await fetch(safeUrl, {
           method: "POST",
+          redirect: "error",
           headers: {
             "Content-Type": "application/json",
             Accept: "application/json, text/event-stream",
@@ -289,7 +462,7 @@ export function createMcpBridgeExtension(): PitchforkExtension {
 
         const proc = spawn(srv.command, [...srv.args], {
           stdio: ["pipe", "pipe", "pipe"],
-          env: { ...process.env, ...expandEnvTemplates(srv.env) },
+          env: buildStdioChildEnv(srv.env),
         });
         const sess: StdioSession = {
           proc,
@@ -418,7 +591,7 @@ export function createMcpBridgeExtension(): PitchforkExtension {
             "UPDATE mcp_servers SET tool_count = 0, last_status = 'disabled', last_error = NULL WHERE id = ?",
           ).run(srv.id);
           api.emitUpdate("mcp");
-          return { server: findServer(srv.id)!, tools: [] };
+          return { server: redactServerSecrets(findServer(srv.id)!), tools: [] };
         }
 
         try {
@@ -471,7 +644,7 @@ export function createMcpBridgeExtension(): PitchforkExtension {
             "UPDATE mcp_servers SET tool_count = ?, last_status = 'connected', last_error = NULL WHERE id = ?",
           ).run(exposedNames.length, srv.id);
           api.emitUpdate("mcp");
-          return { server: findServer(srv.id)!, tools: exposedNames };
+          return { server: redactServerSecrets(findServer(srv.id)!), tools: exposedNames };
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           if (!closed) {
@@ -497,10 +670,10 @@ export function createMcpBridgeExtension(): PitchforkExtension {
         const name = sanitizeSlug(input.name);
         if (!name) throw new Error("Server name is required");
         const transport: ExternalMcpTransport = input.transport === "stdio" ? "stdio" : "http";
-        const url = (input.url ?? "").trim();
+        let url = (input.url ?? "").trim();
         const command = (input.command ?? "").trim();
-        if (transport === "http" && !/^https?:\/\//i.test(url)) {
-          throw new Error("HTTP MCP server requires an http:// or https:// url");
+        if (transport === "http") {
+          url = validateMcpHttpUrl(url);
         }
         if (transport === "stdio" && !command) {
           throw new Error("stdio MCP server requires a command");
@@ -571,7 +744,7 @@ export function createMcpBridgeExtension(): PitchforkExtension {
         },
         () => ({
           servers: listServers().map((s) => ({
-            ...s,
+            ...redactServerSecrets(s),
             proxiedTools: registeredToolsByServer.get(s.id) ?? [],
           })),
         }),
@@ -599,10 +772,15 @@ export function createMcpBridgeExtension(): PitchforkExtension {
           },
         },
         async (_claims, args) => {
+          const transport: ExternalMcpTransport = args["transport"] === "stdio" ? "stdio" : "http";
+          const rawUrl = typeof args["url"] === "string" ? args["url"] : "";
+          if (transport === "http") {
+            await validateMcpHttpUrlWithDns(rawUrl);
+          }
           const srv = upsertServer({
             name: String(args["name"] ?? ""),
-            transport: args["transport"] === "stdio" ? "stdio" : "http",
-            ...(typeof args["url"] === "string" ? { url: args["url"] } : {}),
+            transport,
+            ...(rawUrl ? { url: rawUrl } : {}),
             ...(typeof args["command"] === "string" ? { command: args["command"] } : {}),
             ...(Array.isArray(args["args"])
               ? { args: args["args"].filter((a): a is string => typeof a === "string") }
@@ -638,8 +816,9 @@ export function createMcpBridgeExtension(): PitchforkExtension {
             try {
               results.push(await syncServer(srv.id));
             } catch (err) {
+              const found = findServer(srv.id);
               results.push({
-                server: findServer(srv.id),
+                server: found ? redactServerSecrets(found) : null,
                 error: err instanceof Error ? err.message : String(err),
               });
             }
@@ -788,14 +967,27 @@ export function createMcpBridgeExtension(): PitchforkExtension {
       );
 
       api.registerAction("add", async (payload) => {
+        const transport: ExternalMcpTransport = payload["transport"] === "stdio" ? "stdio" : "http";
+        const rawUrl = typeof payload["url"] === "string" ? payload["url"] : "";
+        if (transport === "http") {
+          try {
+            await validateMcpHttpUrlWithDns(rawUrl);
+          } catch (err) {
+            return {
+              ok: false,
+              message: err instanceof Error ? err.message : String(err),
+              refresh: false,
+            };
+          }
+        }
         const rawArgs =
           typeof payload["args"] === "string"
             ? payload["args"].trim().split(/\s+/).filter(Boolean)
             : [];
         const srv = upsertServer({
           name: String(payload["name"] ?? ""),
-          transport: payload["transport"] === "stdio" ? "stdio" : "http",
-          ...(typeof payload["url"] === "string" ? { url: payload["url"] } : {}),
+          transport,
+          ...(rawUrl ? { url: rawUrl } : {}),
           ...(typeof payload["command"] === "string" ? { command: payload["command"] } : {}),
           ...(rawArgs.length > 0 ? { args: rawArgs } : {}),
           access: payload["access"] === "all" ? "all" : "supervisor",
@@ -874,7 +1066,11 @@ export function createMcpBridgeExtension(): PitchforkExtension {
               (s) =>
                 `${s.name.padEnd(18)}  ${s.transport.padEnd(5)}  ${s.lastStatus.padEnd(9)}  ${String(s.toolCount).padStart(2)} tools  access:${s.access}  ${s.url || s.command}`,
             );
-            return { ok: true, output: lines.join("\n"), data: { servers } };
+            return {
+              ok: true,
+              output: lines.join("\n"),
+              data: { servers: servers.map(redactServerSecrets) },
+            };
           }
 
           if (sub === "add" && rest[0]) {
@@ -898,6 +1094,9 @@ export function createMcpBridgeExtension(): PitchforkExtension {
               }
             }
             const transport: ExternalMcpTransport = command ? "stdio" : "http";
+            if (transport === "http") {
+              await validateMcpHttpUrlWithDns(url);
+            }
             const srv = upsertServer({
               name,
               transport,

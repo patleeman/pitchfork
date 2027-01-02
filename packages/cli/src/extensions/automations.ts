@@ -1472,7 +1472,7 @@ export function createAutomationsExtension(
                 type: "string",
                 enum: deliveryModes,
                 description:
-                  "Delivery mode for completed runs: inbox (default), feed (Project-scoped quiet update), or silent.",
+                  "Delivery mode for completed runs: attention (default, legacy alias: inbox), chat (Project-scoped quiet update, legacy alias: feed), or silent.",
               },
               notify_on_error: { type: "boolean" },
             },
@@ -1571,7 +1571,7 @@ export function createAutomationsExtension(
                 type: "string",
                 enum: deliveryModes,
                 description:
-                  "Delivery mode for completed runs: inbox (default), feed (Project-scoped quiet update), or silent.",
+                  "Delivery mode for completed runs: attention (default, legacy alias: inbox), chat (Project-scoped quiet update, legacy alias: feed), or silent.",
               },
               notify_on_error: { type: "boolean" },
             },
