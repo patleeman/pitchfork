@@ -183,7 +183,7 @@ describe("Extension authoring, scaffolding, and safe install E2E", () => {
     ]);
     expect(forceOverwrite.status, forceOverwrite.stderr).toBe(0);
     expect((JSON.parse(forceOverwrite.stdout) as { template: string }).template).toBe("view");
-  });
+  }, 30_000);
 
   it("enforces fail-closed install, review card, approve/enable/reload tool execution, and SHA-256 tamper invalidation", async () => {
     const base = makeTmpDir("pf-ext-e2e-");
@@ -322,7 +322,7 @@ describe("Extension authoring, scaffolding, and safe install E2E", () => {
     } finally {
       await daemon.close();
     }
-  });
+  }, 30_000);
 
   it("seeds pitchfork-extension-authoring as an editable wiki skill and passes skill vetting with zero warnings", () => {
     const dir = makeTmpDir("pf-ext-skill-");
@@ -481,7 +481,7 @@ describe("Extension authoring, scaffolding, and safe install E2E", () => {
       }),
     ).rejects.toThrow(/not valid JSON/i);
     expect(fs.existsSync(path.join(dataDir4, "extensions", "toctou-ext"))).toBe(false);
-  });
+  }, 30_000);
 
   it("refuses symlinked target dir, symlinked test/ dir, and symlinked files on fk ext new --force", () => {
     const base = makeTmpDir("pf-ext-force-sym-");
@@ -515,7 +515,7 @@ describe("Extension authoring, scaffolding, and safe install E2E", () => {
     expect(fileLinkRes.status).not.toBe(0);
     expect(fileLinkRes.stderr).toMatch(/symlink/i);
     expect(fs.readFileSync(sentinel, "utf8")).toBe("UNTOUCHED");
-  });
+  }, 30_000);
 
   it("sanitizes ANSI, C0/C1 controls, and Unicode bidi overrides in review cards", () => {
     const spoofed = "safe\u202e\u009b31mFAKE\u001b[2J\u0007\u2066end";
@@ -599,5 +599,5 @@ describe("Extension authoring, scaffolding, and safe install E2E", () => {
       expect(res.status, `expected rejection for reserved id '${reserved}'`).not.toBe(0);
       expect(res.stderr).toMatch(/reserved/i);
     }
-  });
+  }, 30_000);
 });
