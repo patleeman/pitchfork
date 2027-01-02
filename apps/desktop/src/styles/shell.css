@@ -2811,54 +2811,40 @@
   box-shadow: 0 0 0 1px var(--pf-doc-find-fallback-ring);
 }
 
-/* Compact vertical rhythm strictly for ?embed=1&tour=1 so all 3 Beat 1 exchanges fit above the fold. */
+/* Compact vertical rhythm strictly for ?embed=1&tour=1 so all 3 Beat 1 exchanges fit above the fold.
+ * Message action/meta rows stay permanently reserved in flow and fade strictly via opacity on hover
+ * or keyboard focus-within so hovering messages causes zero layout shift. */
+[data-tour="1"] [data-pf-main] .overflow-y-auto:has(> .mx-auto.max-w-3xl) {
+  padding-top: 0.5rem;
+  padding-bottom: 0.25rem;
+}
+
 [data-tour="1"] [data-pf-main] .mx-auto.flex.w-full.max-w-3xl.flex-col.pb-20 {
-  padding-bottom: 0.75rem;
+  padding-bottom: 0.25rem;
 }
 
 [data-tour="1"] [data-pf-main] .v-row > div {
-  padding-top: 0.15rem;
-  padding-bottom: 0.15rem;
+  padding-top: 0;
+  padding-bottom: 0;
 }
 
 [data-tour="1"] [data-pf-main] .v-row [class*="group/message"] {
-  margin-top: 0.3rem;
-  margin-bottom: 0.3rem;
+  margin-top: 0.1rem;
+  margin-bottom: 0.1rem;
 }
 
 [data-tour="1"] [data-pf-main] .v-row .my-4 {
-  margin-top: 0.35rem;
-  margin-bottom: 0.35rem;
+  margin-top: 0.2rem;
+  margin-bottom: 0.2rem;
 }
 
 [data-tour="1"] [data-pf-main] .pf-user-bubble {
-  padding: 0.4rem 0.85rem;
+  padding: 0.3rem 0.75rem;
 }
 
-/* Collapse hover-only action/meta rows visually while keeping controls in the keyboard Tab order. */
-[data-tour="1"] [data-pf-main] .v-row div:has(> [data-message-meta]) {
-  height: 0;
-  min-height: 0;
-  max-height: 0;
-  overflow: hidden;
-  opacity: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  line-height: 0;
-  pointer-events: none;
-  transition: opacity 120ms ease;
-}
-
-[data-tour="1"] [data-pf-main] .v-row:hover div:has(> [data-message-meta]),
-[data-tour="1"] [data-pf-main] .v-row:focus-within div:has(> [data-message-meta]) {
-  height: auto;
-  max-height: 4rem;
-  overflow: visible;
-  opacity: 1;
-  margin-top: 0.25rem;
-  line-height: normal;
-  pointer-events: auto;
+[data-tour="1"] [data-pf-main] .v-row [data-message-actions] {
+  margin-top: 0.0625rem;
+  min-height: 1.25rem;
 }
 
 [data-tour="1"] [data-pf-main] .v-row .pf-prose > :first-child {
@@ -2871,7 +2857,7 @@
 
 [data-tour="1"] [data-pf-main] .pf-activity-strip {
   margin-top: 0.1rem;
-  margin-bottom: 0.15rem;
+  margin-bottom: 0.45rem;
 }
 
 /* Eliminate Beat 2 truncation on the single Workbench tab and Main chat Wiki strip. */
