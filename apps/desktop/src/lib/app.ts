@@ -11,7 +11,12 @@ export {
   clearPendingDeltas,
   contextFromStatus,
   flushPendingDeltas,
+  formatAttentionNotification,
   handleEvent,
+  resetNotifiedAttentionIds,
+  seedNotifiedAttentionIds,
+  setAttentionNotificationSink,
+  shouldNotifyAttentionItem,
   subscribeThreadEvents,
   turnsFromStatus,
 } from "./app/turns-deltas";

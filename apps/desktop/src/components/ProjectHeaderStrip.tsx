@@ -42,10 +42,17 @@ const MergeMenuList = memo(function MergeMenuList({
   onSelect: (targetId: string) => void;
 }) {
   const topics = useStore(data, (s) => s.topics);
+  const [filter, setFilter] = useState("");
   const targets = useMemo(
     () => topics.filter((t) => t.id !== currentId && t.status !== "done" && t.status !== "dropped"),
     [topics, currentId],
   );
+  const visibleTargets = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    if (!q) return targets;
+    return targets.filter((t) => t.title.toLowerCase().includes(q));
+  }, [targets, filter]);
+
   if (targets.length === 0) return null;
   return (
     <>
@@ -53,17 +60,37 @@ const MergeMenuList = memo(function MergeMenuList({
       <div className="px-2.5 py-1 text-[10.5px] font-medium text-subtle-foreground">
         Merge into…
       </div>
-      {targets.slice(0, 6).map((target) => (
-        <button
-          key={target.id}
-          type="button"
-          role="menuitem"
-          onClick={() => onSelect(target.id)}
-          className="flex w-full cursor-pointer items-center truncate rounded-[5px] px-2.5 py-1.5 text-left text-[12px] text-muted-foreground hover:bg-state-hover hover:text-foreground"
-        >
-          {target.title}
-        </button>
-      ))}
+      {(targets.length > 8 || filter.length > 0) && (
+        <div className="px-2 pb-1">
+          <input
+            type="search"
+            aria-label="Filter merge targets"
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            placeholder="Filter projects…"
+            className="h-7 w-full rounded-[5px] border border-border-seam bg-background px-2 text-[11.5px] text-foreground placeholder:text-subtle-foreground focus:border-input focus:outline-none"
+          />
+        </div>
+      )}
+      <div data-merge-menu-list="" className="max-h-56 overflow-y-auto overscroll-contain">
+        {visibleTargets.length === 0 ? (
+          <div className="px-2.5 py-1.5 text-[11.5px] text-subtle-foreground">
+            No matching projects
+          </div>
+        ) : (
+          visibleTargets.map((target) => (
+            <button
+              key={target.id}
+              type="button"
+              role="menuitem"
+              onClick={() => onSelect(target.id)}
+              className="flex w-full cursor-pointer items-center truncate rounded-[5px] px-2.5 py-1.5 text-left text-[12px] text-muted-foreground hover:bg-state-hover hover:text-foreground"
+            >
+              {target.title}
+            </button>
+          ))
+        )}
+      </div>
     </>
   );
 });

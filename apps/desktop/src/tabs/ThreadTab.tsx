@@ -32,13 +32,16 @@ import {
   api,
   data,
   designsCacheStore,
+  discardWorker,
   draftMainComposer,
   jumpToSeq,
+  landWorker,
   notify,
   openArtifact,
   pagesCacheStore,
   sendMessage,
   setTopicFilter,
+  steerWorker,
   stepIntoBranch,
   turnsStore,
 } from "../lib/app";
@@ -62,9 +65,27 @@ import {
   type ToolEntityLink,
   type ToolEntityLookup,
 } from "../lib/tool-format";
-import type { SegmentRecord, ThreadEvent, ThreadRecord, ThreadStatus } from "../lib/types";
+import type {
+  MergeMode,
+  SegmentRecord,
+  ThreadEvent,
+  ThreadRecord,
+  ThreadStatus,
+} from "../lib/types";
 
 const SEALED_STATUSES = new Set<string>(["landed", "discarded", "failed"]);
+
+/** Checks whether a worker action panel remains eligible for the thread's current state. */
+export function isWorkerPanelEligible(
+  panel: "steer" | "land" | "discard",
+  thread: Pick<ThreadRecord, "status"> | null | undefined,
+  opts: { isBranch: boolean; isRunning: boolean; sealed: boolean },
+): boolean {
+  if (opts.isBranch || !thread) return false;
+  if (panel === "steer") return opts.isRunning;
+  if (panel === "land") return thread.status === "ready_to_land";
+  return !opts.sealed && thread.status !== "landed" && thread.status !== "discarded";
+}
 
 export { isInteractiveBranch, parseForkRefSeq };
 
@@ -721,7 +742,9 @@ export function ThreadTab({ threadId, onJumpToFork, active = true }: ThreadTabPr
   const [events, setEvents] = useState<ThreadEvent[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [actionBusy, setActionBusy] = useState<"send" | "stop" | null>(null);
+  const [actionBusy, setActionBusy] = useState<
+    "send" | "stop" | "steer" | "land" | "discard" | null
+  >(null);
   const [draft, setDraft] = useState("");
   const [stickToBottom, setStickToBottom] = useState(true);
 
@@ -921,6 +944,163 @@ export function ThreadTab({ threadId, onJumpToFork, active = true }: ThreadTabPr
     }
   };
 
+  const [workerPanel, setWorkerPanel] = useState<null | "steer" | "land" | "discard">(null);
+  const [steerDraft, setSteerDraft] = useState("");
+  const [landSummary, setLandSummary] = useState("");
+  const [landMerge, setLandMerge] = useState<MergeMode>("ff-only");
+  const [discardReason, setDiscardReason] = useState("");
+  const [panelRevision, setPanelRevision] = useState<string | undefined>(undefined);
+  const [panelSnapshotStatus, setPanelSnapshotStatus] = useState<ThreadStatus | undefined>(
+    undefined,
+  );
+  const panelRevReqRef = useRef(0);
+
+  const isReadyToLand = !isBranch && thread?.status === "ready_to_land";
+  const canDiscardWorker =
+    !isBranch &&
+    Boolean(thread) &&
+    !sealed &&
+    thread?.status !== "landed" &&
+    thread?.status !== "discarded";
+
+  const openWorkerPanel = useCallback(
+    (next: "steer" | "land" | "discard") => {
+      if (workerPanel === next) {
+        panelRevReqRef.current += 1;
+        setWorkerPanel(null);
+        setPanelRevision(undefined);
+        setPanelSnapshotStatus(undefined);
+        return;
+      }
+      if (!isWorkerPanelEligible(next, thread, { isBranch, isRunning, sealed })) return;
+      setWorkerPanel(next);
+      setPanelSnapshotStatus(thread?.status);
+      setPanelRevision(undefined);
+      if (next === "land" || next === "discard") {
+        const reqId = ++panelRevReqRef.current;
+        const targetId = threadId;
+        void api()
+          .threadReview(targetId)
+          .then((review) => {
+            if (panelRevReqRef.current !== reqId) return;
+            if (review?.revision) setPanelRevision(review.revision);
+          })
+          .catch(() => {
+            // Leave panelRevision undefined; submit stays gated until revision resolves.
+          });
+      }
+    },
+    [workerPanel, thread, isBranch, isRunning, sealed, threadId],
+  );
+
+  useEffect(() => {
+    void threadId;
+    panelRevReqRef.current += 1;
+    setWorkerPanel(null);
+    setSteerDraft("");
+    setLandSummary("");
+    setDiscardReason("");
+    setPanelRevision(undefined);
+    setPanelSnapshotStatus(undefined);
+  }, [threadId]);
+
+  useEffect(() => {
+    if (!workerPanel) return;
+    const stillEligible = isWorkerPanelEligible(workerPanel, thread, {
+      isBranch,
+      isRunning,
+      sealed,
+    });
+    const statusChanged =
+      (workerPanel === "land" || workerPanel === "discard") &&
+      panelSnapshotStatus !== undefined &&
+      thread?.status !== panelSnapshotStatus;
+    if (!stillEligible || statusChanged) {
+      panelRevReqRef.current += 1;
+      setWorkerPanel(null);
+      setPanelRevision(undefined);
+      setPanelSnapshotStatus(undefined);
+    }
+  }, [workerPanel, thread, isBranch, isRunning, sealed, panelSnapshotStatus]);
+
+  const handleSteerSubmit = async () => {
+    const trimmed = steerDraft.trim();
+    if (!trimmed || actionBusy) return;
+    if (!isWorkerPanelEligible("steer", thread, { isBranch, isRunning, sealed })) {
+      setWorkerPanel(null);
+      notify("Worker is no longer running.", "error");
+      return;
+    }
+    setActionBusy("steer");
+    try {
+      await steerWorker(threadId, trimmed);
+      setSteerDraft("");
+      setWorkerPanel(null);
+      await loadThread(true);
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const handleLandSubmit = async () => {
+    if (actionBusy || !thread) return;
+    if (
+      !isWorkerPanelEligible("land", thread, { isBranch, isRunning, sealed }) ||
+      (panelSnapshotStatus !== undefined && thread.status !== panelSnapshotStatus)
+    ) {
+      setWorkerPanel(null);
+      notify("Worker state changed — reopen Land to review the latest state.", "error");
+      return;
+    }
+    if (!panelRevision) {
+      notify("Waiting for worker revision before landing — try again in a moment.", "error");
+      return;
+    }
+    setActionBusy("land");
+    try {
+      const summary = landSummary.trim() || thread.goal || thread.title;
+      await landWorker(threadId, summary, landMerge, panelRevision);
+      setLandSummary("");
+      setWorkerPanel(null);
+      setPanelRevision(undefined);
+      setPanelSnapshotStatus(undefined);
+      await loadThread(true);
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const handleDiscardSubmit = async () => {
+    if (actionBusy) return;
+    if (
+      !isWorkerPanelEligible("discard", thread, { isBranch, isRunning, sealed }) ||
+      (panelSnapshotStatus !== undefined && thread?.status !== panelSnapshotStatus)
+    ) {
+      setWorkerPanel(null);
+      notify("Worker state changed — reopen Discard to confirm.", "error");
+      return;
+    }
+    if (!panelRevision) {
+      notify("Waiting for worker revision before discarding — try again in a moment.", "error");
+      return;
+    }
+    setActionBusy("discard");
+    try {
+      await discardWorker(
+        threadId,
+        discardReason.trim() || "Discarded from Desktop",
+        panelRevision,
+      );
+      setDiscardReason("");
+      setWorkerPanel(null);
+      setPanelRevision(undefined);
+      setPanelSnapshotStatus(undefined);
+      await loadThread(true);
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
   const HeaderIcon = isBranch ? GitBranch : Cpu;
   const workerStats = useMemo(
     () =>
@@ -1037,18 +1217,60 @@ export function ThreadTab({ threadId, onJumpToFork, active = true }: ThreadTabPr
         </div>
 
         {!isBranch && thread ? (
-          <div className="mt-0.5 flex shrink-0 items-center gap-1">
+          <div className="mt-0.5 flex shrink-0 flex-wrap items-center gap-1">
             {isRunning ? (
+              <>
+                <button
+                  type="button"
+                  className={cn(
+                    "pf-btn-quiet inline-flex items-center gap-1",
+                    workerPanel === "steer" && "bg-state-active text-foreground",
+                  )}
+                  aria-expanded={workerPanel === "steer"}
+                  onClick={() => openWorkerPanel("steer")}
+                  title="Send steering instruction to running worker"
+                >
+                  <span>Steer</span>
+                </button>
+                <button
+                  type="button"
+                  className="pf-btn-quiet pf-btn-quiet-reject inline-flex items-center gap-1 disabled:opacity-50"
+                  disabled={actionBusy === "stop"}
+                  onClick={() => void handleStop()}
+                  title="Stop active turn"
+                  aria-label="Stop"
+                >
+                  <Square className="size-2.5 fill-current" aria-hidden="true" />
+                  <span>{actionBusy === "stop" ? "Stopping…" : "Stop"}</span>
+                </button>
+              </>
+            ) : null}
+            {isReadyToLand ? (
               <button
                 type="button"
-                className="pf-btn-quiet pf-btn-quiet-reject inline-flex items-center gap-1 disabled:opacity-50"
-                disabled={actionBusy === "stop"}
-                onClick={() => void handleStop()}
-                title="Stop active turn"
-                aria-label="Stop"
+                className={cn(
+                  "pf-btn-quiet inline-flex items-center gap-1",
+                  workerPanel === "land" && "bg-state-active text-foreground",
+                )}
+                aria-expanded={workerPanel === "land"}
+                onClick={() => openWorkerPanel("land")}
+                title="Verify and land completed worker"
               >
-                <Square className="size-2.5 fill-current" aria-hidden="true" />
-                <span>{actionBusy === "stop" ? "Stopping…" : "Stop"}</span>
+                <span>Land</span>
+              </button>
+            ) : null}
+            {canDiscardWorker ? (
+              <button
+                type="button"
+                className={cn(
+                  "pf-btn-quiet pf-btn-quiet-reject inline-flex items-center gap-1",
+                  workerPanel === "discard" && "bg-surface-destructive text-destructive-text",
+                )}
+                aria-expanded={workerPanel === "discard"}
+                onClick={() => openWorkerPanel("discard")}
+                title="Discard this worker"
+              >
+                <span>Discard</span>
               </button>
             ) : null}
             <button
@@ -1063,6 +1285,113 @@ export function ThreadTab({ threadId, onJumpToFork, active = true }: ThreadTabPr
           </div>
         ) : null}
       </header>
+
+      {!isBranch && thread && workerPanel ? (
+        <div
+          data-worker-action-panel={workerPanel}
+          className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border-seam/70 bg-surface-raised px-6 py-2.5"
+        >
+          {workerPanel === "steer" ? (
+            <>
+              <input
+                type="text"
+                aria-label="Steering message"
+                value={steerDraft}
+                onChange={(e) => setSteerDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void handleSteerSubmit();
+                  } else if (e.key === "Escape") {
+                    setWorkerPanel(null);
+                  }
+                }}
+                placeholder="Send a course correction to this worker…"
+                className="h-7 min-w-[200px] flex-1 rounded-md border border-border bg-background px-2.5 text-xs text-foreground placeholder:text-subtle-foreground focus:border-input focus:outline-none"
+              />
+              <Button
+                size="xs"
+                disabled={!steerDraft.trim() || actionBusy === "steer"}
+                onClick={() => void handleSteerSubmit()}
+              >
+                {actionBusy === "steer" ? "Sending…" : "Send"}
+              </Button>
+              <Button size="xs" variant="ghost" onClick={() => setWorkerPanel(null)}>
+                Cancel
+              </Button>
+            </>
+          ) : workerPanel === "land" ? (
+            <>
+              <input
+                type="text"
+                aria-label="Land summary"
+                value={landSummary}
+                onChange={(e) => setLandSummary(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void handleLandSubmit();
+                  } else if (e.key === "Escape") {
+                    setWorkerPanel(null);
+                  }
+                }}
+                placeholder={thread.goal || thread.title}
+                className="h-7 min-w-[180px] flex-1 rounded-md border border-border bg-background px-2.5 text-xs text-foreground placeholder:text-subtle-foreground focus:border-input focus:outline-none"
+              />
+              <select
+                aria-label="Merge strategy"
+                value={landMerge}
+                onChange={(e) => setLandMerge(e.target.value as MergeMode)}
+                className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground focus:border-input focus:outline-none"
+              >
+                <option value="ff-only">Fast-forward</option>
+                <option value="squash">Squash</option>
+                <option value="none">Archive only</option>
+              </select>
+              <Button
+                size="xs"
+                disabled={actionBusy === "land" || !panelRevision}
+                onClick={() => void handleLandSubmit()}
+              >
+                {actionBusy === "land" ? "Landing…" : "Confirm land"}
+              </Button>
+              <Button size="xs" variant="ghost" onClick={() => setWorkerPanel(null)}>
+                Cancel
+              </Button>
+            </>
+          ) : (
+            <>
+              <input
+                type="text"
+                aria-label="Discard reason"
+                value={discardReason}
+                onChange={(e) => setDiscardReason(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void handleDiscardSubmit();
+                  } else if (e.key === "Escape") {
+                    setWorkerPanel(null);
+                  }
+                }}
+                placeholder="Reason (optional)"
+                className="h-7 min-w-[180px] flex-1 rounded-md border border-border bg-background px-2.5 text-xs text-foreground placeholder:text-subtle-foreground focus:border-input focus:outline-none"
+              />
+              <Button
+                size="xs"
+                variant="destructive"
+                disabled={actionBusy === "discard" || !panelRevision}
+                onClick={() => void handleDiscardSubmit()}
+              >
+                {actionBusy === "discard" ? "Discarding…" : "Confirm discard"}
+              </Button>
+              <Button size="xs" variant="ghost" onClick={() => setWorkerPanel(null)}>
+                Cancel
+              </Button>
+            </>
+          )}
+        </div>
+      ) : null}
 
       {/* Live transcript */}
       <div

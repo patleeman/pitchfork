@@ -101,6 +101,7 @@ import { countVisualDirectiveOccurrences } from "../lib/visual-directive";
 import { formatShortWikiName, resolveWikiCullApproval, stripCullBatchIds } from "../lib/wiki-cull";
 import { StatusDot } from "../ui";
 import { DiffBox } from "./DiffBox";
+import { EmptyLedgerWelcome } from "./EmptyLedgerWelcome";
 import { InlineFindBar } from "./transcript/InlineFindBar";
 import { LiveTurnRow } from "./transcript/LiveTurnRow";
 import { SelectionQuoteToolbar, useSelectionQuote } from "./transcript/SelectionQuoteToolbar";
@@ -2438,6 +2439,9 @@ export function Transcript() {
   const dayPillTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const suppressDayPillUntilRef = useRef(0);
 
+  const connMode = useStore(data, (s) => s.mode);
+  const connHydrated = useStore(data, (s) => s.hydrated);
+  const connError = useStore(data, (s) => s.connError);
   const ledger = useStore(data, (s) => s.ledger);
   const ledgerTags = useStore(data, (s) => s.ledgerTags);
   const lastSeenSeq = useStore(data, (s) => s.lastSeenSeq);
@@ -3349,6 +3353,15 @@ export function Transcript() {
 
   const visibleItems = endIdx >= startIdx ? displayItems.slice(startIdx, endIdx + 1) : [];
   const dayPillVisible = dayPillScrolling || dayPillHovered || dayPickerOpen;
+  const showEmptyWelcome =
+    connMode === "live" &&
+    connHydrated &&
+    !connError &&
+    !branchId &&
+    ledger.length === 0 &&
+    displayItems.length === 0 &&
+    activeTurnIds.length === 0 &&
+    topicFilters.length === 0;
 
   return (
     <>
@@ -3446,7 +3459,12 @@ export function Transcript() {
             // recalculations when cards or tool sections expand.
             style={{ overflowAnchor: "none" }}
           >
-            <div className="mx-auto flex w-full max-w-3xl flex-col pb-20">
+            <div
+              className={cn(
+                "mx-auto flex w-full max-w-3xl flex-col",
+                showEmptyWelcome ? "min-h-full pb-8" : "pb-20",
+              )}
+            >
               {!branchId && hasMoreHistory && (
                 <div className="mb-3 flex justify-center">
                   <Button variant="outline" size="sm" onClick={() => void loadOlderHistory()}>
@@ -3460,6 +3478,8 @@ export function Transcript() {
                   Loading branch events…
                 </div>
               )}
+
+              {showEmptyWelcome && <EmptyLedgerWelcome />}
 
               {topPad > 0 && <div style={{ height: topPad }} aria-hidden="true" />}
 

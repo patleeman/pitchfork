@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { applyAttentionEvent } from "../attention";
 import { isTauri } from "../transport";
-import type { ServerEvent, StatusSnapshot } from "../types";
+import type { AttentionItem, ServerEvent, StatusSnapshot } from "../types";
 import { handleDesktopBundleUpdated } from "../ui-bundle";
 import {
   refreshExtensions,
@@ -24,6 +24,92 @@ import {
   turnsStore,
   ui,
 } from "./state";
+
+export type AttentionNotificationSink = (payload: {
+  title: string;
+  body: string;
+  tag: string;
+}) => void | Promise<void>;
+
+let customAttentionSink: AttentionNotificationSink | null = null;
+
+/** Overrides the OS notification sink in unit tests (pass `null` to restore Tauri invoke). */
+export function setAttentionNotificationSink(sink: AttentionNotificationSink | null): void {
+  customAttentionSink = sink;
+}
+
+const notifiedAttentionIds = new Set<string>();
+let attentionWatermarkMs = 0;
+
+function parseTimestampMs(raw: string | undefined): number {
+  if (!raw) return 0;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+/**
+ * Records attention IDs and advances the high-water creation timestamp so
+ * reconnect backlog replays never re-fire OS notifications even after many items.
+ */
+export function seedNotifiedAttentionIds(
+  ids: readonly string[],
+  createdAts: readonly (string | undefined)[] = [],
+): void {
+  for (const id of ids) {
+    if (id) notifiedAttentionIds.add(id);
+  }
+  for (const ts of createdAts) {
+    const ms = parseTimestampMs(ts);
+    if (ms > attentionWatermarkMs) attentionWatermarkMs = ms;
+  }
+}
+
+/** Clears notified attention IDs and watermark (called on server switch). */
+export function resetNotifiedAttentionIds(): void {
+  notifiedAttentionIds.clear();
+  attentionWatermarkMs = 0;
+}
+
+/** Returns true when a newly created attention item warrants a native OS notification. */
+export function shouldNotifyAttentionItem(
+  item: Pick<AttentionItem, "id" | "kind" | "status" | "urgent"> & { createdAt?: string },
+  unfocused: boolean,
+  alreadyNotified: boolean,
+  watermarkMs = 0,
+): boolean {
+  if (!unfocused || alreadyNotified || !item.id) return false;
+  if (item.status !== "open") return false;
+  const itemMs = parseTimestampMs(item.createdAt);
+  if (watermarkMs > 0 && itemMs > 0 && itemMs < watermarkMs) return false;
+  if (item.kind === "approval" || item.kind === "secret") return true;
+  return item.kind === "decision" && item.urgent === true;
+}
+
+/** Formats title/body/tag for an urgent attention OS notification. */
+export function formatAttentionNotification(item: AttentionItem): {
+  title: string;
+  body: string;
+  tag: string;
+} {
+  const prefix =
+    item.kind === "approval"
+      ? "Approval needed"
+      : item.kind === "secret"
+        ? "Secret requested"
+        : "Decision needed";
+  return {
+    title: `${prefix}: ${item.title}`,
+    body: (item.body ?? "").trim() || "Open Pitchfork to respond.",
+    tag: `attention:${item.id}`,
+  };
+}
+
+function isWindowUnfocused(): boolean {
+  return (
+    typeof document !== "undefined" &&
+    (!document.hasFocus() || document.visibilityState === "hidden")
+  );
+}
 
 const pendingText = new Map<string, string>();
 const pendingThinking = new Map<string, string>();
@@ -444,6 +530,29 @@ export function handleEvent(event: ServerEvent): void {
     case "attention_resolved": {
       connRef.attentionMutationEpoch += 1;
       data.set((s) => ({ attention: applyAttentionEvent(s.attention, event) }));
+      if (event.type === "attention_created") {
+        const already = notifiedAttentionIds.has(event.item.id);
+        const shouldNotify = shouldNotifyAttentionItem(
+          event.item,
+          isWindowUnfocused(),
+          already,
+          attentionWatermarkMs,
+        );
+        if (shouldNotify && (customAttentionSink !== null || isTauri())) {
+          seedNotifiedAttentionIds([event.item.id], [event.item.createdAt]);
+          const payload = formatAttentionNotification(event.item);
+          if (customAttentionSink) {
+            void customAttentionSink(payload);
+          } else {
+            void invoke("send_desktop_notification", payload).catch((err) => {
+              console.debug("send_desktop_notification failed:", err);
+            });
+          }
+        } else if (event.item.status === "open") {
+          // Track IDs observed while focused or older than watermark so replay never fires stale.
+          seedNotifiedAttentionIds([event.item.id], [event.item.createdAt]);
+        }
+      }
       if (
         (event.type === "attention_resolved" || event.item.status !== "open") &&
         ui.get().attentionDiscuss?.id === event.item.id

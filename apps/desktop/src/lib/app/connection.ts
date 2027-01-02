@@ -1,9 +1,11 @@
+import { invoke } from "@tauri-apps/api/core";
 import { FkdClient, FkdError, isMissingRoute } from "../api";
 import type { TourBackendControls } from "../demo";
 import { isEmbedRequest, type TourScenario, wantsDemoMode } from "../embed";
 import {
   addRecentHost,
   hydratePrefsToken,
+  LOOPBACK_URL,
   type Prefs,
   saveConnectionSecrets,
   savePrefs,
@@ -11,6 +13,7 @@ import {
 import { resetAttentionState } from "../presence";
 import {
   deleteServerToken,
+  LOCAL_SERVER_ID,
   loadServerToken,
   removeServerProfile,
   type SavedServerProfile,
@@ -22,7 +25,7 @@ import {
 } from "../servers";
 import { deriveStatusBoard } from "../status-board";
 import { createTourPlayer, type TourPlayer, type TourPlayerState } from "../tour-player";
-import { createAutoTransport } from "../transport";
+import { createAutoTransport, isTauri } from "../transport";
 import type { ServerEvent, StatusBoardResponse } from "../types";
 import { syncDesktopBundleFromServer } from "../ui-bundle";
 import { setCachedDesigns, setCachedPages } from "./caches";
@@ -48,6 +51,8 @@ import {
   clearPendingDeltas,
   contextFromStatus,
   handleEvent,
+  resetNotifiedAttentionIds,
+  seedNotifiedAttentionIds,
   turnsFromStatus,
 } from "./turns-deltas";
 
@@ -151,6 +156,8 @@ export function resetServerScopedState(nextBaseUrl: string): void {
   activeTourPlayer = null;
   activeTourBackend = null;
   stopConnection();
+  resetNotifiedAttentionIds();
+  modelsInFlight.clear();
   // Immediately swap out the previous server's client so no request issued before
   // connect() resolves can ever hit Server A with Server A's token.
   setClient(
@@ -166,6 +173,7 @@ export function resetServerScopedState(nextBaseUrl: string): void {
   data.set((s) => ({
     mode: "connecting",
     autoDemo: false,
+    hydrated: false,
     connError: "",
     wsState: "connecting",
     latencyMs: null,
@@ -188,6 +196,8 @@ export function resetServerScopedState(nextBaseUrl: string): void {
     attention: [],
     providers: [],
     models: {},
+    modelsLoaded: {},
+    modelsError: {},
     autoAdvance: true,
     topics: [],
     installedSkills: [],
@@ -231,6 +241,82 @@ function notifyBundleSyncError(message: string) {
   notify(`UI update sync failed: ${compact}`, "error");
 }
 
+async function discoverLocalDaemonUrl(defaultUrl: string): Promise<string> {
+  if (!isTauri()) return defaultUrl;
+  if (prefs.activeServerId !== LOCAL_SERVER_ID || defaultUrl !== LOOPBACK_URL) return defaultUrl;
+  try {
+    const discovered = await invoke<string | null>("discover_local_daemon_url");
+    if (typeof discovered === "string" && discovered.trim()) {
+      const validated = validateServerUrl(discovered);
+      if (validated) return validated;
+    }
+  } catch {
+    // Non-fatal: fall back to the default loopback URL.
+  }
+  return defaultUrl;
+}
+
+export async function resolveTokenForTarget(
+  rawTargetUrl: string,
+  targetUrl: string,
+  explicitToken: string | undefined,
+  options: {
+    prefsToken?: string;
+    savedServers?: readonly SavedServerProfile[];
+    loadToken?: (id: string, url: string) => Promise<string>;
+  } = {},
+): Promise<string> {
+  const rawOrigin = validateServerUrl(rawTargetUrl);
+  const targetOrigin = validateServerUrl(targetUrl);
+  // Same origin as configured target: safe to use explicit token or already-hydrated prefs token.
+  if (rawOrigin && targetOrigin && rawOrigin === targetOrigin) {
+    return explicitToken ?? options.prefsToken ?? prefs.token;
+  }
+  // Discovered a different local port/origin: never forward a token from another origin.
+  const profiles = options.savedServers ?? prefs.savedServers;
+  const matchingProfile = targetOrigin
+    ? profiles.find((p) => validateServerUrl(p.url) === targetOrigin)
+    : undefined;
+  if (matchingProfile) {
+    const loader = options.loadToken ?? loadServerToken;
+    return loader(matchingProfile.id, matchingProfile.url);
+  }
+  return "";
+}
+
+/**
+ * Returns true only when an auth error (401/403) should transition to `"live"`
+ * auth-error state. Unverified discovered endpoints MUST stay `"disconnected"`.
+ */
+export function shouldEnterLiveOnAuthError(opts: {
+  discoveredDifferentOrigin: boolean;
+  verifiedDaemon: boolean;
+}): boolean {
+  return !opts.discoveredDifferentOrigin || opts.verifiedDaemon;
+}
+
+/** Confirms a discovered local port actually speaks Pitchfork's status API. */
+async function verifyPitchforkDaemon(candidate: FkdClient): Promise<boolean> {
+  const status = await candidate.status();
+  return (
+    typeof status?.latestSeq === "number" &&
+    typeof status?.wikiCommit === "string" &&
+    Array.isArray(status?.providers)
+  );
+}
+
+/** Explicitly enters demo mode when the user chooses "Explore demo instead". */
+export async function enterDemoMode(): Promise<void> {
+  connRef.connectGeneration += 1;
+  stopConnection();
+  await startDemo(false, "");
+}
+
+/** Retries connecting to the configured daemon (re-running local daemon.json discovery if local). */
+export async function retryConnection(): Promise<void> {
+  await connect();
+}
+
 export async function connect(
   url?: string,
   token?: string,
@@ -251,23 +337,39 @@ export async function connect(
       data.set((s) => ({ secretsRev: s.secretsRev + 1 }));
     }
   }
-  const targetUrl = url ?? prefs.serverUrl;
-  const targetToken = token ?? prefs.token;
+  const rawTargetUrl = url ?? prefs.serverUrl;
+  const targetUrl =
+    !forceDemo && url === undefined ? await discoverLocalDaemonUrl(rawTargetUrl) : rawTargetUrl;
+  if (generation !== connRef.connectGeneration) return;
+  const discoveredDifferentOrigin =
+    validateServerUrl(targetUrl) !== validateServerUrl(rawTargetUrl);
+  const targetToken = await resolveTokenForTarget(rawTargetUrl, targetUrl, token);
+  if (generation !== connRef.connectGeneration) return;
   if (forceDemo) return startDemo(false, "");
-  data.set({ mode: "connecting", baseUrl: targetUrl, host: "", connError: "" });
+  data.set({ mode: "connecting", hydrated: false, baseUrl: targetUrl, host: "", connError: "" });
   const candidate = new FkdClient({
     baseUrl: targetUrl,
     token: targetToken,
     transport: createAutoTransport(),
   });
+  let verifiedDaemon = !discoveredDifferentOrigin;
   try {
     const health = await candidate.health();
     if (generation !== connRef.connectGeneration) return;
+    if (discoveredDifferentOrigin) {
+      const isPitchfork = await verifyPitchforkDaemon(candidate);
+      if (generation !== connRef.connectGeneration) return;
+      if (!isPitchfork) {
+        throw new Error(`Endpoint at ${targetUrl} did not match a Pitchfork daemon.`);
+      }
+      verifiedDaemon = true;
+    }
     setClient(candidate);
     turnsStore.set({ turns: {} });
     data.set({
       mode: "live",
       autoDemo: false,
+      hydrated: false,
       host: candidate.host,
       latencyMs: health.latencyMs,
       latestSeq: health.latestSeq,
@@ -296,12 +398,17 @@ export async function connect(
     startHealthTimer(generation);
   } catch (error) {
     if (generation !== connRef.connectGeneration) return;
-    // Never silently swallow auth errors into demo mode.
-    if (error instanceof FkdError && (error.status === 401 || error.status === 403)) {
+    // Only enter `"live"` on 401/403 when the endpoint origin matches or is a verified Pitchfork daemon.
+    if (
+      error instanceof FkdError &&
+      (error.status === 401 || error.status === 403) &&
+      shouldEnterLiveOnAuthError({ discoveredDifferentOrigin, verifiedDaemon })
+    ) {
       setClient(candidate);
       data.set({
         mode: "live",
         autoDemo: false,
+        hydrated: false,
         host: candidate.host,
         baseUrl: candidate.baseUrl,
         wsState: "closed",
@@ -310,23 +417,60 @@ export async function connect(
       notify("Authentication failed — check bearer token in Settings", "error");
       return;
     }
-    await startDemo(true, errorText(error));
-    // Keep probing the daemon quietly; switch to live the moment it answers.
+    // Never silently dump first-time users into fake demo data.
+    setClient(candidate);
+    data.set({
+      mode: "disconnected",
+      autoDemo: false,
+      hydrated: false,
+      host: candidate.host,
+      baseUrl: candidate.baseUrl,
+      wsState: "closed",
+      latencyMs: null,
+      connError: errorText(error),
+    });
+    // Always probe against the configured base target so a restarted fkd on a new port re-discovers cleanly.
     connRef.retryTimer = setTimeout(
-      () => void probeAndSwitch(targetUrl, targetToken, generation),
+      () => void probeAndSwitch(rawTargetUrl, token, generation),
       6000,
     );
   }
 }
 
-async function probeAndSwitch(url: string, token: string, generation: number) {
+async function probeAndSwitch(
+  baseUrl: string,
+  explicitToken: string | undefined,
+  generation: number,
+) {
   if (generation !== connRef.connectGeneration) return;
-  const candidate = new FkdClient({ baseUrl: url, token, transport: createAutoTransport() });
+  const candidateUrl =
+    prefs.activeServerId === LOCAL_SERVER_ID && baseUrl === LOOPBACK_URL
+      ? await discoverLocalDaemonUrl(baseUrl)
+      : baseUrl;
+  if (generation !== connRef.connectGeneration) return;
+  const discoveredDifferentOrigin = validateServerUrl(candidateUrl) !== validateServerUrl(baseUrl);
+  const candidateToken = await resolveTokenForTarget(baseUrl, candidateUrl, explicitToken);
+  if (generation !== connRef.connectGeneration) return;
+  const candidate = new FkdClient({
+    baseUrl: candidateUrl,
+    token: candidateToken,
+    transport: createAutoTransport(),
+  });
   try {
     await candidate.health(2500);
-    if (generation === connRef.connectGeneration) await connect(url, token);
+    if (generation !== connRef.connectGeneration) return;
+    if (discoveredDifferentOrigin) {
+      const isPitchfork = await verifyPitchforkDaemon(candidate);
+      if (generation !== connRef.connectGeneration) return;
+      if (!isPitchfork) throw new Error("Not a Pitchfork daemon");
+    }
+    await connect(candidateUrl, candidateToken);
   } catch {
-    connRef.retryTimer = setTimeout(() => void probeAndSwitch(url, token, generation), 8000);
+    if (generation !== connRef.connectGeneration) return;
+    connRef.retryTimer = setTimeout(
+      () => void probeAndSwitch(baseUrl, explicitToken, generation),
+      8000,
+    );
   }
 }
 
@@ -603,6 +747,7 @@ async function hydrate(generation = connRef.connectGeneration) {
     };
     return {
       status: snapshot.status,
+      hydrated: true,
       latestSeq: snapshot.ledger.latestSeq,
       wikiCommit: snapshot.status.wikiCommit,
       ledger: entries,
@@ -700,6 +845,11 @@ export async function refreshAttention(generation = connRef.connectGeneration) {
     }
     const incoming = Array.isArray(snap?.items) ? snap.items : [];
     const nextOpen = incoming.filter((i) => i.status === "open");
+    // Seed already-existing open attention items & watermark so reconnect replay never duplicates OS notifications.
+    seedNotifiedAttentionIds(
+      nextOpen.map((i) => i.id),
+      nextOpen.map((i) => i.createdAt),
+    );
     data.set({ attention: nextOpen });
     const discuss = ui.get().attentionDiscuss;
     if (discuss && !nextOpen.some((i) => i.id === discuss.id)) {
@@ -720,27 +870,72 @@ export function scheduleAttentionRefresh() {
   }, 250);
 }
 
+const modelsInFlight = new Set<string>();
+
 export async function refreshProviders(generation = connRef.connectGeneration) {
   try {
     const providers = await api().providers();
     if (generation !== connRef.connectGeneration) return;
     data.set({ providers });
     const active = data.get().status?.activeMainSegment?.provider;
-    if (active) void loadModels(active, generation);
+    if (active) void loadModels(active, generation, { force: true });
   } catch {
     // keep previous
   }
 }
 
-export async function loadModels(provider: string, generation = connRef.connectGeneration) {
-  if (data.get().models[provider]) return;
+export async function loadModels(
+  provider: string,
+  generation = connRef.connectGeneration,
+  opts?: { force?: boolean },
+) {
+  if (!provider) return;
+  const state = data.get();
+  const cached = state.models[provider];
+  // Never permanently lock a provider into an empty `[]` cache: real providers
+  // (e.g. opencode, antigravity) can return `[]` on transient failures.
+  if (!opts?.force && cached && cached.length > 0) {
+    return;
+  }
+  const flightKey = `${generation}:${provider}`;
+  if (modelsInFlight.has(flightKey)) return;
+  modelsInFlight.add(flightKey);
   try {
     const models = await api().models(provider);
     if (generation !== connRef.connectGeneration) return;
-    data.set((s) => ({ models: { ...s.models, [provider]: models } }));
-  } catch {
+    data.set((s) => {
+      const nextError = { ...s.modelsError };
+      delete nextError[provider];
+      const nextLoaded = { ...s.modelsLoaded };
+      if (models.length > 0) {
+        nextLoaded[provider] = true;
+      } else {
+        delete nextLoaded[provider];
+      }
+      return {
+        models: { ...s.models, [provider]: models },
+        modelsLoaded: nextLoaded,
+        modelsError: nextError,
+      };
+    });
+  } catch (err) {
     if (generation !== connRef.connectGeneration) return;
-    data.set((s) => ({ models: { ...s.models, [provider]: [] } }));
+    data.set((s) => {
+      const nextModels = { ...s.models };
+      // Drop any empty placeholder so the next picker open / provider select retries cleanly.
+      if (!nextModels[provider] || nextModels[provider].length === 0) {
+        delete nextModels[provider];
+      }
+      const nextLoaded = { ...s.modelsLoaded };
+      delete nextLoaded[provider];
+      return {
+        models: nextModels,
+        modelsLoaded: nextLoaded,
+        modelsError: { ...s.modelsError, [provider]: errorText(err) },
+      };
+    });
+  } finally {
+    modelsInFlight.delete(flightKey);
   }
 }
 

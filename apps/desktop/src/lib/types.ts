@@ -444,6 +444,7 @@ export interface PairingInfo {
 
 export interface ProviderStatus {
   id: string;
+  displayName?: string;
   enabled?: boolean;
   defaultModel?: string;
   loginCommand?: string;

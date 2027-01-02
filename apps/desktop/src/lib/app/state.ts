@@ -63,7 +63,7 @@ export interface Notice {
   tone: "info" | "error";
 }
 
-export type ConnMode = "connecting" | "live" | "demo";
+export type ConnMode = "connecting" | "live" | "demo" | "disconnected";
 
 export interface OptimisticApprovalState {
   decisionLabel: string;
@@ -73,6 +73,8 @@ export interface OptimisticApprovalState {
 export interface DataState {
   mode: ConnMode;
   autoDemo: boolean;
+  /** True after the initial snapshot hydration succeeds for the current connection. */
+  hydrated: boolean;
   connError: string;
   wsState: "open" | "connecting" | "closed";
   latencyMs: number | null;
@@ -97,6 +99,10 @@ export interface DataState {
   attention: AttentionItem[];
   providers: ProviderStatus[];
   models: Record<string, ModelInfo[]>;
+  /** Tracks providers whose model fetch succeeded (even if the returned list was empty). */
+  modelsLoaded: Record<string, boolean>;
+  /** Transient model-fetch error per provider; cleared on next retry or success. */
+  modelsError: Record<string, string>;
   autoAdvance: boolean;
   topics: Topic[];
   installedSkills: InstalledSkill[];
@@ -215,6 +221,7 @@ export const turnsStore = createStore<TurnsState>({
 export const data = createStore<DataState>({
   mode: "connecting",
   autoDemo: false,
+  hydrated: false,
   connError: "",
   wsState: "connecting",
   latencyMs: null,
@@ -237,6 +244,8 @@ export const data = createStore<DataState>({
   attention: [],
   providers: [],
   models: {},
+  modelsLoaded: {},
+  modelsError: {},
   autoAdvance: true,
   topics: [],
   installedSkills: [],

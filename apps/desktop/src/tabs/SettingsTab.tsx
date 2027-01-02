@@ -52,6 +52,11 @@ import {
 } from "../lib/dictation";
 import { isEmbedRequest } from "../lib/embed";
 import { LOOPBACK_URL } from "../lib/prefs";
+import {
+  defaultLoginCommand,
+  formatProviderLabel,
+  providerHealthBadge,
+} from "../lib/provider-format";
 import { DEFAULT_EMOJI_ITEMS, MAX_EMOJI_REACTIONS, parseEmojiReactions } from "../lib/reactions";
 import { useStore } from "../lib/store";
 import { isTauri } from "../lib/transport";
@@ -138,64 +143,199 @@ function inferDecisionPreset(provider: string | undefined, endpoint: string): De
   return "custom";
 }
 
-function formatProviderName(id: string): string {
-  switch (id.toLowerCase()) {
-    case "opencode":
-      return "OpenCode";
-    case "antigravity":
-      return "Antigravity";
-    case "claude":
-      return "Claude";
-    case "codex":
-      return "Codex";
-    case "pi":
-      return "Pi";
-    default:
-      return id.charAt(0).toUpperCase() + id.slice(1);
-  }
+export interface SerializedProviderPatchResult {
+  applied: boolean;
+  ok: boolean;
+  settings?: Record<string, unknown>;
 }
 
-function defaultLoginCommand(provider: ProviderStatus): string {
-  if (provider.loginCommand) return provider.loginCommand;
-  const msg = provider.health.message ?? "";
-  const backtick = /`([^`]+)`/.exec(msg);
-  if (backtick?.[1]) return backtick[1];
-  switch (provider.id.toLowerCase()) {
-    case "antigravity":
-      return "agy auth login";
-    case "claude":
-      return "claude login";
-    case "codex":
-      return "codex login";
-    case "opencode":
-      return "opencode providers login";
-    case "pi":
-      return "pi login";
-    default:
-      return `${provider.id} login`;
-  }
+/**
+ * Serializes per-provider settings PATCH calls through a queue, merging each
+ * patch against the latest settings snapshot at send time and discarding stale
+ * out-of-order responses whose sequence is older than the latest commit.
+ */
+export function createSerializedProviderSaver(deps: {
+  getLatestSettings: () => Record<string, unknown> | null;
+  applySettings: (settings: Record<string, unknown>) => void;
+  patchSettings: (patch: {
+    providers: Record<string, Record<string, unknown>>;
+  }) => Promise<{ settings: Record<string, unknown> } | undefined>;
+}) {
+  let queue: Promise<void> = Promise.resolve();
+  let lastCommittedSettings: Record<string, unknown> | null = null;
+  let pendingCount = 0;
+  const latestSeqByProvider = new Map<string, number>();
+
+  return {
+    getLatestSeq(providerId: string): number {
+      return latestSeqByProvider.get(providerId) ?? 0;
+    },
+    enqueue(
+      providerId: string,
+      patch: { enabled?: boolean; defaultModel?: string },
+    ): Promise<SerializedProviderPatchResult> {
+      const seq = (latestSeqByProvider.get(providerId) ?? 0) + 1;
+      latestSeqByProvider.set(providerId, seq);
+      pendingCount += 1;
+
+      const run = async (): Promise<SerializedProviderPatchResult> => {
+        try {
+          // Merge external settings with the latest committed queued snapshot only while
+          // back-to-back queued writes are draining, never overriding a later external refresh.
+          const externalProviders =
+            (deps.getLatestSettings()?.providers as
+              | Record<string, Record<string, unknown>>
+              | undefined) ?? {};
+          const committedProviders =
+            (lastCommittedSettings?.providers as
+              | Record<string, Record<string, unknown>>
+              | undefined) ?? {};
+          const latestProviders: Record<string, Record<string, unknown>> = {
+            ...externalProviders,
+            ...committedProviders,
+          };
+          const existing = latestProviders[providerId] ?? {};
+          const nextProviders = {
+            ...latestProviders,
+            [providerId]: { ...existing, ...patch },
+          };
+          const out = await deps.patchSettings({ providers: nextProviders });
+          if (!out) {
+            return { applied: false, ok: false };
+          }
+          // Always record the committed server snapshot for subsequent queued merges.
+          lastCommittedSettings = out.settings;
+          // Guard against applying stale UI callbacks when a newer write is queued for this provider.
+          if (seq < (latestSeqByProvider.get(providerId) ?? 0)) {
+            return { applied: false, ok: true, settings: out.settings };
+          }
+          deps.applySettings(out.settings);
+          return { applied: true, ok: true, settings: out.settings };
+        } finally {
+          pendingCount -= 1;
+          if (pendingCount === 0) {
+            lastCommittedSettings = null;
+          }
+        }
+      };
+
+      const resultPromise = queue.then(run, run);
+      queue = resultPromise.then(
+        () => undefined,
+        () => undefined,
+      );
+      return resultPromise;
+    },
+  };
 }
 
-function providerHealthBadge(
-  provider: ProviderStatus,
-  enabled: boolean,
-): { label: string; variant: "default" | "muted" | "attention" | "destructive" } {
-  if (!enabled) return { label: "Disabled", variant: "muted" };
-  const status = (provider.health.status ?? "").toLowerCase();
-  const msg = (provider.health.message ?? "").toLowerCase();
-  if (
-    provider.health.authenticated === false ||
-    status === "needs_auth" ||
-    status === "unauthenticated" ||
-    status === "unconfigured" ||
-    /login|auth|api key|configure/i.test(msg)
-  ) {
-    return { label: "Needs login", variant: "attention" };
-  }
-  if (status === "ok" || status === "ready" || status === "healthy") {
-    return { label: "Ready", variant: "default" };
-  }
-  return { label: "Unavailable", variant: "destructive" };
+export function createProviderModelDraftController(initialValue: string) {
+  let draft = initialValue;
+  let lastCommitted = initialValue;
+  let inFlightValue: string | null = null;
+  let commitSeq = 0;
+
+  return {
+    getDraft: () => draft,
+    getLastCommitted: () => lastCommitted,
+    isDirty: () => draft !== lastCommitted,
+    isInFlight: () => inFlightValue !== null,
+    setDraft(next: string) {
+      draft = next;
+    },
+    /** Syncs incoming prop value ONLY when the user has no dirty or in-flight edit. */
+    syncExternalValue(next: string): boolean {
+      if (draft !== lastCommitted || inFlightValue !== null) {
+        return false;
+      }
+      draft = next;
+      lastCommitted = next;
+      return true;
+    },
+    async commit(save: (val: string) => Promise<boolean>): Promise<boolean> {
+      const target = draft;
+      if (target === lastCommitted) return false;
+      const mySeq = ++commitSeq;
+      inFlightValue = target;
+      let ok = false;
+      try {
+        ok = await save(target);
+      } finally {
+        if (mySeq === commitSeq) {
+          inFlightValue = null;
+        }
+      }
+      if (ok && mySeq === commitSeq) {
+        lastCommitted = target;
+      }
+      return ok;
+    },
+  };
+}
+
+function ProviderDefaultModelInput({
+  providerId,
+  value,
+  onCommit,
+}: {
+  providerId: string;
+  value: string;
+  onCommit: (nextValue: string) => Promise<boolean>;
+}) {
+  const [draft, setDraft] = useState(value);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const ctrlRef = useRef<ReturnType<typeof createProviderModelDraftController> | null>(null);
+  if (!ctrlRef.current) ctrlRef.current = createProviderModelDraftController(value);
+
+  useEffect(() => {
+    if (ctrlRef.current?.syncExternalValue(value)) {
+      setDraft(value);
+    }
+  }, [value]);
+
+  const clearPending = useCallback(() => {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
+  const flush = useCallback(() => {
+    clearPending();
+    const ctrl = ctrlRef.current;
+    if (!ctrl || !ctrl.isDirty()) return;
+    void ctrl.commit(onCommit);
+  }, [clearPending, onCommit]);
+
+  useEffect(() => () => clearPending(), [clearPending]);
+
+  return (
+    <input
+      aria-label={`${formatProviderLabel(providerId)} default model`}
+      className="h-7 min-w-[180px] flex-1 rounded-md border border-border bg-surface-raised px-2 font-mono text-xs text-foreground placeholder:text-subtle-foreground focus:border-input focus:outline-none"
+      placeholder="Provider default"
+      value={draft}
+      onChange={(e) => {
+        const next = e.target.value;
+        ctrlRef.current?.setDraft(next);
+        setDraft(next);
+        clearPending();
+        timerRef.current = setTimeout(() => {
+          timerRef.current = null;
+          const ctrl = ctrlRef.current;
+          if (!ctrl || !ctrl.isDirty()) return;
+          void ctrl.commit(onCommit);
+        }, 350);
+      }}
+      onBlur={flush}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          flush();
+        }
+      }}
+    />
+  );
 }
 
 /** Strips JSONC line & block comments plus trailing commas for client-side live validation. */
@@ -765,6 +905,7 @@ export function SettingsTab(_props: TabProps) {
   const scrollContentRef = useRef<HTMLDivElement>(null);
   const appearanceRef = useRef<HTMLDivElement>(null);
   const connectionRef = useRef<HTMLDivElement>(null);
+  const providersRef = useRef<HTMLDivElement>(null);
   const scrollSettlerRef = useRef<(() => void) | null>(null);
 
   useEffect(
@@ -876,7 +1017,8 @@ export function SettingsTab(_props: TabProps) {
     (typeof settings?.defaultProvider === "string" && settings.defaultProvider) ||
       initial.defaultProvider ||
       status?.defaultProvider ||
-      "antigravity",
+      providers[0]?.id ||
+      "",
   );
   const [defModel, setDefModel] = useState(
     (typeof settings?.defaultModel === "string" && settings.defaultModel) ||
@@ -899,7 +1041,9 @@ export function SettingsTab(_props: TabProps) {
         ? appearanceRef.current
         : settingsSection === "connection"
           ? connectionRef.current
-          : null;
+          : settingsSection === "providers"
+            ? providersRef.current
+            : null;
     if (!target) return;
     ui.set({ settingsSection: null });
     scrollSettlerRef.current?.();
@@ -1289,24 +1433,28 @@ export function SettingsTab(_props: TabProps) {
     }
   };
 
+  const providerSaverRef = useRef<ReturnType<typeof createSerializedProviderSaver> | null>(null);
+  if (!providerSaverRef.current) {
+    providerSaverRef.current = createSerializedProviderSaver({
+      getLatestSettings: () => data.get().settings,
+      applySettings: (nextSettings) => data.set({ settings: nextSettings }),
+      patchSettings: (patch) => attempt("Update provider failed", () => api().patchSettings(patch)),
+    });
+  }
+
   const updateProviderSetting = async (
     providerId: string,
     patch: { enabled?: boolean; defaultModel?: string },
-  ) => {
-    const existing = providersConfig[providerId] ?? {};
-    const nextProviders = {
-      ...providersConfig,
-      [providerId]: { ...existing, ...patch },
-    };
-    const out = await attempt(`Update ${providerId} failed`, () =>
-      api().patchSettings({ providers: nextProviders }),
-    );
-    if (out) {
-      data.set({ settings: out.settings });
+  ): Promise<boolean> => {
+    const saver = providerSaverRef.current;
+    if (!saver) return false;
+    const res = await saver.enqueue(providerId, patch);
+    if (res.ok && res.applied) {
       void loadRawSettings();
       void refreshProviders();
       notify(`Updated ${providerId}`);
     }
+    return res.ok;
   };
 
   const copyCommand = async (cmd: string) => {
@@ -1431,11 +1579,13 @@ export function SettingsTab(_props: TabProps) {
                   value={defProvider}
                   onChange={(e) => void handleDefaultProviderChange(e.target.value)}
                 >
-                  {(providers.length ? providers : [{ id: defProvider }]).map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.id}
-                    </option>
-                  ))}
+                  {(providers.length ? providers : defProvider ? [{ id: defProvider }] : []).map(
+                    (p) => (
+                      <option key={p.id} value={p.id}>
+                        {formatProviderLabel(p.id, "displayName" in p ? p.displayName : undefined)}
+                      </option>
+                    ),
+                  )}
                 </select>
               </label>
 
@@ -2283,158 +2433,172 @@ export function SettingsTab(_props: TabProps) {
           </Surface>
 
           {/* 4. Providers */}
-          <Surface level="raised" bordered="all" radius="lg" padding="md">
-            <div className="mb-3 flex items-center justify-between gap-2">
-              <h3 className="text-sm font-medium text-foreground">Providers</h3>
-              <Button
-                variant="ghost"
-                size="xs"
-                onClick={() => void refreshProviders()}
-                title="Refresh provider status"
-              >
-                <RefreshCw className="size-3" />
-                <span>Refresh</span>
-              </Button>
-            </div>
+          <div ref={providersRef} className="scroll-mt-4">
+            <Surface level="raised" bordered="all" radius="lg" padding="md">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <h3 className="text-sm font-medium text-foreground">Providers</h3>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => void refreshProviders()}
+                  title="Refresh provider status"
+                >
+                  <RefreshCw className="size-3" />
+                  <span>Refresh</span>
+                </Button>
+              </div>
 
-            <div className="flex flex-col gap-2">
-              {providers.map((p) => {
-                const cfg = providersConfig[p.id];
-                const enabled =
-                  typeof cfg?.enabled === "boolean" ? cfg.enabled : (p.enabled ?? true);
-                const badge = providerHealthBadge(p, enabled);
-                const pModels = models[p.id] ?? [];
-                const overrideModel =
-                  typeof cfg?.defaultModel === "string" ? cfg.defaultModel : (p.defaultModel ?? "");
-                const loginCmd = defaultLoginCommand(p);
-                const showLogin = openLoginId === p.id || badge.label === "Needs login";
+              <div className="flex flex-col gap-2">
+                {providers.map((p) => {
+                  const cfg = providersConfig[p.id];
+                  const enabled =
+                    typeof cfg?.enabled === "boolean" ? cfg.enabled : (p.enabled ?? true);
+                  const badge = providerHealthBadge(p, enabled);
+                  const pModels = models[p.id] ?? [];
+                  const overrideModel =
+                    typeof cfg?.defaultModel === "string"
+                      ? cfg.defaultModel
+                      : (p.defaultModel ?? "");
+                  const loginCmd = defaultLoginCommand(p);
+                  const isNotInstalled = badge.label === "Not installed";
+                  const showLogin = openLoginId === p.id || badge.label === "Needs login";
+                  const providerLabel = formatProviderLabel(p.id, p.displayName);
 
-                return (
-                  <div
-                    key={p.id}
-                    className="rounded-md border border-border-seam bg-background p-3"
-                  >
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs font-semibold text-foreground">
-                        {formatProviderName(p.id)}
-                      </span>
-                      <Badge variant={badge.variant}>{badge.label}</Badge>
-                      {p.health.version && (
-                        <span className="font-mono text-[11px] text-subtle-foreground">
-                          v{p.health.version}
+                  return (
+                    <div
+                      key={p.id}
+                      className="rounded-md border border-border-seam bg-background p-3"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-semibold text-foreground">
+                          {providerLabel}
                         </span>
+                        <Badge variant={badge.variant}>{badge.label}</Badge>
+                        {p.health.version && (
+                          <span className="font-mono text-[11px] text-subtle-foreground">
+                            v{p.health.version}
+                          </span>
+                        )}
+
+                        <div className="ml-auto flex items-center gap-2">
+                          {!isNotInstalled && (
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              className="h-6 px-1.5 text-[11px]"
+                              onClick={() => setOpenLoginId((cur) => (cur === p.id ? null : p.id))}
+                            >
+                              <KeyRound className="size-3" />
+                              <span>Login / Auth</span>
+                            </Button>
+                          )}
+
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={enabled}
+                            aria-label={`Enable ${providerLabel}`}
+                            onClick={() => void updateProviderSetting(p.id, { enabled: !enabled })}
+                            className={cn(
+                              "relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors",
+                              enabled
+                                ? "border-foreground/30 bg-foreground"
+                                : "border-border bg-surface-recessed",
+                            )}
+                          >
+                            <span
+                              className={cn(
+                                "inline-block size-3.5 rounded-full transition-transform",
+                                enabled
+                                  ? "translate-x-4 bg-background"
+                                  : "translate-x-0.5 bg-muted-foreground",
+                              )}
+                            />
+                          </button>
+                        </div>
+                      </div>
+
+                      {enabled && (
+                        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                          <span className="text-[11px] text-muted-foreground">Default model</span>
+                          {pModels.length > 0 ? (
+                            <select
+                              className="h-7 min-w-[180px] flex-1 rounded-md border border-border bg-surface-raised px-2 text-xs text-foreground focus:border-input focus:outline-none"
+                              value={overrideModel}
+                              onChange={(e) =>
+                                void updateProviderSetting(p.id, { defaultModel: e.target.value })
+                              }
+                            >
+                              <option value="">Provider default</option>
+                              {pModels.map((m) => (
+                                <option key={m.id} value={m.id}>
+                                  {m.label || m.id}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <ProviderDefaultModelInput
+                              providerId={p.id}
+                              value={overrideModel}
+                              onCommit={(nextVal) =>
+                                updateProviderSetting(p.id, { defaultModel: nextVal })
+                              }
+                            />
+                          )}
+                        </div>
                       )}
 
-                      <div className="ml-auto flex items-center gap-2">
-                        <Button
-                          variant="ghost"
-                          size="xs"
-                          className="h-6 px-1.5 text-[11px]"
-                          onClick={() => setOpenLoginId((cur) => (cur === p.id ? null : p.id))}
-                        >
-                          <KeyRound className="size-3" />
-                          <span>Login / Auth</span>
-                        </Button>
-
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={enabled}
-                          aria-label={`Enable ${p.id}`}
-                          onClick={() => void updateProviderSetting(p.id, { enabled: !enabled })}
-                          className={cn(
-                            "relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors",
-                            enabled
-                              ? "border-foreground/30 bg-foreground"
-                              : "border-border bg-surface-recessed",
-                          )}
-                        >
-                          <span
-                            className={cn(
-                              "inline-block size-3.5 rounded-full transition-transform",
-                              enabled
-                                ? "translate-x-4 bg-background"
-                                : "translate-x-0.5 bg-muted-foreground",
-                            )}
-                          />
-                        </button>
-                      </div>
-                    </div>
-
-                    {enabled && (
-                      <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                        <span className="text-[11px] text-muted-foreground">Default model</span>
-                        {pModels.length > 0 ? (
-                          <select
-                            className="h-7 min-w-[180px] flex-1 rounded-md border border-border bg-surface-raised px-2 text-xs text-foreground focus:border-input focus:outline-none"
-                            value={overrideModel}
-                            onChange={(e) =>
-                              void updateProviderSetting(p.id, { defaultModel: e.target.value })
-                            }
-                          >
-                            <option value="">Provider default</option>
-                            {pModels.map((m) => (
-                              <option key={m.id} value={m.id}>
-                                {m.label || m.id}
-                              </option>
-                            ))}
-                          </select>
-                        ) : (
-                          <input
-                            className="h-7 min-w-[180px] flex-1 rounded-md border border-border bg-surface-raised px-2 font-mono text-xs text-foreground placeholder:text-subtle-foreground focus:border-input focus:outline-none"
-                            placeholder="Provider default"
-                            value={overrideModel}
-                            onChange={(e) =>
-                              void updateProviderSetting(p.id, { defaultModel: e.target.value })
-                            }
-                          />
-                        )}
-                      </div>
-                    )}
-
-                    {showLogin && (
-                      <div className="mt-2.5 flex items-center justify-between gap-2 rounded-md border border-border-seam bg-surface-recessed px-2.5 py-1.5">
-                        <div className="min-w-0 flex-1">
-                          {p.health.message && (
-                            <div className="mb-0.5 text-[11px] text-muted-foreground">
-                              {p.health.message}
-                            </div>
-                          )}
-                          <code className="block truncate font-mono text-[11px] text-foreground">
-                            {loginCmd}
-                          </code>
+                      {isNotInstalled && (
+                        <div className="mt-2.5 rounded-md border border-border-seam bg-surface-recessed px-2.5 py-2 text-[11px] leading-relaxed text-muted-foreground">
+                          {p.health.message?.trim() ||
+                            `Install the ${providerLabel} CLI on your PATH, then refresh provider status.`}
                         </div>
-                        <Button
-                          variant="outline"
-                          size="xs"
-                          className="h-6 shrink-0"
-                          onClick={() => void copyCommand(loginCmd)}
-                        >
-                          {copiedCmd === loginCmd ? (
-                            <>
-                              <Check className="size-3 text-success-foreground" />
-                              <span>Copied</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="size-3" />
-                              <span>Copy</span>
-                            </>
-                          )}
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+                      )}
 
-              {providers.length === 0 && (
-                <div className="text-xs text-subtle-foreground">
-                  No providers reported by fkd yet.
-                </div>
-              )}
-            </div>
-          </Surface>
+                      {!isNotInstalled && showLogin && (
+                        <div className="mt-2.5 flex items-center justify-between gap-2 rounded-md border border-border-seam bg-surface-recessed px-2.5 py-1.5">
+                          <div className="min-w-0 flex-1">
+                            {p.health.message && (
+                              <div className="mb-0.5 text-[11px] text-muted-foreground">
+                                {p.health.message}
+                              </div>
+                            )}
+                            <code className="block truncate font-mono text-[11px] text-foreground">
+                              {loginCmd}
+                            </code>
+                          </div>
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            className="h-6 shrink-0"
+                            onClick={() => void copyCommand(loginCmd)}
+                          >
+                            {copiedCmd === loginCmd ? (
+                              <>
+                                <Check className="size-3 text-success-foreground" />
+                                <span>Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="size-3" />
+                                <span>Copy</span>
+                              </>
+                            )}
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {providers.length === 0 && (
+                  <div className="text-xs text-subtle-foreground">
+                    No providers reported by fkd yet.
+                  </div>
+                )}
+              </div>
+            </Surface>
+          </div>
 
           {/* 4. Extensions Management (M1a Slices 3-4) */}
           <ExtensionsSettingsSection />

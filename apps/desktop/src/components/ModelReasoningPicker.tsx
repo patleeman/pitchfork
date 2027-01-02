@@ -22,6 +22,7 @@ import {
   switchModel,
 } from "../lib/app";
 import { compactTokens, modelLabel } from "../lib/format";
+import { formatProviderLabel, isMissingExecutableHealth } from "../lib/provider-format";
 import { useStore } from "../lib/store";
 import type { ModelInfo, ProviderStatus } from "../lib/types";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
@@ -172,6 +173,7 @@ export function filterCollapsedModelGroups(
 
 const BRAND_PREFIXES: Record<string, readonly string[]> = {
   claude: ["anthropic ", "claude "],
+  "claude-code": ["anthropic ", "claude "],
   anthropic: ["anthropic ", "claude "],
   codex: ["openai "],
   openai: ["openai "],
@@ -289,33 +291,24 @@ export function filterProviderModels(
   return scored.map((entry) => entry.model);
 }
 
-function providerDisplayName(providerId: string): string {
-  switch (providerId.toLowerCase()) {
-    case "antigravity":
-      return "Antigravity";
-    case "codex":
-      return "Codex";
-    case "openai":
-      return "OpenAI";
-    case "claude":
-    case "anthropic":
-      return "Claude";
-    case "pi":
-      return "Pi";
-    case "opencode":
-      return "OpenCode";
-    default:
-      return providerId ? providerId.charAt(0).toUpperCase() + providerId.slice(1) : "Provider";
-  }
+function providerDisplayName(providerId: string, displayName?: string): string {
+  return formatProviderLabel(providerId, displayName);
 }
 
 function providerHealthSummary(provider: ProviderStatus | undefined): string {
   if (!provider) return "";
+  if (isMissingExecutableHealth(provider.health)) {
+    return "Not installed";
+  }
   const status = provider.health?.status ?? "";
   if (!status || status === "ok" || status === "healthy") {
     return provider.health?.version ? `Healthy · v${provider.health.version}` : "Healthy";
   }
-  if (status === "needs_auth" || provider.health?.authenticated === false) {
+  if (
+    status === "needs_auth" ||
+    status === "needs_login" ||
+    provider.health?.authenticated === false
+  ) {
     return "Sign-in required";
   }
   return provider.health?.message?.trim() || status.replace(/_/g, " ");
@@ -364,7 +357,7 @@ export function ProviderGlyph({
     );
   }
 
-  if (key === "claude" || key === "anthropic") {
+  if (key === "claude" || key === "claude-code" || key === "anthropic") {
     return (
       <svg viewBox="0 0 16 16" fill="none" className={cls} aria-hidden="true">
         <path
@@ -474,7 +467,9 @@ export function ModelReasoningPicker({
     activeProviderProp ??
     storeStatus?.activeMainSegment?.provider ??
     storeStatus?.defaultProvider ??
-    "antigravity";
+    providers.find((p) => p.enabled !== false)?.id ??
+    providers[0]?.id ??
+    "";
   const selectedModelId = activeModelProp ?? storeStatus?.activeMainSegment?.model;
   const selectedReasoning = reasoningProp ?? storeReasoning;
 
@@ -651,7 +646,7 @@ export function ModelReasoningPicker({
       return parseBakedEffortVariant({ id: selectedModelId, label: "" }, selectedProviderId)
         .baseLabel;
     }
-    return providerDisplayName(selectedProviderId);
+    return providerDisplayName(selectedProviderId, selectedProviderObj?.displayName);
   }, [
     allowAuto,
     autoLabel,
@@ -660,6 +655,7 @@ export function ModelReasoningPicker({
     selectedModelId,
     selectedModelMeta,
     selectedProviderId,
+    selectedProviderObj?.displayName,
   ]);
 
   const triggerEffortText =
@@ -670,7 +666,7 @@ export function ModelReasoningPicker({
     allowAuto && isAutoSelected
       ? autoLabel
       : [
-          `${providerDisplayName(selectedProviderId)}: ${triggerModelText}`,
+          `${providerDisplayName(selectedProviderId, selectedProviderObj?.displayName)}: ${triggerModelText}`,
           triggerEffortText ? `${triggerEffortText} reasoning` : "",
         ]
           .filter(Boolean)
@@ -901,7 +897,7 @@ export function ModelReasoningPicker({
                   const isActive = provider.id === effectiveProviderId;
                   const needsAuth = providerNeedsAttention(provider);
                   const healthText = providerHealthSummary(provider);
-                  const tooltip = `${providerDisplayName(provider.id)}${healthText ? ` · ${healthText}` : ""}`;
+                  const tooltip = `${providerDisplayName(provider.id, provider.displayName)}${healthText ? ` · ${healthText}` : ""}`;
                   return (
                     <button
                       key={provider.id}
@@ -966,7 +962,7 @@ export function ModelReasoningPicker({
             <div
               id={listboxId}
               role="listbox"
-              aria-label={`${providerDisplayName(effectiveProviderId)} models`}
+              aria-label={`${providerDisplayName(effectiveProviderId, activeProviderObj?.displayName)} models`}
               className="max-h-64 min-h-0 flex-1 overflow-y-auto overscroll-contain p-1"
             >
               {allowAuto && !searchQuery.trim() ? (
@@ -990,7 +986,7 @@ export function ModelReasoningPicker({
               ) : null}
 
               <div className="px-2 py-1 text-[10.5px] font-medium uppercase tracking-wide text-subtle-foreground">
-                {providerDisplayName(effectiveProviderId)}
+                {providerDisplayName(effectiveProviderId, activeProviderObj?.displayName)}
               </div>
 
               {filteredGroups.length > 0 ? (
@@ -1054,7 +1050,10 @@ export function ModelReasoningPicker({
                       "bg-state-active font-medium",
                   )}
                 >
-                  <span>Use {providerDisplayName(effectiveProviderId)} default</span>
+                  <span>
+                    Use {providerDisplayName(effectiveProviderId, activeProviderObj?.displayName)}{" "}
+                    default
+                  </span>
                   {selectedProviderId === effectiveProviderId && !selectedModelId ? (
                     <Check className="size-3.5 shrink-0 text-foreground" />
                   ) : null}

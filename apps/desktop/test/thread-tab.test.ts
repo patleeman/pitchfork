@@ -242,12 +242,11 @@ describe("ThreadTab two-species rendering (read-only Worker vs interactive Branc
     for (const thread of [worker, supervisor]) {
       const html = renderToStaticMarkup(createElement(ThreadTab, { threadId: thread.id }));
       expect(html).not.toContain("<textarea");
-      expect(html).not.toContain("ff-only");
       expect(html).not.toContain(">Land<");
-      expect(html).not.toContain(">Discard<");
-      expect(html).not.toContain("Steer worker");
       expect(html).not.toContain("Message Worker");
+      expect(html).toContain(">Steer<");
       expect(html).toContain(">Stop<");
+      expect(html).toContain(">Discard<");
       expect(html).toContain(">Tell Main<");
       expect(html).toContain("lucide-cpu");
     }
@@ -274,11 +273,19 @@ describe("ThreadTab two-species rendering (read-only Worker vs interactive Branc
     for (const thread of [ready, landed, failed, reviewer]) {
       const html = renderToStaticMarkup(createElement(ThreadTab, { threadId: thread.id }));
       expect(html).not.toContain("<textarea");
-      expect(html).not.toContain("ff-only");
-      expect(html).not.toContain(">Land<");
-      expect(html).not.toContain(">Discard<");
       expect(html).not.toContain(">Stop<");
       expect(html).toContain(">Tell Main<");
+      if (thread.status === "ready_to_land") {
+        expect(html).toContain(">Land<");
+        expect(html).toContain(">Discard<");
+      } else {
+        expect(html).not.toContain(">Land<");
+      }
+      if (thread.status === "landed" || thread.status === "failed") {
+        expect(html).not.toContain(">Discard<");
+      } else {
+        expect(html).toContain(">Discard<");
+      }
     }
   });
 
@@ -381,12 +388,11 @@ describe("ThreadTab two-species rendering (read-only Worker vs interactive Branc
     expect(html).not.toContain("border-l-");
   });
 
-  it("removes split-brain merge/land/discard/steer handlers from ThreadTab source", () => {
-    expect(threadTabSrc).not.toContain("ff-only");
-    expect(threadTabSrc).not.toContain("landWorker");
-    expect(threadTabSrc).not.toContain("discardWorker");
-    expect(threadTabSrc).not.toContain("steerWorker");
-    expect(threadTabSrc).not.toContain("Steer worker");
+  it("wires status-scoped steer/land/discard controls in ThreadTab while keeping workers composer-free", () => {
+    expect(threadTabSrc).toContain("ff-only");
+    expect(threadTabSrc).toContain("landWorker");
+    expect(threadTabSrc).toContain("discardWorker");
+    expect(threadTabSrc).toContain("steerWorker");
     expect(threadTabSrc).not.toContain("Message Worker");
     expect(threadTabSrc).toContain("Tell Main");
     expect(threadTabSrc).toContain("draftMainComposer");

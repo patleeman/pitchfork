@@ -14,6 +14,7 @@ import { BenchHeader } from "./components/BenchHeader";
 import { CommandPalette } from "./components/CommandPalette";
 import { Composer } from "./components/Composer";
 import { EaLeftRail } from "./components/EaLeftRail";
+import { FirstStartConnectView } from "./components/FirstStartConnectView";
 import { MainLedgerView } from "./components/MainLedgerView";
 import { ActiveProjectHeaderStrip } from "./components/ProjectHeaderStrip";
 import { SceneBackdrop } from "./components/SceneBackdrop";
@@ -261,9 +262,6 @@ function handleMenuCommand(id: string) {
       break;
     case "command_palette":
       ui.set((s) => ({ palette: !s.palette }));
-      break;
-    case "open_inbox":
-      setMainSurface("main");
       break;
     case "open_library":
       setMainSurface("library");
@@ -925,128 +923,138 @@ export function App() {
           data-bench={bench}
           data-side={side}
         >
-          {railState.mode === "inline" && <EaLeftRail />}
-          {railState.showBackdrop && (
-            <button
-              type="button"
-              aria-label="Close navigation backdrop"
-              tabIndex={-1}
-              onClick={closeMobileRail}
-              className="fixed inset-0 z-30 border-0 bg-black/55 p-0"
-            />
-          )}
-          {drawerActive && (
-            <EaLeftRail overlay onNavigate={closeMobileRail} onClose={closeMobileRail} />
-          )}
-          <div
-            data-pf-panes=""
-            className={cn(
-              "relative flex min-h-0 min-w-0 flex-1 overflow-hidden",
-              side === "left" ? "flex-row-reverse" : "flex-row",
-            )}
-            aria-hidden={drawerActive || undefined}
-            inert={drawerActive || undefined}
-          >
-            <section
-              data-pf-main=""
-              className={cn(
-                "flex min-h-0 min-w-0 flex-col overflow-hidden bg-background",
-                !resizing && "transition-[width,opacity] duration-200 ease-out",
-                hideMainForBench && "pointer-events-none opacity-0",
+          {connMode === "disconnected" && !isEmbedRequest() ? (
+            <FirstStartConnectView />
+          ) : (
+            <>
+              {railState.mode === "inline" && <EaLeftRail />}
+              {railState.showBackdrop && (
+                <button
+                  type="button"
+                  aria-label="Close navigation backdrop"
+                  tabIndex={-1}
+                  onClick={closeMobileRail}
+                  className="fixed inset-0 z-30 border-0 bg-black/55 p-0"
+                />
               )}
-              style={{ width: mainWidth }}
-              aria-label={
-                mainSurface === "library"
-                  ? "Library"
-                  : mainSurface === "wiki"
-                    ? "Wiki"
-                    : mainViewMode === "ledger"
-                      ? "Main ledger"
-                      : "Main conversation"
-              }
-              aria-hidden={hideMainForBench}
-              inert={hideMainForBench || undefined}
-            >
-              {mainSurface === "library" ? (
-                <>
-                  <SurfaceChromeBar
-                    title="Library"
-                    showRailToggle={isNarrow}
-                    railOpen={mobileRailOpen}
-                    onToggleRail={toggleMobileRail}
-                  />
-                  <Suspense fallback={<div className="flex-1 bg-background" aria-hidden="true" />}>
-                    <LibraryView />
-                  </Suspense>
-                </>
-              ) : mainSurface === "wiki" ? (
-                <>
-                  <SurfaceChromeBar
-                    title="Wiki"
-                    showRailToggle={isNarrow}
-                    railOpen={mobileRailOpen}
-                    onToggleRail={toggleMobileRail}
-                  />
-                  <Suspense fallback={<div className="flex-1 bg-background" aria-hidden="true" />}>
-                    <WikiView findTargetKey={MAIN_WIKI_FIND_KEY} active={!hideMainForBench} />
-                  </Suspense>
-                </>
-              ) : (
-                <>
-                  <MainTitlebar
-                    showRailToggle={isNarrow}
-                    railOpen={mobileRailOpen}
-                    onToggleRail={toggleMobileRail}
-                  />
-                  <ActiveProjectHeaderStrip />
-                  {mainViewMode === "ledger" && <MainLedgerView />}
-                  <div
-                    className={cn(
-                      "flex min-h-0 flex-1 flex-col overflow-hidden",
-                      mainViewMode === "ledger" && "hidden",
-                    )}
-                    aria-hidden={mainViewMode === "ledger"}
-                  >
-                    <Transcript />
-                    <Composer />
-                  </div>
-                </>
+              {drawerActive && (
+                <EaLeftRail overlay onNavigate={closeMobileRail} onClose={closeMobileRail} />
               )}
-            </section>
-
-            {bench === "docked" && showResizer && (
-              <button
-                type="button"
-                data-pf-resizer=""
-                aria-label="Resize Workbench"
-                onPointerDown={startResize}
-                onDoubleClick={() => setBenchPct(null)}
-                title="Drag to resize Workbench (double-click to reset)"
+              <div
+                data-pf-panes=""
                 className={cn(
-                  "group relative z-20 w-px shrink-0 cursor-col-resize border-0 bg-border-seam p-0 transition-colors hover:bg-foreground/30 focus-visible:bg-foreground/40",
-                  resizing && "bg-foreground/40",
+                  "relative flex min-h-0 min-w-0 flex-1 overflow-hidden",
+                  side === "left" ? "flex-row-reverse" : "flex-row",
                 )}
+                aria-hidden={drawerActive || undefined}
+                inert={drawerActive || undefined}
               >
-                <span className="absolute inset-y-0 -left-1.5 -right-1.5" aria-hidden="true" />
-              </button>
-            )}
+                <section
+                  data-pf-main=""
+                  className={cn(
+                    "flex min-h-0 min-w-0 flex-col overflow-hidden bg-background",
+                    !resizing && "transition-[width,opacity] duration-200 ease-out",
+                    hideMainForBench && "pointer-events-none opacity-0",
+                  )}
+                  style={{ width: mainWidth }}
+                  aria-label={
+                    mainSurface === "library"
+                      ? "Library"
+                      : mainSurface === "wiki"
+                        ? "Wiki"
+                        : mainViewMode === "ledger"
+                          ? "Main ledger"
+                          : "Main conversation"
+                  }
+                  aria-hidden={hideMainForBench}
+                  inert={hideMainForBench || undefined}
+                >
+                  {mainSurface === "library" ? (
+                    <>
+                      <SurfaceChromeBar
+                        title="Library"
+                        showRailToggle={isNarrow}
+                        railOpen={mobileRailOpen}
+                        onToggleRail={toggleMobileRail}
+                      />
+                      <Suspense
+                        fallback={<div className="flex-1 bg-background" aria-hidden="true" />}
+                      >
+                        <LibraryView />
+                      </Suspense>
+                    </>
+                  ) : mainSurface === "wiki" ? (
+                    <>
+                      <SurfaceChromeBar
+                        title="Wiki"
+                        showRailToggle={isNarrow}
+                        railOpen={mobileRailOpen}
+                        onToggleRail={toggleMobileRail}
+                      />
+                      <Suspense
+                        fallback={<div className="flex-1 bg-background" aria-hidden="true" />}
+                      >
+                        <WikiView findTargetKey={MAIN_WIKI_FIND_KEY} active={!hideMainForBench} />
+                      </Suspense>
+                    </>
+                  ) : (
+                    <>
+                      <MainTitlebar
+                        showRailToggle={isNarrow}
+                        railOpen={mobileRailOpen}
+                        onToggleRail={toggleMobileRail}
+                      />
+                      <ActiveProjectHeaderStrip />
+                      {mainViewMode === "ledger" && <MainLedgerView />}
+                      <div
+                        className={cn(
+                          "flex min-h-0 flex-1 flex-col overflow-hidden",
+                          mainViewMode === "ledger" && "hidden",
+                        )}
+                        aria-hidden={mainViewMode === "ledger"}
+                      >
+                        <Transcript />
+                        <Composer />
+                      </div>
+                    </>
+                  )}
+                </section>
 
-            <section
-              data-pf-bench=""
-              className={cn(
-                "bench-pane flex min-h-0 min-w-0 flex-col overflow-hidden bg-background",
-                !resizing && "transition-[width,opacity] duration-200 ease-out",
-                !benchOpen && "pointer-events-none opacity-0",
-              )}
-              style={{ width: benchWidth }}
-              aria-label="Workbench"
-              aria-hidden={!benchOpen}
-              inert={!benchOpen || undefined}
-            >
-              <BenchHeader />
-              <BenchBody />
-            </section>
-          </div>
+                {bench === "docked" && showResizer && (
+                  <button
+                    type="button"
+                    data-pf-resizer=""
+                    aria-label="Resize Workbench"
+                    onPointerDown={startResize}
+                    onDoubleClick={() => setBenchPct(null)}
+                    title="Drag to resize Workbench (double-click to reset)"
+                    className={cn(
+                      "group relative z-20 w-px shrink-0 cursor-col-resize border-0 bg-border-seam p-0 transition-colors hover:bg-foreground/30 focus-visible:bg-foreground/40",
+                      resizing && "bg-foreground/40",
+                    )}
+                  >
+                    <span className="absolute inset-y-0 -left-1.5 -right-1.5" aria-hidden="true" />
+                  </button>
+                )}
+
+                <section
+                  data-pf-bench=""
+                  className={cn(
+                    "bench-pane flex min-h-0 min-w-0 flex-col overflow-hidden bg-background",
+                    !resizing && "transition-[width,opacity] duration-200 ease-out",
+                    !benchOpen && "pointer-events-none opacity-0",
+                  )}
+                  style={{ width: benchWidth }}
+                  aria-label="Workbench"
+                  aria-hidden={!benchOpen}
+                  inert={!benchOpen || undefined}
+                >
+                  <BenchHeader />
+                  <BenchBody />
+                </section>
+              </div>
+            </>
+          )}
         </div>
 
         <CommandPalette />

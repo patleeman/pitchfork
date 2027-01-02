@@ -70,8 +70,71 @@ fn validate_external_url(raw: &str) -> Result<Url, String> {
 fn is_loopback_host(host: &str) -> bool {
     matches!(
         host.to_ascii_lowercase().as_str(),
-        "localhost" | "127.0.0.1" | "[::1]"
+        "localhost" | "127.0.0.1" | "::1" | "[::1]"
     )
+}
+
+fn daemon_json_path_from_env() -> Option<std::path::PathBuf> {
+    if let Ok(data_dir) = std::env::var("PITCHFORK_DATA_DIR") {
+        let trimmed = data_dir.trim();
+        if !trimmed.is_empty() {
+            return Some(std::path::PathBuf::from(trimmed).join("daemon.json"));
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let trimmed = home.trim();
+        if !trimmed.is_empty() {
+            return Some(
+                std::path::PathBuf::from(trimmed)
+                    .join(".local")
+                    .join("share")
+                    .join("pitchfork")
+                    .join("daemon.json"),
+            );
+        }
+    }
+    None
+}
+
+fn parse_daemon_discovery_url(raw: &str) -> Option<String> {
+    let val: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let port_u64 = val.get("port")?.as_u64()?;
+    if port_u64 == 0 || port_u64 > u16::MAX as u64 {
+        return None;
+    }
+    let port = port_u64 as u16;
+    let host_raw = val
+        .get("host")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("127.0.0.1");
+    if !is_loopback_host(host_raw) {
+        return None;
+    }
+    let normalized_host = if host_raw == "::1" || host_raw == "[::1]" {
+        "[::1]"
+    } else if host_raw.eq_ignore_ascii_case("localhost") {
+        "localhost"
+    } else {
+        "127.0.0.1"
+    };
+    Some(format!("http://{normalized_host}:{port}"))
+}
+
+fn discover_daemon_url_at(path: &std::path::Path) -> Option<String> {
+    let content = std::fs::read_to_string(path).ok()?;
+    parse_daemon_discovery_url(&content)
+}
+
+#[tauri::command]
+fn discover_local_daemon_url(webview: Webview) -> Result<Option<String>, String> {
+    if webview.label() != "main" {
+        return Err("Forbidden: only the main webview may discover local daemon".into());
+    }
+    Ok(daemon_json_path_from_env()
+        .as_deref()
+        .and_then(discover_daemon_url_at))
 }
 
 fn is_app_origin(url: &Url, dev_origin: Option<&DevOrigin>) -> bool {
@@ -149,7 +212,6 @@ const FORWARDED: &[(&str, &str, &str)] = &[
     ("swap_workbench", "Swap Workbench Side", "CmdOrCtrl+Shift+S"),
     ("expand_workbench", "Expand Workbench", "CmdOrCtrl+Shift+Enter"),
     ("command_palette", "Search and Commands", "CmdOrCtrl+K"),
-    ("open_inbox", "Inbox", "CmdOrCtrl+Shift+I"),
     ("open_wiki", "Tree Wiki", "CmdOrCtrl+Shift+K"),
     ("interrupt", "Interrupt Turn", "CmdOrCtrl+."),
 ];
@@ -215,7 +277,6 @@ fn build_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<Wry>> {
         .item(&item(app, "expand_workbench")?)
         .separator()
         .item(&item(app, "command_palette")?)
-        .item(&item(app, "open_inbox")?)
         .item(&item(app, "open_wiki")?)
         .separator()
         .item(&item(app, "interrupt")?)
@@ -299,6 +360,7 @@ pub fn run() {
         .manage(bundle_manager)
         .invoke_handler(tauri::generate_handler![
             open_external_url,
+            discover_local_daemon_url,
             http::fkd_http,
             browser::browser_sync,
             browser::browser_navigate,
@@ -545,5 +607,38 @@ mod tests {
             classify_navigation(&prod_localhost, None),
             NavigationAction::OpenExternal
         );
+    }
+
+    #[test]
+    fn parses_local_daemon_json_discovery() {
+        assert_eq!(
+            parse_daemon_discovery_url(r#"{"host":"127.0.0.1","port":39677}"#).as_deref(),
+            Some("http://127.0.0.1:39677")
+        );
+        assert_eq!(
+            parse_daemon_discovery_url(r#"{"port":4790}"#).as_deref(),
+            Some("http://127.0.0.1:4790")
+        );
+        assert_eq!(
+            parse_daemon_discovery_url(r#"{"host":"::1","port":4800}"#).as_deref(),
+            Some("http://[::1]:4800")
+        );
+        assert_eq!(
+            parse_daemon_discovery_url(r#"{"host":"0.0.0.0","port":4790}"#),
+            None
+        );
+        assert_eq!(
+            parse_daemon_discovery_url(r#"{"host":"127.0.0.1","port":0}"#),
+            None
+        );
+        assert_eq!(parse_daemon_discovery_url(r#"{"host":"127.0.0.1"}"#), None);
+        assert_eq!(parse_daemon_discovery_url("not json"), None);
+    }
+
+    #[test]
+    fn forwarded_menu_omits_stale_inbox_item() {
+        assert!(FORWARDED
+            .iter()
+            .all(|(id, label, _)| *id != "open_inbox" && *label != "Inbox"));
     }
 }

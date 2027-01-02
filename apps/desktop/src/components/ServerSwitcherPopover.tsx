@@ -36,6 +36,7 @@ export function hostStatusCue(
   wsState: "open" | "connecting" | "closed",
 ): string | null {
   if (mode === "demo") return "Demo";
+  if (mode === "disconnected") return "Offline";
   if (mode === "connecting" || wsState === "connecting") return "Connecting…";
   if (wsState === "open") return null;
   return "Offline";

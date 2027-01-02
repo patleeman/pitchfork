@@ -428,7 +428,7 @@ describe("EA Desktop 1-line seams & state helpers", () => {
       }),
     ).toBe(false);
     expect(connectionSource).toContain(
-      'data.set({ mode: "connecting", baseUrl: targetUrl, host: "", connError: "" })',
+      'data.set({ mode: "connecting", hydrated: false, baseUrl: targetUrl, host: "", connError: "" })',
     );
     expect(pairMobileSource).toContain("data-pair-mobile-pending");
     expect(pairMobileSource).toContain("guardRef.current.setActiveKey(connectionKey)");

@@ -352,7 +352,7 @@ describe("compact expandable Worker activity strips & live transcript peek", () 
     });
   });
 
-  it("removes inline steer/land/discard handlers from both Transcript.tsx and ThreadTab.tsx", () => {
+  it("keeps inline steer/land/discard handlers out of Transcript.tsx and wires them in ThreadTab.tsx", () => {
     expect(transcriptSrc).not.toContain("Steer worker");
     expect(transcriptSrc).not.toContain("ff-only");
     expect(transcriptSrc).not.toContain("steerWorker(");
@@ -360,11 +360,9 @@ describe("compact expandable Worker activity strips & live transcript peek", () 
     expect(transcriptSrc).not.toContain("discardWorker(");
     expect(transcriptSrc).not.toContain("border-l-2");
     expect(transcriptSrc).not.toContain("border-l-[3px]");
-    expect(threadTabSrc).not.toContain("Steer worker");
-    expect(threadTabSrc).not.toContain("ff-only");
-    expect(threadTabSrc).not.toContain("steerWorker(");
-    expect(threadTabSrc).not.toContain("landWorker(");
-    expect(threadTabSrc).not.toContain("discardWorker(");
+    expect(threadTabSrc).toContain("steerWorker(");
+    expect(threadTabSrc).toContain("landWorker(");
+    expect(threadTabSrc).toContain("discardWorker(");
     expect(threadTabSrc).toContain("Tell Main");
   });
 });
