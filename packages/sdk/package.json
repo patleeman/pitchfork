@@ -1,8 +1,10 @@
 {
   "name": "@pitchfork/sdk",
   "version": "0.1.0",
-  "private": true,
+  "description": "Public SDK and testing helpers for authoring Pitchfork extensions.",
+  "license": "MIT",
   "type": "module",
+  "sideEffects": false,
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -13,8 +15,36 @@
       "import": "./dist/testing.js"
     }
   },
-  "dependencies": {
-    "@pitchfork/core": "workspace:*"
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/patleeman/pitchfork.git",
+    "directory": "packages/sdk"
+  },
+  "homepage": "https://pitchfork.work/docs/extensions/",
+  "bugs": {
+    "url": "https://github.com/patleeman/pitchfork/issues"
+  },
+  "keywords": [
+    "pitchfork",
+    "sdk",
+    "extension",
+    "extensions",
+    "plugin",
+    "mcp",
+    "acp",
+    "provider",
+    "agent"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "scripts": {
     "build": "tsc -b",

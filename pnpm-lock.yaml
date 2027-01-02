@@ -82,11 +82,7 @@ importers:
         specifier: workspace:*
         version: link:../sdk
 
-  packages/sdk:
-    dependencies:
-      '@pitchfork/core':
-        specifier: workspace:*
-        version: link:../core
+  packages/sdk: {}
 
   packages/store:
     dependencies:

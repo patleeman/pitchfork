@@ -1,12 +1,23 @@
 /**
  * Public `@pitchfork/sdk` for third-party extension authors.
- * Re-exports the stable contracts from `@pitchfork/core` and adds tiny
- * authoring helpers. Never exports daemon internals.
+ * Self-contained with zero runtime or type dependencies on unpublished
+ * workspace packages. Never exports daemon internals.
  */
 export type {
   ActiveSegment,
+  ApprovalId,
+  AttentionAction,
+  AttentionActionKind,
+  AttentionId,
   AttentionItem,
   AttentionKind,
+  AttentionOption,
+  AttentionOptionStyle,
+  AttentionResolution,
+  AttentionSecretMeta,
+  AttentionSource,
+  AttentionStatus,
+  BlobHash,
   CanonicalEvent,
   DecisionAnswer,
   DecisionModelHealth,
@@ -17,6 +28,9 @@ export type {
   DecisionRequest,
   DecisionResponse,
   Disposable,
+  EntryId,
+  ExecutionOptions,
+  ExtensionActionFieldChoice,
   ExtensionActionFieldDef,
   ExtensionActionFieldKind,
   ExtensionActionResult,
@@ -41,41 +55,97 @@ export type {
   ExtensionViewItem,
   ExtensionViewPayload,
   ExtensionWebPanelDescriptor,
+  HealthState,
   HealthStatus,
+  HookName,
+  HydrationContext,
+  InstructionMode,
+  InteractionRequestPayload,
   InteractionResponse,
+  McpServerBinding,
   ModelInfo,
+  OwnerId,
+  PermissionMode,
   PitchforkExtensionManifest,
   PitchforkManifestContributes,
+  ProposalId,
   ProviderAdapter,
   ProviderCapabilities,
   QuotaSnapshot,
+  QuotaWindow,
+  RecoveryHintKind,
   SegmentConfig,
+  SegmentId,
   SegmentRecord,
+  SegmentSealReason,
+  SegmentStatus,
   SettingFieldSchema,
+  SettingFieldType,
+  SkillDescriptor,
+  SqliteDatabase,
+  SqliteInputValue,
+  SqliteStatement,
+  SqliteStatementResult,
   SteerInput,
+  SteerMode,
   StopIntent,
+  ThreadId,
+  ThreadRole,
+  TokenUsage,
   TurnInput,
   TurnTerminalStatus,
-} from "@pitchfork/core";
+} from "./types.js";
 
-import {
-  assertValidProviderAdapter,
-  type DecisionModelProvider,
-  type ExtensionActionResult,
-  type ExtensionAttentionApi,
-  type ExtensionCliCommandRegistration,
-  type ExtensionCliCommandSpec,
-  type ExtensionCommandDescriptor,
-  type ExtensionCommandResult,
-  type ExtensionViewDescriptor,
-  type ExtensionViewPayload,
-  type ExtensionWebPanelDescriptor,
-  type ProviderAdapter,
-  PROVIDER_ID_RE,
-  type SettingFieldSchema,
-} from "@pitchfork/core";
+import type {
+  DecisionModelProvider,
+  ExtensionActionResult,
+  ExtensionAttentionApi,
+  ExtensionCliCommandRegistration,
+  ExtensionCliCommandSpec,
+  ExtensionCommandDescriptor,
+  ExtensionCommandResult,
+  ExtensionViewDescriptor,
+  ExtensionViewPayload,
+  ExtensionWebPanelDescriptor,
+  HookName,
+  ProviderAdapter,
+  SettingFieldSchema,
+  SqliteDatabase,
+} from "./types.js";
 
-export { assertValidProviderAdapter, PROVIDER_ID_RE };
+export const PROVIDER_ID_RE = /^[a-z0-9][a-z0-9._:-]{0,63}$/;
+
+const REQUIRED_PROVIDER_ADAPTER_METHODS = [
+  "id",
+  "capabilities",
+  "health",
+  "listModels",
+  "startSegment",
+  "resumeSegment",
+  "sendTurn",
+  "steerTurn",
+  "resolveInteraction",
+  "stopSegment",
+] as const;
+
+/** Shared contract check for `defineProvider` and provider extension authors. */
+export function assertValidProviderAdapter(adapter: ProviderAdapter, context?: string): string {
+  const prefix = context ? `${context}: ` : "";
+  if (!adapter || typeof adapter !== "object") {
+    throw new Error(`${prefix}Invalid ProviderAdapter: expected an object`);
+  }
+  const rec = adapter as unknown as Record<string, unknown>;
+  for (const method of REQUIRED_PROVIDER_ADAPTER_METHODS) {
+    if (typeof rec[method] !== "function") {
+      throw new Error(`${prefix}Invalid ProviderAdapter: missing required method '${method}'`);
+    }
+  }
+  const id = adapter.id();
+  if (typeof id !== "string" || !PROVIDER_ID_RE.test(id)) {
+    throw new Error(`${prefix}Invalid ProviderAdapter id '${String(id)}'`);
+  }
+  return id;
+}
 
 /**
  * Author-facing `ExtensionApi` (capability-scoped subset of the daemon host's API).
@@ -91,7 +161,7 @@ export interface ExtensionApi {
     onChange(listener: (next: Record<string, unknown>) => void): () => void;
   };
   readonly attention: ExtensionAttentionApi;
-  openSqlite(name?: string): import("node:sqlite").DatabaseSync;
+  openSqlite(name?: string): SqliteDatabase;
   registerTool(
     def: {
       readonly name: string;
@@ -128,7 +198,7 @@ export interface ExtensionApi {
   registerProvider(adapter: ProviderAdapter): void;
   unregisterProvider(id: string): void;
   registerDecisionProvider(provider: DecisionModelProvider): { dispose: () => void };
-  onHook(hook: string, handler: (ctx: unknown) => unknown): () => void;
+  onHook(hook: HookName, handler: (ctx: unknown) => unknown): () => void;
   recheckHook(hook: "turn.before_dispatch"): void;
   onEvent(listener: (event: unknown) => void): () => void;
   emitUpdate(viewId?: string): void;
@@ -177,7 +247,7 @@ export function defineCommand(spec: ExtensionCliCommandSpec): ExtensionCliComman
   };
 }
 
-export function defineProvider(adapter: ProviderAdapter): ProviderAdapter {
+export function defineProvider<T extends ProviderAdapter>(adapter: T): T {
   assertValidProviderAdapter(adapter);
   return adapter;
 }

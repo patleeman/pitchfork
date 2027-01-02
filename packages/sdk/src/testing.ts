@@ -1,4 +1,5 @@
 /** Testing helpers for `@pitchfork/sdk`: a recording fake `ExtensionApi`. */
+import type { ExtensionApi } from "./index.js";
 import type {
   AttentionId,
   AttentionItem,
@@ -6,8 +7,7 @@ import type {
   ExtensionAttentionCreateInput,
   ExtensionAttentionResolveInput,
   SettingFieldSchema,
-} from "@pitchfork/core";
-import type { ExtensionApi } from "./index.js";
+} from "./types.js";
 
 export interface FakeRegistration {
   readonly kind: string;

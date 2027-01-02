@@ -183,7 +183,7 @@ Always treat the live \`@pitchfork/sdk\` types and manifest parser in the instal
 ## Project Layout
 
 - \`pitchfork.json\`: Manifest declaring \`id\`, \`name\`, \`version\` (strict semver), \`description\`, \`entry\`, \`capabilities\`, and optional \`contributes\`.
-- \`index.mjs\`: ESM entry exporting a default extension object (\`{ id, name, version, description, setup(api) }\`). Standalone \`.mjs\` extensions use JSDoc \`@type {import("@pitchfork/sdk").ExtensionDefinition}\` with no build step. Compiled TypeScript packages may import \`defineExtension\`, \`defineCommand\`, \`defineDecisionProvider\`, and \`defineRpcContract\` from \`@pitchfork/sdk\`.
+- \`index.mjs\`: ESM entry exporting a default extension object (\`{ id, name, version, description, setup(api) }\`). Standalone \`.mjs\` extensions use JSDoc \`@type {import("@pitchfork/sdk").ExtensionDefinition}\` with no build step. Compiled TypeScript packages may import \`defineExtension\`, \`defineCommand\`, \`defineProvider\`, \`defineDecisionProvider\`, \`defineRpcContract\`, \`assertValidProviderAdapter\`, and \`PROVIDER_ID_RE\` from \`@pitchfork/sdk\`.
 - \`package.json\`: Declares \`"type": "module"\` and a \`test\` script.
 - \`test/extension.test.mjs\`: Runnable \`node:test\` starter suite.
 - \`README.md\`: Local install, approve, reload, and test instructions.
@@ -205,7 +205,7 @@ Request only the capabilities your code calls. The host enforces capabilities at
 | \`routes:private\` | \`api.registerRoute\` with \`public: false\` (default) |
 | \`routes:public\` | Unauthenticated routes (\`public: true\`; must be declared explicitly) |
 | \`services:background\` | \`api.registerService({ start, stop })\` |
-| \`providers:register\` | Reserved for coding harness adapters (available on the daemon runtime API; not yet exported on \`@pitchfork/sdk\`) |
+| \`providers:register\` | \`api.registerProvider(defineProvider(adapter))\`, \`api.unregisterProvider(id)\` |
 | \`decision:register\` | \`api.registerDecisionProvider(provider)\` |
 | \`ai:register\` | Reserved capability for AI model registrations |
 | \`ui:slots\` | Declarative views, actions, commands, CLI commands, and \`api.emitUpdate\` |
@@ -241,7 +241,7 @@ External extensions receive a sandboxed, capability-scoped \`api\` (never daemon
 - **Decision providers (\`decision:register\`):**
   Call the \`ExtensionApi\` method \`api.registerDecisionProvider({ id, displayName, description, capabilities, decide, health })\`. Use the top-level \`defineDecisionProvider\` helper exported from \`@pitchfork/sdk\` in compiled SDK packages.
 - **Coding harness providers (\`providers:register\`):**
-  \`@pitchfork/sdk\`'s \`ExtensionApi\` currently includes \`registerDecisionProvider\` (not \`registerProvider\`), and its top-level helper export is \`defineDecisionProvider\`. Full \`ProviderAdapter\` registration exists only on the daemon host runtime interface (\`@pitchfork/runtime\`). Check the installed \`@pitchfork/sdk\` declarations before authoring a coding harness extension.
+  Call \`api.registerProvider(defineProvider(adapter))\` to register a coding-agent \`ProviderAdapter\` (validated with \`PROVIDER_ID_RE\` and \`assertValidProviderAdapter\`). Call \`api.unregisterProvider(id)\` to remove a provider owned by your extension. Providers unregister automatically when the extension unloads. Use \`fk providers\` (\`list\`, \`browse\`, \`install\`, \`update\`) to inspect and manage coding CLI providers.
 - **Background services (\`services:background\`):**
   Call \`api.registerService({ start, stop })\`. Dispose every timer, listener, and handle cleanly in \`stop()\`.
 - **Hooks & events (\`hooks:runtime\`):**
@@ -268,6 +268,9 @@ External extensions receive a sandboxed, capability-scoped \`api\` (never daemon
 - \`fk ext doctor [--json]\`: Audit manifests, symlink containment, registry integrity, and approval mismatches.
 - \`fk ext reload\`: Reload external extensions inside the running daemon without restarting it.
 - \`fk ext view <ext> <view>\` / \`fk ext action <ext> <action> [json]\` / \`fk ext run <ext> <cmd> [args...]\`: Smoke-test views, actions, and commands.
+- \`fk providers [list | browse [--q query] [--acp] [--installed] | install <id> [--dry-run]]\`
+- \`fk providers update <id> [--dry-run]\`, \`fk providers update --all [--dry-run]\`, \`fk providers update --check\`
+  Inspect, browse, install, and update coding CLI providers. (Omitting an ID without \`--all\` or \`--check\` is rejected.)
 - \`fk ext uninstall <id>\`: Remove an installed extension safely.
 
 ## Skill Precedence

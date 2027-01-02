@@ -1,10 +1,18 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { DecisionModelProvider, ProviderAdapter } from "@pitchfork/core";
+import type { DatabaseSync } from "node:sqlite";
+import type * as Core from "@pitchfork/core";
+import {
+  assertValidProviderAdapter as coreAssertValidProviderAdapter,
+  PROVIDER_ID_RE as CORE_PROVIDER_ID_RE,
+  type DecisionModelProvider,
+  type ProviderAdapter,
+} from "@pitchfork/core";
 import {
   computeExtensionDigest,
   ExtensionHost,
+  type HookName as RuntimeHookName,
   loadExternalExtensions,
   PitchforkMcpServer,
   PitchforkRuntime,
@@ -18,11 +26,17 @@ import {
   writeExtensionRegistry,
 } from "@pitchfork/runtime";
 import { MockProviderAdapter } from "@pitchfork/runtime/testing";
-import { defineCommand, defineExtension } from "@pitchfork/sdk";
+import type * as Sdk from "@pitchfork/sdk";
+import {
+  assertValidProviderAdapter as sdkAssertValidProviderAdapter,
+  defineCommand,
+  defineExtension,
+  PROVIDER_ID_RE as SDK_PROVIDER_ID_RE,
+} from "@pitchfork/sdk";
 import { createFakeExtensionApi } from "@pitchfork/sdk/testing";
 import { openDataStore } from "@pitchfork/store";
 import { GitWikiStore } from "@pitchfork/wiki";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, expectTypeOf, it } from "vitest";
 
 const tempDirs: string[] = [];
 function makeTempDir(): string {
@@ -1371,5 +1385,117 @@ describe("Codex R2 security & lifecycle probes", () => {
     expect(await host.unload("orig-ok")).toBe(true);
     expect(host.has("orig-ok")).toBe(false);
     expect(providers.has("orig-ok-provider")).toBe(false);
+  });
+});
+
+describe("@pitchfork/sdk contract parity with @pitchfork/core & @pitchfork/runtime", () => {
+  it("keeps PROVIDER_ID_RE, assertValidProviderAdapter, HookName, SqliteDatabase, and public types aligned", () => {
+    expect(SDK_PROVIDER_ID_RE.source).toBe(CORE_PROVIDER_ID_RE.source);
+    expect(SDK_PROVIDER_ID_RE.flags).toBe(CORE_PROVIDER_ID_RE.flags);
+
+    const sampleAdapter = makeProviderAdapter("parity-acp");
+    expect(sdkAssertValidProviderAdapter(sampleAdapter)).toBe(
+      coreAssertValidProviderAdapter(sampleAdapter),
+    );
+    expect(() => sdkAssertValidProviderAdapter(makeProviderAdapter("BAD ID!"))).toThrow(
+      /Invalid ProviderAdapter id/,
+    );
+    expect(() => coreAssertValidProviderAdapter(makeProviderAdapter("BAD ID!"))).toThrow(
+      /Invalid ProviderAdapter id/,
+    );
+
+    // Exact HookName parity with @pitchfork/runtime.
+    expectTypeOf<RuntimeHookName>().toEqualTypeOf<Sdk.HookName>();
+
+    // Structural DatabaseSync assignability without forcing @types/node on SDK consumers.
+    expectTypeOf<DatabaseSync>().toMatchTypeOf<Sdk.SqliteDatabase>();
+    expectTypeOf<DatabaseSync>().toMatchTypeOf<ReturnType<Sdk.ExtensionApi["openSqlite"]>>();
+
+    // Bidirectional exact equality for all non-branded public contracts.
+    expectTypeOf<Core.DecisionModelProvider>().toEqualTypeOf<Sdk.DecisionModelProvider>();
+    expectTypeOf<Core.DecisionRequest>().toEqualTypeOf<Sdk.DecisionRequest>();
+    expectTypeOf<Core.DecisionResponse>().toEqualTypeOf<Sdk.DecisionResponse>();
+    expectTypeOf<Core.DecisionQuestion>().toEqualTypeOf<Sdk.DecisionQuestion>();
+    expectTypeOf<Core.DecisionAnswer>().toEqualTypeOf<Sdk.DecisionAnswer>();
+    expectTypeOf<Core.DecisionProviderCapabilities>().toEqualTypeOf<Sdk.DecisionProviderCapabilities>();
+    expectTypeOf<Core.DecisionModelProviderConfig>().toEqualTypeOf<Sdk.DecisionModelProviderConfig>();
+    expectTypeOf<Core.DecisionModelHealth>().toEqualTypeOf<Sdk.DecisionModelHealth>();
+    expectTypeOf<Core.ExtensionCapability>().toEqualTypeOf<Sdk.ExtensionCapability>();
+    expectTypeOf<Core.ExtensionManifest>().toEqualTypeOf<Sdk.ExtensionManifest>();
+    expectTypeOf<Core.PitchforkExtensionManifest>().toEqualTypeOf<Sdk.PitchforkExtensionManifest>();
+    expectTypeOf<Core.PitchforkManifestContributes>().toEqualTypeOf<Sdk.PitchforkManifestContributes>();
+    expectTypeOf<Core.ExtensionContributions>().toEqualTypeOf<Sdk.ExtensionContributions>();
+    expectTypeOf<Core.ExtensionViewPayload>().toEqualTypeOf<Sdk.ExtensionViewPayload>();
+    expectTypeOf<Core.ExtensionViewDescriptor>().toEqualTypeOf<Sdk.ExtensionViewDescriptor>();
+    expectTypeOf<Core.ExtensionViewActionDef>().toEqualTypeOf<Sdk.ExtensionViewActionDef>();
+    expectTypeOf<Core.ExtensionActionFieldDef>().toEqualTypeOf<Sdk.ExtensionActionFieldDef>();
+    expectTypeOf<Core.ExtensionActionFieldChoice>().toEqualTypeOf<Sdk.ExtensionActionFieldChoice>();
+    expectTypeOf<Core.ExtensionActionResult>().toEqualTypeOf<Sdk.ExtensionActionResult>();
+    expectTypeOf<Core.ExtensionCommandDescriptor>().toEqualTypeOf<Sdk.ExtensionCommandDescriptor>();
+    expectTypeOf<Core.ExtensionCommandResult>().toEqualTypeOf<Sdk.ExtensionCommandResult>();
+    expectTypeOf<Core.ExtensionCliCommandSpec>().toEqualTypeOf<Sdk.ExtensionCliCommandSpec>();
+    expectTypeOf<Core.ExtensionCliCommandOption>().toEqualTypeOf<Sdk.ExtensionCliCommandOption>();
+    expectTypeOf<Core.ExtensionCliCommandRegistration>().toEqualTypeOf<Sdk.ExtensionCliCommandRegistration>();
+    expectTypeOf<Core.ExtensionToolDescriptor>().toEqualTypeOf<Sdk.ExtensionToolDescriptor>();
+    expectTypeOf<Core.ExtensionWebPanelDescriptor>().toEqualTypeOf<Sdk.ExtensionWebPanelDescriptor>();
+    expectTypeOf<Core.SettingFieldSchema>().toEqualTypeOf<Sdk.SettingFieldSchema>();
+    expectTypeOf<Core.SettingFieldType>().toEqualTypeOf<Sdk.SettingFieldType>();
+    expectTypeOf<Core.ProviderCapabilities>().toEqualTypeOf<Sdk.ProviderCapabilities>();
+    expectTypeOf<Core.HealthState>().toEqualTypeOf<Sdk.HealthState>();
+    expectTypeOf<Core.HealthStatus>().toEqualTypeOf<Sdk.HealthStatus>();
+    expectTypeOf<Core.ModelInfo>().toEqualTypeOf<Sdk.ModelInfo>();
+    expectTypeOf<Core.QuotaWindow>().toEqualTypeOf<Sdk.QuotaWindow>();
+    expectTypeOf<Core.QuotaSnapshot>().toEqualTypeOf<Sdk.QuotaSnapshot>();
+    expectTypeOf<Core.ExecutionOptions>().toEqualTypeOf<Sdk.ExecutionOptions>();
+    expectTypeOf<Core.McpServerBinding>().toEqualTypeOf<Sdk.McpServerBinding>();
+    expectTypeOf<Core.SkillDescriptor>().toEqualTypeOf<Sdk.SkillDescriptor>();
+    expectTypeOf<Core.HydrationContext>().toEqualTypeOf<Sdk.HydrationContext>();
+    expectTypeOf<Core.TurnInput>().toEqualTypeOf<Sdk.TurnInput>();
+    expectTypeOf<Core.SteerInput>().toEqualTypeOf<Sdk.SteerInput>();
+    expectTypeOf<Core.InteractionRequestPayload>().toEqualTypeOf<Sdk.InteractionRequestPayload>();
+    expectTypeOf<Core.InteractionResponse>().toEqualTypeOf<Sdk.InteractionResponse>();
+    expectTypeOf<Core.RecoveryHintKind>().toEqualTypeOf<Sdk.RecoveryHintKind>();
+    expectTypeOf<Core.TokenUsage>().toEqualTypeOf<Sdk.TokenUsage>();
+    expectTypeOf<Core.CanonicalEvent>().toEqualTypeOf<Sdk.CanonicalEvent>();
+    expectTypeOf<Core.SteerMode>().toEqualTypeOf<Sdk.SteerMode>();
+    expectTypeOf<Core.PermissionMode>().toEqualTypeOf<Sdk.PermissionMode>();
+    expectTypeOf<Core.InstructionMode>().toEqualTypeOf<Sdk.InstructionMode>();
+    expectTypeOf<Core.StopIntent>().toEqualTypeOf<Sdk.StopIntent>();
+    expectTypeOf<Core.TurnTerminalStatus>().toEqualTypeOf<Sdk.TurnTerminalStatus>();
+    expectTypeOf<Core.ThreadRole>().toEqualTypeOf<Sdk.ThreadRole>();
+    expectTypeOf<Core.SegmentStatus>().toEqualTypeOf<Sdk.SegmentStatus>();
+    expectTypeOf<Core.SegmentSealReason>().toEqualTypeOf<Sdk.SegmentSealReason>();
+    expectTypeOf<Core.AttentionKind>().toEqualTypeOf<Sdk.AttentionKind>();
+    expectTypeOf<Core.AttentionSource>().toEqualTypeOf<Sdk.AttentionSource>();
+    expectTypeOf<Core.AttentionStatus>().toEqualTypeOf<Sdk.AttentionStatus>();
+    expectTypeOf<Core.AttentionOptionStyle>().toEqualTypeOf<Sdk.AttentionOptionStyle>();
+    expectTypeOf<Core.AttentionOption>().toEqualTypeOf<Sdk.AttentionOption>();
+    expectTypeOf<Core.AttentionActionKind>().toEqualTypeOf<Sdk.AttentionActionKind>();
+    expectTypeOf<Core.AttentionAction>().toEqualTypeOf<Sdk.AttentionAction>();
+    expectTypeOf<Core.AttentionSecretMeta>().toEqualTypeOf<Sdk.AttentionSecretMeta>();
+    expectTypeOf<Core.AttentionResolution>().toEqualTypeOf<Sdk.AttentionResolution>();
+    expectTypeOf<Core.Disposable>().toEqualTypeOf<Sdk.Disposable>();
+    expectTypeOf<Core.ExtensionAttentionCreateInput>().toEqualTypeOf<Sdk.ExtensionAttentionCreateInput>();
+    expectTypeOf<Core.ExtensionAttentionResolveInput>().toEqualTypeOf<Sdk.ExtensionAttentionResolveInput>();
+
+    // Branded-ID contracts: core -> sdk must hold without losing string keys or widening to any.
+    expectTypeOf<Core.ProviderAdapter>().toMatchTypeOf<Sdk.ProviderAdapter>();
+    expectTypeOf<Core.AttentionItem>().toMatchTypeOf<Sdk.AttentionItem>();
+    expectTypeOf<Core.ExtensionAttentionApi>().toMatchTypeOf<Sdk.ExtensionAttentionApi>();
+    expectTypeOf<Core.SegmentConfig>().toMatchTypeOf<Sdk.SegmentConfig>();
+    expectTypeOf<Core.SegmentRecord>().toMatchTypeOf<Sdk.SegmentRecord>();
+    expectTypeOf<Core.ActiveSegment>().toMatchTypeOf<Sdk.ActiveSegment>();
+
+    // And SDK IDs remain strict string aliases (never any/unknown) matching branded core ID keys.
+    expectTypeOf<keyof Core.AttentionItem>().toEqualTypeOf<keyof Sdk.AttentionItem>();
+    expectTypeOf<keyof Core.SegmentConfig>().toEqualTypeOf<keyof Sdk.SegmentConfig>();
+    expectTypeOf<keyof Core.SegmentRecord>().toEqualTypeOf<keyof Sdk.SegmentRecord>();
+    expectTypeOf<keyof Core.ActiveSegment>().toEqualTypeOf<keyof Sdk.ActiveSegment>();
+    expectTypeOf<keyof Core.ProviderAdapter>().toEqualTypeOf<keyof Sdk.ProviderAdapter>();
+    expectTypeOf<Sdk.EntryId>().toEqualTypeOf<string>();
+    expectTypeOf<Sdk.ThreadId>().toEqualTypeOf<string>();
+    expectTypeOf<Sdk.SegmentId>().toEqualTypeOf<string>();
+    expectTypeOf<Sdk.AttentionId>().toEqualTypeOf<string>();
+    expectTypeOf<Core.OwnerId>().toMatchTypeOf<Sdk.OwnerId>();
   });
 });

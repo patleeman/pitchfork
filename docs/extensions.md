@@ -79,7 +79,7 @@ The host rejects unapproved extensions before importing their code. If an update
 
 ## `@pitchfork/sdk`
 
-Author extensions against `@pitchfork/sdk` (never daemon internals). The SDK re-exports stable contracts from `@pitchfork/core` and adds helpers: `defineExtension`, `defineCommand`, `defineDecisionProvider`, and `defineRpcContract`. It also exports `EXTENSION_ID_RE` (lowercase alphanumeric/kebab, max 48 characters) and validates extension ids in `defineExtension`.
+Author extensions against `@pitchfork/sdk` (never daemon internals). `@pitchfork/sdk` is a standalone package with zero runtime dependencies and requires Node.js 22 or newer. It exports stable public types alongside authoring helpers: `defineExtension`, `defineCommand`, `defineProvider`, `defineDecisionProvider`, `defineRpcContract`, `assertValidProviderAdapter`, and `PROVIDER_ID_RE`. It also exports `EXTENSION_ID_RE` (lowercase alphanumeric/kebab, max 48 characters) and validates extension ids in `defineExtension`.
 
 In `setup(api)`, an extension can use:
 
@@ -91,8 +91,8 @@ In `setup(api)`, an extension can use:
 - `api.registerPanel` for Tier-B sandboxed web panels.
 - `api.registerCommand` / `api.registerCliCommand` for commands.
 - `api.registerRoute` mounted at `/ext/<id>/<path>` (private by default).
-- `api.registerProvider` for custom provider adapters (`providers:register`).
-- `api.registerDecisionProvider` for pluggable decision providers.
+- `api.registerProvider(defineProvider(adapter))` / `api.unregisterProvider(id)` for custom coding-agent provider adapters (`providers:register`). Validated with `PROVIDER_ID_RE` and `assertValidProviderAdapter`, and cleaned up automatically on unload. Inspect and manage installed coding CLI providers with `fk providers` (`list`, `browse`, `install`, `update`).
+- `api.registerDecisionProvider(defineDecisionProvider(provider))` for pluggable decision providers (`decision:register`).
 - `api.registerService` with `start()` and `stop()`.
 - `api.onHook` (`turn.before_dispatch`, `turn.after_finish`, `thread.before_fork`, `thread.before_land`, `thread.after_seal`, `hydration.extend`, `tool.before_call`).
 
