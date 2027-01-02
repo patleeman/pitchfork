@@ -58,25 +58,122 @@ export function readDocTitle(docsDir, relative) {
   return titleFromH1(raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, ""), humanize(relative));
 }
 
-/* Sidebar order mirrors docs/README.md's own structure: Overview first,
-   then Concepts & Architecture, Clients, and Extend & Operate. Any future
-   docs/*.md file not listed here is auto-appended after the groups. */
+/* Sidebar mirrors T3Code's user-journey grouping and docs/README.md order:
+   Overview first, then 7 focused groups. Existing slugs are preserved.
+   Any future docs/*.md file not listed here is auto-appended after the groups. */
 export const SIDEBAR_GROUPS = [
   {
-    label: "Concepts & Architecture",
+    label: "Getting started",
+    collapsed: false,
+    files: ["install.md", "faq.md"],
+  },
+  {
+    label: "Everyday workflow",
+    collapsed: false,
     files: [
       "concepts.md",
-      "architecture.md",
+      "fork-and-merge.md",
       "communication.md",
-      "wiki-and-monologue.md",
-      "providers.md",
+      "projects-and-pages.md",
+      "composer.md",
+      "verification.md",
     ],
   },
-  { label: "Clients", files: ["desktop.md", "cli-and-tui.md", "mobile.md"] },
-  { label: "Extend & Operate", files: ["extensions.md", "operations.md"] },
+  {
+    label: "Knowledge & autonomy",
+    collapsed: true,
+    files: [
+      "wiki-and-monologue.md",
+      "skills.md",
+      "monologue.md",
+      "automations.md",
+      "involvement.md",
+    ],
+  },
+  {
+    label: "Providers",
+    collapsed: true,
+    files: [
+      "providers.md",
+      "providers-claude-code.md",
+      "providers-codex.md",
+      "providers-antigravity.md",
+      "providers-pi.md",
+      "providers-opencode.md",
+      "providers-acp.md",
+    ],
+  },
+  {
+    label: "Clients & remote",
+    collapsed: true,
+    files: ["desktop.md", "cli-and-tui.md", "mobile.md", "remote-hosts.md", "notifications.md"],
+  },
+  {
+    label: "Extensions & integrations",
+    collapsed: true,
+    files: [
+      "extensions.md",
+      "mcp-and-tools.md",
+      "builtin-extensions.md",
+      "secrets-and-guardrails.md",
+    ],
+  },
+  {
+    label: "Operations & reference",
+    collapsed: true,
+    files: [
+      "operations.md",
+      "cli-reference.md",
+      "configuration.md",
+      "usage-and-limits.md",
+      "troubleshooting.md",
+      "architecture.md",
+    ],
+  },
 ];
+
+const SIDEBAR_LABELS = new Map([
+  ["README.md", "Overview"],
+  ["install.md", "Install & quickstart"],
+  ["faq.md", "FAQ"],
+  ["concepts.md", "One Agent & Main"],
+  ["fork-and-merge.md", "Fork & merge"],
+  ["communication.md", "Attention Dock & decisions"],
+  ["projects-and-pages.md", "Projects & Pages"],
+  ["composer.md", "Composer & rich replies"],
+  ["verification.md", "Verification & review"],
+  ["wiki-and-monologue.md", "Self-managed Wiki"],
+  ["skills.md", "Skills & slash commands"],
+  ["monologue.md", "Background Monologue"],
+  ["automations.md", "Automations & wakeups"],
+  ["involvement.md", "Involvement & standing rules"],
+  ["providers.md", "Meta-Harness & routing"],
+  ["providers-claude-code.md", "Claude Code"],
+  ["providers-codex.md", "Codex"],
+  ["providers-antigravity.md", "Antigravity"],
+  ["providers-pi.md", "Pi"],
+  ["providers-opencode.md", "OpenCode"],
+  ["providers-acp.md", "ACP providers"],
+  ["desktop.md", "Desktop & Workbench"],
+  ["cli-and-tui.md", "Terminal (fk-rex TUI)"],
+  ["mobile.md", "iPhone / Mobile"],
+  ["remote-hosts.md", "Remote hosts & Tailscale"],
+  ["notifications.md", "Notifications"],
+  ["extensions.md", "Extensions & SDK"],
+  ["mcp-and-tools.md", "MCP servers & tools"],
+  ["builtin-extensions.md", "Built-in extensions"],
+  ["secrets-and-guardrails.md", "Secrets & guardrails"],
+  ["operations.md", "Running fkd in background"],
+  ["cli-reference.md", "CLI reference (fk)"],
+  ["configuration.md", "Configuration & settings"],
+  ["usage-and-limits.md", "Usage, retries & limits"],
+  ["troubleshooting.md", "Backups & troubleshooting"],
+  ["architecture.md", "Architecture & internals"],
+]);
 
 export function sidebarLabel(docsDir, relative) {
   if (slugForEntry(relative) === "docs") return "Overview";
+  const mapped = SIDEBAR_LABELS.get(relative);
+  if (mapped) return mapped;
   return readDocTitle(docsDir, relative).replace(/^Pitchfork\s+/, "");
 }

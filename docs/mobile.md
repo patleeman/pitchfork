@@ -2,6 +2,8 @@
 
 Mobile is a zero-dependency native SwiftUI iOS app in `apps/mobile/`.
 It builds with XcodeGen and talks to `fkd` over HTTP and WebSocket.
+Use it to approve, discuss, and steer work from anywhere. Pairing is
+the one setup step; everything else mirrors Desktop and `fk-rex`.
 
 ## Posture ergonomics
 
@@ -12,7 +14,8 @@ Keep rail controls below the reserved cluster zone with a small gutter
 beside the rail.
 
 Unfolded postures split Main and Workbench into two panes with swap and
-fork-point sync. Primary buttons stay at least 44×44 points.
+fork-point sync. Primary buttons stay at least 44×44 points. Check
+folded and two-pane postures in dark and light themes.
 
 ## Attention Dock and Discuss tether
 
@@ -28,14 +31,37 @@ hides at zero open items. It supports all four kinds (`decision`,
   `item.id`. Switching servers or disconnecting purges every in-memory
   secret draft immediately.
 
-See [Communication](communication.md) for the shared queue contract.
+See [`communication.md`](communication.md) for the shared queue contract
+and [`notifications.md`](notifications.md) for push delivery.
+
+## Wiki: recursive nested folder tree
+
+`apps/mobile/Sources/Core/WikiTreeBuilder.swift` builds a recursive
+nested folder/file tree matching Desktop
+(`apps/desktop/src/lib/wiki-tree.ts`). Folders nest to any depth;
+expansion state keys on the canonical folder path (for example
+`/domains/design`), not on display labels.
+
+| Node type | What it is                                                                                                                       | On tap                                                      |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| Folder    | A directory such as `/domains/design`, backed by an overview page (`index.md` or an absorbed sibling `<folder>.md`) when present | Expands or collapses; opens its overview page if one exists |
+| File      | A single Wiki page with its canonical path                                                                                       | Opens the page                                              |
+
+Each node carries a `searchText` haystack (path, name, title, and
+summary) for search, and folders report a `descendantCount` of openable
+descendant pages, excluding the folder's own overview page. The tree
+flattens into visible rows with a depth value for indentation, and
+top-level sections preserve the exact builder ordering. A folder
+without an overview page still expands; it simply has no `pagePath`.
 
 ## Multi-server profiles
 
 `AppSettings.swift` persists `SavedServer` profiles so you can keep
 multiple local or remote `fkd` hosts and switch with one tap. Each
 server's Bearer token is isolated in the iOS Keychain via
-`KeychainStore.swift`.
+`KeychainStore.swift`. Switching servers purges in-memory secret drafts
+(see above). For server URLs and tokens on the daemon side, see
+[`remote-hosts.md`](remote-hosts.md).
 
 ## Pairing and ATS hardening
 
@@ -46,8 +72,14 @@ connection sheet. Run `fk pair` on the daemon host to print the code:
 fk pair
 ```
 
-The app also handles `pitchfork://pair?url=...&name=...&token=...` deep
-links through `.onOpenURL`.
+The app also handles `pitchfork://pair?url=...&name=...&token=...`
+deep links through `.onOpenURL` (`PitchforkMobileApp.swift`).
+`fk pair` discovers candidates in order: a configured URL, then
+Tailscale, then LAN, then loopback. Each candidate carries a transport
+label and a `recommended` flag. Scan the recommended candidate first;
+use another only when the first cannot reach your phone. See
+[`remote-hosts.md`](remote-hosts.md) for transports and
+[`install.md`](install.md) for first setup.
 
 In `apps/mobile/project.yml`, App Transport Security enables
 `NSAllowsLocalNetworking: true` and an explicit `NSExceptionDomains`
@@ -60,7 +92,8 @@ private HTTP requests.
 
 First launch without a daemon URL offers **Try Demo**. It loads neutral
 demo data for Main, Pages, Designs, Wiki, Ledger, and Settings. Pass
-`-demo` or `--demo` as a launch argument in Xcode.
+`-demo` or `--demo` as a launch argument in Xcode. Demo data never
+contacts a daemon.
 
 ## Contributor build
 
@@ -80,12 +113,15 @@ xcodebuild test -scheme PitchforkMobile -destination 'platform=iOS Simulator,nam
 
 Signing stays generic in this repository. Copy
 `Local.xcconfig.example` to the untracked `Local.xcconfig` and set your
-own team and bundle identifier there.
+own team and bundle identifier there. Never commit a real bundle or
+team ID.
 
 ## Push notifications
 
 `fkd` delivers APNs pushes through the `push-notifications` extension.
-Grant permission in **Library → Settings → Push Notifications**.
+Grant permission in **Library → Settings → Push Notifications**. See
+[`notifications.md`](notifications.md) for channels, quiet hours, and
+cooldowns.
 
 ## Verify
 
@@ -95,4 +131,6 @@ xcodebuild test -scheme PitchforkMobile -destination 'platform=iOS Simulator,nam
 apps/mobile/scripts/visual-qa.sh
 ```
 
-Check folded and two-pane postures in dark and light themes.
+Check folded and two-pane postures in dark and light themes. See
+[`troubleshooting.md`](troubleshooting.md) when a build or pairing step
+fails.

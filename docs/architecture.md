@@ -31,15 +31,57 @@ project references in sync.
 | `runtime`   | Engine, MCP, hooks, `ExtensionHost`, decision registry, and hydration.    |
 | `cli`       | `fk`, `fkd`, `fk-runner`, server profiles, built-ins, and HTTP server.    |
 
+## Package dependency graph
+
+Packages form a strict DAG. A package imports only from earlier
+layers, never sideways or back. The build order is `core` first,
+then `{store, wiki, providers, sdk}`, then `runtime`, then `cli`.
+`node scripts/check-repo.mjs` enforces the DAG and keeps workspace
+project references in sync. Add a new package by placing it in the
+right layer and declaring the dependency in its `package.json`.
+
+```mermaid
+flowchart LR
+  CORE[core] --> STORE[store]
+  CORE --> WIKI[wiki]
+  CORE --> PROVIDERS[providers]
+  CORE --> SDK[sdk]
+  STORE --> RUNTIME[runtime]
+  WIKI --> RUNTIME
+  PROVIDERS --> RUNTIME
+  SDK --> RUNTIME
+  RUNTIME --> CLI[cli]
+```
+
 ## Storage
 
-- `ledger.db` stores immutable Ledger events in WAL mode. SQLite triggers
-  block updates and deletes on events.
-- `attention_items` (schema v16) stores unified Attention Queue rows
-  with durable cooldown deduplication across restarts.
-- Thread activity lives in `threads/` as JSONL with `.idx` offsets.
-- Large payloads spill into content-addressed `blobs/`.
-- `search.db` is a rebuildable FTS5 index. It is not a source of truth.
+The data directory holds one SQLite database, JSONL thread logs,
+and a blob store. Each layer has a single source of truth.
+
+- `ledger.db` is the source of truth. It stores immutable Ledger
+  events in WAL mode. SQLite triggers block updates and deletes on
+  events, so history is append-only. Migrations run in order, each
+  in its own transaction, and record themselves in `schema_migrations`.
+  The current schema version is **v17**.
+- `attention_items` (schema v16, hygiene sweep in v17) stores the
+  unified Attention Queue rows with durable cooldown deduplication
+  across restarts. Schema v16 backfills open inbox items into
+  `attention_items`, keeping one open row per dedupe key. Schema v17
+  (`attention_queue_hygiene`) re-creates the open-items index ordered
+  by blocking, urgent, and recency, and runs an idempotent hygiene
+  sweep that expires stale open rows: notices linked to landed or
+  discarded threads, duplicates, and garbled fragments. The sweep
+  never expires open `approval` or `secret` items, blocking items,
+  or active automation notices.
+- Thread activity lives in `threads/` as JSONL, one line per event,
+  with `.idx` offset files so a client can resume from a byte offset
+  without re-reading the whole log. The JSONL log is the record of
+  what a thread did; the Ledger records what the system decided.
+- Large payloads spill into content-addressed `blobs/`, keyed by
+  content hash. The same payload stored twice takes one copy.
+- `search.db` is a rebuildable FTS5 index over the Ledger and Wiki.
+  It is not a source of truth. Delete it and the daemon rebuilds it
+  from `ledger.db`. Search never writes back to the Ledger.
 - Restart expires orphaned approvals and interrupts orphaned Workers.
   A restart never auto-approves a pending request. See
   [Operations](operations.md) for backup and restore.
@@ -47,7 +89,11 @@ project references in sync.
 ## Worktrees and review
 
 Each Worker runs in an isolated Git worktree. `withRepoMergeLock`
-serializes merges per repository in strict FIFO order. Before landing,
+serializes merges per repository in strict FIFO order: requests
+queue in arrival order and run one at a time, so two Workers never
+merge into the same checkout at once. The lock is keyed by the
+repository top-level path, so different repositories merge in
+parallel. Before landing,
 `validateWorktreeMerge` checks worktree presence, clean state, new
 commits, clean target checkout, and rebase state for `ff-only`.
 `squash` conflicts roll back inside the same critical section without
@@ -108,8 +154,11 @@ and Quint specifications replayed against real code:
   `packages/runtime/test/formal-invariants.test.ts` runs bounded
   runtime invariant checks.
 - **Quint + ITF trace replay:** Three Quint models ship with recorded
-  ITF traces replayed step by step against real SQLite, runtime, and
-  Git implementations:
+  ITF traces in `formal/traces/` (`attention-queue.itf.json`,
+  `turn-lifecycle.itf.json`, `worktree-merge.itf.json`), replayed step
+  by step against real SQLite, runtime, and Git implementations. A
+  step that the real code cannot reach fails the test, so the model
+  and the code cannot drift apart silently:
   - [`formal/AttentionQueue.qnt`](../formal/AttentionQueue.qnt) →
     `packages/store/test/attention-quint-replay.test.ts`
   - [`formal/TurnLifecycle.qnt`](../formal/TurnLifecycle.qnt) →

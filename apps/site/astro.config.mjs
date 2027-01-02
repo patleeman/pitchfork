@@ -20,6 +20,7 @@ const sidebar = [
     : []),
   ...SIDEBAR_GROUPS.map((group) => ({
     label: group.label,
+    collapsed: Boolean(group.collapsed),
     items: group.files.filter((file) => docsFiles.includes(file)).map(itemFor),
   })),
   ...docsFiles.filter((file) => !known.has(file) && slugForEntry(file) !== "docs").map(itemFor),
@@ -31,7 +32,7 @@ export default defineConfig({
     starlight({
       title: "Pitchfork",
       description:
-        "Local supervisor for parallel coding agents using isolated Git worktrees, an append-only SQLite ledger, and a Git-backed wiki.",
+        "One Agent. The only one you need. Documentation for Pitchfork's meta-harness, background workers, self-managed Wiki, providers, clients, and operations.",
       head: [
         {
           tag: "meta",

@@ -1,10 +1,36 @@
 # Wiki and Monologue
 
-The Tree Wiki is living memory stored as Git-backed Markdown. Agents
-inherit rules automatically. Monologue is an optional background loop
-that keeps notes and escalates issues clearly.
+The Wiki is your agent's memory. Teach it rules in plain language, and
+it keeps those rules organized on its own. Monologue is the quiet
+background loop that maintains that memory. See
+[Monologue](monologue.md) for the full loop.
 
-## Taxonomy
+## Teach rules naturally
+
+Tell Main what you want it to remember. State the rule, the reason,
+and when it applies:
+
+> Always run the test suite before landing. If a test fails, send the
+> work back and name the failing check.
+
+Main proposes a Wiki edit with `wiki_propose`. The edit goes to a
+review group. You approve or reject the group as a whole:
+
+```sh
+fk wiki pending
+fk wiki approve <id>
+fk wiki reject <id>
+```
+
+Use `fk wiki lint` before a proposal lands. Use `fk wiki tree` and
+`fk wiki read <path>` to inspect the tree.
+
+## How the Wiki stays organized
+
+Pages inherit rules from their ancestors. A child page overrides a
+parent only on the keys it sets. This keeps one source per rule.
+
+The main paths are:
 
 | Path         | Job                                             |
 | ------------ | ----------------------------------------------- |
@@ -14,58 +40,37 @@ that keeps notes and escalates issues clearly.
 | `/projects/` | One page per repo: goal, rules, verification.   |
 | `/skills/`   | Runbooks agents load on demand.                 |
 
-A page inherits rules from its ancestors. A child page overrides a
-parent only on the keys it sets. Upward-only authorship means a leaf
-Worker proposes edits; it cannot author root rules directly.
+A Project page mounts the domain pages it needs. A mount shows the
+inherited chain without copying pages or leaking unrelated project
+rules to Workers.
 
-## Proposals and review
+## Self-maintenance
 
-Agents propose Wiki edits with `wiki_propose`. Proposals land in a
-grouped review. Approve or reject the group as a whole:
+Supervisors propose, condense, and cull Wiki edits inside scopes they
+own. `wiki-cull` scans for stale, duplicate, or orphaned pages and
+creates reviewable batches. Root and `/monologue/` pages stay
+protected from deletion. Proposals must pass the linter before
+landing.
 
-```sh
-fk wiki pending
-fk wiki approve <id>
-fk wiki reject <id>
-```
+Leaf Workers cannot author Wiki edits. They propose upward and report
+reusable notes in their final summary. Only supervisors verify and
+land Wiki changes.
 
-Run `fk wiki lint` to check links, mounts, and schema before a
-proposal lands. `fk wiki tree` and `fk wiki read <path>` inspect the
-tree.
+## Monologue, at a glance
 
-## Mounts
+Monologue starts disabled (`enabled: false`) on fresh installs.
+Enable it in Settings when you want periodic background sweeps. It
+runs at most two rounds, stays silent by default, and writes short
+notes to `/monologue/notes.md` and the Ledger. Human-facing decisions
+go to the Attention Dock, not to a chat flood.
 
-A Project mounts the pages it needs. A mount shows the inherited
-chain for that Project without copying pages or leaking unrelated
-project rules to Workers.
+See [Monologue](monologue.md) for cadence, cooldowns, and escalation.
+See [Architecture](architecture.md) for the Git plumbing behind the
+Wiki. See [Skills](skills.md) for on-demand runbooks.
 
-## Wiki-cull
+## Good Wiki habits
 
-`wiki-cull` scans the Wiki for stale, duplicate, or orphaned pages and
-creates reviewable batches. Root and `/monologue/` pages are protected
-from deletion. Proposals must pass the linter before landing.
-
-## Internal Monologue
-
-Monologue starts **disabled** (`enabled: false`) on fresh installs.
-Enable it in Settings when you want periodic background sweeps.
-Existing installs with `enabled: true` keep their setting untouched.
-
-When enabled, Monologue reads the Ledger and Wiki, writes short notes,
-and stays silent by default:
-
-- **Two-round cap.** Loops run at most two rounds, then stop.
-- **Silent sweeps.** Routine upkeep replies `::silent` and writes to
-  `/monologue/notes.md` and the Ledger.
-- **Roster and notes.** `/monologue/roster.md` holds standing playbooks;
-  `/monologue/notes.md` carries short notes between runs.
-- **Escalation hierarchy.**
-  - Quiet handoffs to Main use `monologue_escalate_to_main` (at most 2
-    escalations per wake, with cooldown deduplication) for safe
-    `hands-off` ops issues or active-worker problems Main can handle
-    without interrupting you.
-  - Human-facing decisions and notices use `ask_human` (`kind: "notice"`
-    or `"decision"`, with `urgent: true` for Tier-3 push) in the
-    Attention Dock.
-
-See [Communication](communication.md) for the Attention Dock contract.
+- State rules as checkable actions, not wishes.
+- Keep one rule in one place. Delete the duplicate when you move it.
+- Name the scope: root, domain, project, or role.
+- Let supervisors clean up. Do not hand-edit inherited rules.

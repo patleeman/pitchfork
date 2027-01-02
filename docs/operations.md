@@ -54,6 +54,71 @@ fk daemon uninstall
 For foreground use, run `fk serve` with no other daemon on that data
 directory.
 
+## Daemon lifecycle
+
+`fk daemon` manages one daemon per data directory. `status` reports
+whether the service is installed and active, the data directory, log
+and socket paths, and the discovered daemon record. `logs` reads
+`fkd.log`; add `-f` to follow it and `-n 80` to limit the last lines.
+
+```sh
+fk daemon install [--host 127.0.0.1] [--port 4790]
+fk daemon status
+fk daemon logs -f
+fk daemon start
+fk daemon stop
+fk daemon restart [--when-idle | --now] [--delay-ms <ms>] [--no-wait-workers]
+fk daemon uninstall
+```
+
+Install writes a systemd `--user` unit named `pitchfork.service`
+(`Restart=on-failure`, two seconds between restarts) on Linux or a
+launchd plist on macOS, then starts the service and waits for `fkd`
+to report healthy. The daemon writes its discovery record to
+`<dataDir>/daemon.json`, so clients attach through that record instead
+of a guessed port. Uninstall stops the daemon first, then removes
+the unit or plist. On other operating systems, install fails with a
+clear message and a detached `fk serve` run is the fallback.
+
+Use one data directory per service. Two daemons on the same directory
+can overwrite each other's discovery record and lock the same databases.
+Use `PITCHFORK_DATA_DIR` to separate test and production data.
+
+See [Usage and limits](usage-and-limits.md) for worker caps, retries,
+and keep-awake, and [Troubleshooting](troubleshooting.md) for
+diagnostics and restore steps.
+
+## Restart safety
+
+`restart` stops and starts the daemon. Use `--when-idle` to wait
+until active workers finish, `--now` to restart at once, and
+`--delay-ms` to add a delay before stopping. `--no-wait-workers`
+restarts without waiting for workers.
+
+A restart does not approve pending requests. It expires orphaned
+approvals and interrupts orphaned Workers. Check the result with
+`fk thread list` and `fk daemon logs -f`. If a turn was interrupted,
+re-run it from the thread instead of assuming it finished.
+
+To stop work cleanly, pause writes where possible, run a backup,
+then restart. Do not edit live database files by hand.
+
+## Updating and release verification
+
+Reinstall with the same installer and add `--version vX.Y.Z` to pin
+a release. The installer verifies `SHA256SUMS.txt` before it writes
+anything, and it rolls back on failure or signal. After updating,
+run `fk daemon restart`, then `fk daemon status` and
+`fk settings validate`.
+
+Verify a downloaded release the same way: download `SHA256SUMS.txt`
+and the archive, then compare the SHA-256 value. Do not skip this
+check for a tarball from a shared host. Homebrew users update with
+the normal package manager and then restart the daemon.
+
+Check [CLI reference](cli-reference.md) for exact flags and
+[Configuration](configuration.md) for precedence and settings keys.
+
 `PITCHFORK_DATA_DIR` overrides the default data directory. Use
 `fk settings path`, `fk settings edit`, and `fk settings validate` for
 `settings.json`. Flags beat environment variables, which beat settings,
