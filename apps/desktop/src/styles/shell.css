@@ -188,6 +188,10 @@
   min-height: 44px;
 }
 
+[data-narrow="1"] [data-rail-overlay="1"] [data-rail-footer] button[data-host-status-btn] {
+  padding-right: 15px;
+}
+
 /* Rendered Markdown prose (marked + DOMPurify) styled to match BB's MarkdownPreview */
 .pf-prose {
   font-size: var(--text-sm);

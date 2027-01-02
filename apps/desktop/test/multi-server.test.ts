@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { resolveTokenAfterUrlChange } from "../src/components/ConnectionSettingsSection";
+import {
+  resolveTokenAfterUrlChange,
+  serverActionAriaLabel,
+} from "../src/components/ConnectionSettingsSection";
 import { FkdClient } from "../src/lib/api";
 import {
   api,
@@ -32,6 +35,8 @@ import { DEFAULT_PREFS, loadPrefs, PREFS_STORAGE_KEY, savePrefs } from "../src/l
 import {
   createDefaultLocalProfile,
   deleteServerToken,
+  deriveServerName,
+  formatServerDisplayName,
   loadServerToken,
   migrateSavedServers,
   normalizeServerUrl,
@@ -197,6 +202,162 @@ describe("multi-server profile store", () => {
     expect(await loadServerToken("srv-b", "https://b.example", { tauriRuntime: false })).toBe(
       "secret-b",
     );
+  });
+
+  it("derives clean short machine names while preserving IPs, loopback, and public domains", () => {
+    expect(deriveServerName("http://127.0.0.1:4790")).toBe("Local");
+    expect(deriveServerName("http://localhost:4790")).toBe("Local");
+    expect(deriveServerName("http://[::1]:4790")).toBe("Local");
+
+    // Tailscale MagicDNS and local/mDNS/LAN domains shorten to first DNS label.
+    expect(deriveServerName("https://box.tail12345.ts.net:4790")).toBe("box");
+    expect(deriveServerName("https://node-1.sub.tail12345.ts.net")).toBe("node-1");
+    expect(deriveServerName("http://box.tail12345.ts.net.:4790")).toBe("box");
+    expect(deriveServerName("http://studio.local:4790")).toBe("studio");
+    expect(deriveServerName("http://build-box.lan:4790")).toBe("build-box");
+    expect(deriveServerName("http://nas.home.arpa:4790")).toBe("nas");
+    expect(deriveServerName("http://devbox.localdomain:4790")).toBe("devbox");
+
+    // Bare suffixes stay intact rather than producing empty labels.
+    expect(deriveServerName("https://ts.net:4790")).toBe("ts.net");
+    expect(deriveServerName("http://local:4790")).toBe("local");
+
+    // IPv4 and IPv6 literals are never split on dots or colons.
+    expect(deriveServerName("http://100.64.1.2:4790")).toBe("100.64.1.2");
+    expect(deriveServerName("http://192.168.10.25:4790")).toBe("192.168.10.25");
+    expect(deriveServerName("http://[fd7a:115c:a1e0::42]:4790")).toBe("[fd7a:115c:a1e0::42]");
+
+    // Regular public domains and single-label hosts stay recognizable.
+    expect(deriveServerName("https://daemon.example.com:8443")).toBe("daemon.example.com");
+    expect(deriveServerName("http://atlas:4790")).toBe("atlas");
+  });
+
+  it("formats saved profile display names without overwriting explicit custom nicknames", () => {
+    // Legacy auto-derived raw hostnames / hosts / URLs render cleanly as short names.
+    expect(
+      formatServerDisplayName({
+        name: "mybox.tail12345.ts.net",
+        url: "http://mybox.tail12345.ts.net:4790",
+      }),
+    ).toBe("mybox");
+    expect(
+      formatServerDisplayName({
+        name: "MYBOX.TAIL12345.TS.NET.",
+        url: "http://mybox.tail12345.ts.net:4790",
+      }),
+    ).toBe("mybox");
+    expect(
+      formatServerDisplayName({
+        name: "mybox.tail12345.ts.net:4790",
+        url: "http://mybox.tail12345.ts.net:4790",
+      }),
+    ).toBe("mybox");
+    expect(
+      formatServerDisplayName({
+        name: "http://studio.local:4790",
+        url: "http://studio.local:4790",
+      }),
+    ).toBe("studio");
+    expect(
+      formatServerDisplayName({
+        name: "studio.local",
+        url: "http://studio.local:4790",
+      }),
+    ).toBe("studio");
+    expect(
+      formatServerDisplayName({
+        name: "server.lan",
+        url: "http://server.lan:4790",
+      }),
+    ).toBe("server");
+    expect(
+      formatServerDisplayName({
+        name: "127.0.0.1",
+        url: "http://127.0.0.1:4790",
+      }),
+    ).toBe("Local");
+    expect(
+      formatServerDisplayName({
+        name: "   ",
+        url: "http://nas.home.arpa:4790",
+      }),
+    ).toBe("nas");
+
+    // IP addresses remain intact.
+    expect(
+      formatServerDisplayName({
+        name: "100.64.1.2",
+        url: "http://100.64.1.2:4790",
+      }),
+    ).toBe("100.64.1.2");
+
+    // Explicit custom nicknames are preserved verbatim.
+    expect(
+      formatServerDisplayName({
+        name: "Work Box",
+        url: "http://workstation.tail12345.ts.net:4790",
+      }),
+    ).toBe("Work Box");
+    expect(
+      formatServerDisplayName({
+        name: "Studio Mac",
+        url: "http://studio.local:4790",
+      }),
+    ).toBe("Studio Mac");
+    expect(
+      formatServerDisplayName({
+        name: "Local Dev",
+        url: "http://127.0.0.1:4790",
+      }),
+    ).toBe("Local Dev");
+    expect(
+      formatServerDisplayName({
+        name: "alias.tail99999.ts.net",
+        url: "http://other.tail12345.ts.net:4790",
+      }),
+    ).toBe("alias.tail99999.ts.net");
+
+    // Non-shortened hostnames must preserve intentional custom casing/suffix nicknames verbatim.
+    expect(
+      formatServerDisplayName({
+        name: "BOX",
+        url: "http://box:4790",
+      }),
+    ).toBe("BOX");
+    expect(
+      formatServerDisplayName({
+        name: "Box.",
+        url: "http://box:4790",
+      }),
+    ).toBe("Box.");
+    expect(
+      formatServerDisplayName({
+        name: "Box:4790",
+        url: "http://box:4790",
+      }),
+    ).toBe("Box:4790");
+    expect(
+      formatServerDisplayName({
+        name: "LOCALHOST",
+        url: "http://localhost:4790",
+      }),
+    ).toBe("LOCALHOST");
+  });
+
+  it("disambiguates Edit/Remove aria-labels when saved servers collide on short display name", () => {
+    const profiles = [
+      { id: "srv_ts", name: "box.tail1.ts.net", url: "http://box.tail1.ts.net:4790" },
+      { id: "srv_mdns", name: "box.local", url: "http://box.local:4790" },
+      { id: "srv_studio", name: "studio.local", url: "http://studio.local:4790" },
+    ];
+    expect(serverActionAriaLabel("Edit", profiles[0]!, profiles)).toBe(
+      "Edit box (http://box.tail1.ts.net:4790)",
+    );
+    expect(serverActionAriaLabel("Remove", profiles[1]!, profiles)).toBe(
+      "Remove box (http://box.local:4790)",
+    );
+    expect(serverActionAriaLabel("Edit", profiles[2]!, profiles)).toBe("Edit studio");
+    expect(serverActionAriaLabel("Remove", profiles[2]!, profiles)).toBe("Remove studio");
   });
 });
 

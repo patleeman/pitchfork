@@ -23,7 +23,12 @@ import {
 } from "../lib/app";
 import { isEmbedRequest } from "../lib/embed";
 import { LOOPBACK_URL } from "../lib/prefs";
-import { loadServerToken, type SavedServerProfile, validateServerUrl } from "../lib/servers";
+import {
+  formatServerDisplayName,
+  loadServerToken,
+  type SavedServerProfile,
+  validateServerUrl,
+} from "../lib/servers";
 import { useStore } from "../lib/store";
 import { isTauri } from "../lib/transport";
 import { ActionButton, Row, Stack, StatusDot, Surface, Text } from "../ui";
@@ -79,6 +84,20 @@ const EMPTY_ADD_FORM: ServerFormState = {
   hasExistingToken: false,
   tokenClearedByUrlChange: false,
 };
+
+export function serverActionAriaLabel(
+  action: "Edit" | "Remove",
+  profile: Pick<SavedServerProfile, "id" | "name" | "url">,
+  profiles: readonly Pick<SavedServerProfile, "id" | "name" | "url">[],
+): string {
+  const displayName = formatServerDisplayName(profile);
+  const lowerDisplay = displayName.toLowerCase();
+  const hasCollision = profiles.some(
+    (other) =>
+      other.id !== profile.id && formatServerDisplayName(other).toLowerCase() === lowerDisplay,
+  );
+  return hasCollision ? `${action} ${displayName} (${profile.url})` : `${action} ${displayName}`;
+}
 
 export interface ConnectionSettingsSectionProps {
   connDotTone: "info" | "success" | "warning" | "danger";
@@ -243,7 +262,11 @@ export const ConnectionSettingsSection = forwardRef<HTMLDivElement, ConnectionSe
           setProfiles(p.savedServers);
           setActiveId(p.activeServerId);
           closeForm();
-          notify(switchNow ? `Switched to ${saved.name}` : `Saved ${saved.name}`);
+          notify(
+            switchNow
+              ? `Switched to ${formatServerDisplayName(saved)}`
+              : `Saved ${formatServerDisplayName(saved)}`,
+          );
         }
       } finally {
         setSaving(false);
@@ -262,7 +285,7 @@ export const ConnectionSettingsSection = forwardRef<HTMLDivElement, ConnectionSe
           const p = getPrefs();
           setProfiles(p.savedServers);
           setActiveId(p.activeServerId);
-          notify(`Switched to ${profile.name}`);
+          notify(`Switched to ${formatServerDisplayName(profile)}`);
         }
       } finally {
         setSwitchingId(null);
@@ -284,7 +307,7 @@ export const ConnectionSettingsSection = forwardRef<HTMLDivElement, ConnectionSe
           delete next[profile.id];
           return next;
         });
-        notify(`Removed ${profile.name}`);
+        notify(`Removed ${formatServerDisplayName(profile)}`);
       }
     };
 
@@ -409,6 +432,7 @@ export const ConnectionSettingsSection = forwardRef<HTMLDivElement, ConnectionSe
             <div className="overflow-hidden rounded-md border border-border-seam bg-background">
               {profiles.map((profile, idx) => {
                 const isActive = profile.id === activeId;
+                const displayName = formatServerDisplayName(profile);
                 const result = testResults[profile.id];
                 const isTesting = testingId === profile.id;
                 const isSwitching = switchingId === profile.id;
@@ -426,7 +450,7 @@ export const ConnectionSettingsSection = forwardRef<HTMLDivElement, ConnectionSe
                     <Stack gap="none" className="min-w-[140px] flex-1">
                       <Row gap="xs" align="center" className="min-w-0">
                         <span className="truncate text-xs font-medium text-foreground">
-                          {profile.name}
+                          {displayName}
                         </span>
                         {isActive && <Badge variant="success">Active</Badge>}
                       </Row>
@@ -472,7 +496,7 @@ export const ConnectionSettingsSection = forwardRef<HTMLDivElement, ConnectionSe
                         variant="ghost"
                         size="xs"
                         disabled={embedMode}
-                        aria-label={`Edit ${profile.name}`}
+                        aria-label={serverActionAriaLabel("Edit", profile, profiles)}
                         data-server-row-edit={profile.id}
                         onClick={() => void openEditForm(profile)}
                       >
@@ -483,7 +507,7 @@ export const ConnectionSettingsSection = forwardRef<HTMLDivElement, ConnectionSe
                           variant="ghost"
                           size="xs"
                           disabled={embedMode}
-                          aria-label={`Remove ${profile.name}`}
+                          aria-label={serverActionAriaLabel("Remove", profile, profiles)}
                           data-server-row-remove={profile.id}
                           onClick={() => void handleRemove(profile)}
                         >

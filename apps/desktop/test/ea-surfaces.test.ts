@@ -4,6 +4,7 @@ import benchHeaderSource from "../src/components/BenchHeader.tsx?raw";
 import connectionSettingsSource from "../src/components/ConnectionSettingsSection.tsx?raw";
 import {
   formatHostTooltip,
+  hostStatusCue,
   hostStatusTone,
   isDelegatedProject,
   latestProjectActivityIso,
@@ -287,6 +288,13 @@ describe("EA Desktop 1-line seams & state helpers", () => {
     expect(hostStatusTone("live", "connecting")).toBe("warning");
     expect(hostStatusTone("live", "closed")).toBe("danger");
 
+    // Status cue stays quiet when live and healthy, surfaces text otherwise.
+    expect(hostStatusCue("live", "open")).toBeNull();
+    expect(hostStatusCue("demo", "open")).toBe("Demo");
+    expect(hostStatusCue("live", "connecting")).toBe("Connecting…");
+    expect(hostStatusCue("connecting", "closed")).toBe("Connecting…");
+    expect(hostStatusCue("live", "closed")).toBe("Offline");
+
     expect(
       formatHostTooltip({
         hostLabel: "atlas",
@@ -309,16 +317,45 @@ describe("EA Desktop 1-line seams & state helpers", () => {
       }),
     ).toBe("Host: demo · demo · ledger #0 — Switch server or open Connection settings");
 
-    // Left rail stays sparse with zero QR pairing state and uses ServerSwitcherPopover.
+    // Left rail stays sparse with zero QR pairing state, uses a contained two-row footer,
+    // and places ServerSwitcherPopover full-width above Settings + ThemePopoverTrigger.
     expect(leftRailSource).not.toContain("PairMobileCard");
     expect(leftRailSource).toContain("ServerSwitcherPopover");
+    expect(leftRailSource).toContain("overflow-hidden border-r border-border-seam bg-sidebar");
+    const footerIdx = leftRailSource.indexOf("data-rail-footer");
+    const footerSlice = leftRailSource.slice(footerIdx);
+    const switcherIdx = footerSlice.indexOf("<ServerSwitcherPopover />");
+    const settingsIdx = footerSlice.indexOf("openSettings()");
+    const themeIdx = footerSlice.indexOf("<ThemePopoverTrigger />");
+    expect(footerIdx).toBeGreaterThan(-1);
+    expect(switcherIdx).toBeGreaterThan(-1);
+    expect(switcherIdx).toBeLessThan(settingsIdx);
+    expect(settingsIdx).toBeLessThan(themeIdx);
+    expect(footerSlice.match(/border-t border-border-seam/g)).toHaveLength(1);
+    expect(footerSlice).toContain("min-w-0 flex-col");
+
     expect(serverSwitcherSource).not.toContain("PairMobileCard");
+    expect(serverSwitcherSource).not.toContain('role="menu"');
+    expect(serverSwitcherSource).not.toContain('role="menuitemradio"');
+    expect(serverSwitcherSource).toContain('aria-haspopup="dialog"');
+    expect(serverSwitcherSource).toContain('aria-current={isActive ? "true" : undefined}');
+    expect(serverSwitcherSource).toContain("max-md:min-h-[44px]");
+    expect(serverSwitcherSource).toContain("[@media(pointer:coarse)]:min-h-[44px]");
+    expect(serverSwitcherSource).toContain("text-foreground/80");
     expect(serverSwitcherSource).toContain("data-host-status-btn");
     expect(serverSwitcherSource).toContain("data-server-switcher-popover");
+    expect(serverSwitcherSource).toContain("formatServerDisplayName");
+    expect(serverSwitcherSource).toContain("ChevronsUpDown");
+    expect(serverSwitcherSource).toContain('side="top"');
+    expect(serverSwitcherSource).toContain('align="start"');
+    expect(serverSwitcherSource).toContain("w-full min-w-0");
+    expect(serverSwitcherSource).toContain("min-w-0 flex-1 truncate");
     expect(serverSwitcherSource).toContain('openSettings("connection")');
 
     // ConnectionSettingsSection unifies saved servers + live status + single expandable Pair mobile flow.
     expect(settingsSource).toContain("<ConnectionSettingsSection");
+    expect(connectionSettingsSource).toContain("formatServerDisplayName");
+    expect(connectionSettingsSource).toContain("serverActionAriaLabel");
     expect(connectionSettingsSource).toContain('id="settings-connection"');
     expect(connectionSettingsSource).toContain("data-connection-status-strip");
     expect(connectionSettingsSource).toContain("data-saved-servers-list");

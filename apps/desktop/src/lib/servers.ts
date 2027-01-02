@@ -85,23 +85,94 @@ export function normalizeServerUrl(raw: string): string {
   }
 }
 
-/** Derives a concise, human-readable default display name from a server URL. */
+const SHORT_MACHINE_SUFFIXES = [".ts.net", ".local", ".lan", ".home.arpa", ".localdomain"] as const;
+
+const IPV4_HOSTNAME_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+
+function isLoopbackHostname(host: string): boolean {
+  return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+}
+
+function normalizeHostname(raw: string): string {
+  return raw.trim().toLowerCase().replace(/\.+$/, "");
+}
+
+function isIpLiteral(host: string): boolean {
+  return IPV4_HOSTNAME_RE.test(host) || host.includes(":") || host.startsWith("[");
+}
+
+function shortenHostname(rawHostname: string): string {
+  const host = normalizeHostname(rawHostname);
+  if (!host) return "";
+  if (isLoopbackHostname(host)) return "Local";
+  if (isIpLiteral(host)) return host;
+  for (const suffix of SHORT_MACHINE_SUFFIXES) {
+    if (host.endsWith(suffix)) {
+      const firstLabel = host.split(".")[0] ?? "";
+      if (firstLabel) return firstLabel;
+    }
+  }
+  return host;
+}
+
+/**
+ * Derives a concise, human-readable default display name from a server URL.
+ * Shortens Tailscale MagicDNS (`*.ts.net`) and local/mDNS/LAN hostnames
+ * (`*.local`, `*.lan`, `*.home.arpa`, `*.localdomain`) to their first DNS label,
+ * maps loopback to `"Local"`, and preserves IPv4/IPv6 literals and public domains.
+ */
 export function deriveServerName(rawUrl: string): string {
   const normalized = normalizeServerUrl(rawUrl);
   try {
     const parsed = new URL(normalized);
-    if (
-      parsed.hostname === "127.0.0.1" ||
-      parsed.hostname === "localhost" ||
-      parsed.hostname === "::1" ||
-      parsed.hostname === "[::1]"
-    ) {
-      return "Local";
-    }
-    return parsed.hostname;
+    return shortenHostname(parsed.hostname) || normalized || "Server";
   } catch {
     return normalized || "Server";
   }
+}
+
+function hasShortMachineSuffix(host: string): boolean {
+  return SHORT_MACHINE_SUFFIXES.some(
+    (suffix) => host.endsWith(suffix) && Boolean(host.split(".")[0]),
+  );
+}
+
+/**
+ * Returns the clean display name for a saved server profile without mutating
+ * explicit custom nicknames. Only shortens `profile.name` when it is blank or
+ * matches a legacy auto-derived hostname/host/URL that actually shortens
+ * (`*.ts.net`, `*.local`, `*.lan`, `*.home.arpa`, `*.localdomain`, or loopback).
+ * Intentional custom nicknames/casing (e.g. `"BOX"`, `"Box."`, `"Box:4790"`,
+ * `"Work Box"`) are preserved verbatim.
+ */
+export function formatServerDisplayName(profile: Pick<SavedServerProfile, "name" | "url">): string {
+  const trimmedName = profile.name.trim();
+  const derived = deriveServerName(profile.url);
+  if (!trimmedName) return derived;
+
+  const lowerName = normalizeHostname(trimmedName);
+  const normalizedUrl = normalizeServerUrl(profile.url);
+  try {
+    const parsed = new URL(normalizedUrl);
+    const rawHostname = normalizeHostname(parsed.hostname);
+    const rawHost = parsed.host.toLowerCase();
+    const rawUrlNorm = normalizeHostname(normalizedUrl);
+    if (isLoopbackHostname(rawHostname)) {
+      if (trimmedName === rawHostname || trimmedName === rawHost || trimmedName === rawUrlNorm) {
+        return derived;
+      }
+      return trimmedName;
+    }
+    if (
+      hasShortMachineSuffix(rawHostname) &&
+      (lowerName === rawHostname || lowerName === rawHost || lowerName === rawUrlNorm)
+    ) {
+      return derived;
+    }
+  } catch {
+    return trimmedName;
+  }
+  return trimmedName;
 }
 
 /** Generates a collision-resistant server profile ID. */

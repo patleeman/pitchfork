@@ -26,12 +26,17 @@ import { useStore } from "../lib/store";
 import { ACTIVE_STATUSES, type ThreadRecord, type Topic } from "../lib/types";
 import { handleNestedFormEscape, nextDrawerTrapTarget } from "../lib/viewport";
 import { ActionButton, Row, Text } from "../ui";
-import { formatHostTooltip, hostStatusTone, ServerSwitcherPopover } from "./ServerSwitcherPopover";
+import {
+  formatHostTooltip,
+  hostStatusCue,
+  hostStatusTone,
+  ServerSwitcherPopover,
+} from "./ServerSwitcherPopover";
 import { ThemePopoverTrigger } from "./ThemePopover";
 import { UpdateReadyPill } from "./UpdateReadyPill";
 import { cn } from "./ui/utils";
 
-export { formatHostTooltip, hostStatusTone };
+export { formatHostTooltip, hostStatusCue, hostStatusTone };
 
 export type ProjectSortMode = "priority" | "recent";
 
@@ -557,24 +562,26 @@ export function EaLeftRail({ overlay = false, onNavigate, onClose }: EaLeftRailP
       </div>
 
       {/* Bottom footer */}
-      <div data-rail-footer="" className="border-t border-border-seam px-2 py-1.5">
-        <Row justify="between" gap="xs">
+      <div
+        data-rail-footer=""
+        className="flex min-w-0 flex-col gap-0.5 border-t border-border-seam px-2 py-1.5"
+      >
+        <ServerSwitcherPopover />
+
+        <Row justify="between" gap="xs" className="min-w-0">
           <button
             type="button"
             onClick={() => {
               openSettings();
               onNavigate?.();
             }}
-            className="inline-flex h-7 cursor-pointer items-center gap-2 rounded-[5px] px-2 text-[12px] text-muted-foreground transition-colors hover:bg-state-hover hover:text-foreground"
+            className="inline-flex h-7 min-w-0 cursor-pointer items-center gap-2 rounded-[6px] px-2 text-[12px] text-muted-foreground transition-colors hover:bg-state-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
-            <Settings className="size-3.5" strokeWidth={1.7} />
-            <span>Settings</span>
+            <Settings className="size-3.5 shrink-0" strokeWidth={1.7} />
+            <span className="truncate">Settings</span>
           </button>
 
-          <Row gap="xs">
-            <ThemePopoverTrigger />
-            <ServerSwitcherPopover />
-          </Row>
+          <ThemePopoverTrigger />
         </Row>
       </div>
     </>
@@ -591,7 +598,7 @@ export function EaLeftRail({ overlay = false, onNavigate, onClose }: EaLeftRailP
         role="dialog"
         aria-modal="true"
         aria-label="Primary navigation"
-        className="fixed inset-y-0 left-0 z-40 flex h-full w-[264px] max-w-[82vw] shrink-0 flex-col border-r border-border-seam bg-sidebar shadow-2xl select-none"
+        className="fixed inset-y-0 left-0 z-40 flex h-full w-[264px] max-w-[82vw] shrink-0 flex-col overflow-hidden border-r border-border-seam bg-sidebar shadow-2xl select-none"
       >
         {railContent}
       </div>
@@ -605,7 +612,7 @@ export function EaLeftRail({ overlay = false, onNavigate, onClose }: EaLeftRailP
       }}
       data-pf-rail=""
       aria-label="Primary navigation"
-      className="flex h-full w-[224px] shrink-0 flex-col border-r border-border-seam bg-sidebar select-none"
+      className="flex h-full w-[224px] shrink-0 flex-col overflow-hidden border-r border-border-seam bg-sidebar select-none"
     >
       {railContent}
     </aside>
