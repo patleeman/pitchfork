@@ -972,6 +972,7 @@ export class SettingsStore implements SettingsBackend {
   readonly schemaPath: string;
   readonly #dataDir: string;
   readonly #extensionSections = new Map<string, SettingsSectionSchema>();
+  readonly #extensionSecretSinks = new Map<string, (patch: Record<string, unknown>) => void>();
   readonly #globalListeners = new Set<(next: PitchforkSettings) => void>();
   readonly #extListeners = new Map<string, Set<(next: Record<string, unknown>) => void>>();
   #watcher: fs.FSWatcher | null = null;
@@ -1002,6 +1003,80 @@ export class SettingsStore implements SettingsBackend {
         this.#extensionSections.delete(extensionId);
       }
     };
+  }
+
+  registerExtensionSecretSink(
+    extensionId: string,
+    sink: (patch: Record<string, unknown>) => void,
+  ): () => void {
+    this.#extensionSecretSinks.set(extensionId, sink);
+    return () => {
+      if (this.#extensionSecretSinks.get(extensionId) === sink) {
+        this.#extensionSecretSinks.delete(extensionId);
+      }
+    };
+  }
+
+  #secretKeysFor(extensionId: string): Set<string> {
+    const section = this.#extensionSections.get(extensionId);
+    return new Set((section?.fields ?? []).filter((f) => f.secret === true).map((f) => f.key));
+  }
+
+  #extractAndStripSecrets(raw: unknown): {
+    readonly clean: Record<string, unknown>;
+    readonly extracted: Map<string, Record<string, unknown>>;
+    readonly hadSecrets: boolean;
+  } {
+    const extracted = new Map<string, Record<string, unknown>>();
+    let hadSecrets = false;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return { clean: {}, extracted, hadSecrets };
+    }
+    const clean: Record<string, unknown> = { ...(raw as Record<string, unknown>) };
+    const exts = clean["extensions"];
+    if (exts && typeof exts === "object" && !Array.isArray(exts)) {
+      const nextExts: Record<string, unknown> = { ...(exts as Record<string, unknown>) };
+      for (const [extId, val] of Object.entries(nextExts)) {
+        const sKeys = this.#secretKeysFor(extId);
+        if (sKeys.size === 0 || !val || typeof val !== "object" || Array.isArray(val)) continue;
+        const extCopy: Record<string, unknown> = { ...(val as Record<string, unknown>) };
+        const secretPatch: Record<string, unknown> = {};
+        let foundInExt = false;
+        for (const key of sKeys) {
+          if (Object.hasOwn(extCopy, key)) {
+            if (extCopy[key] !== undefined) {
+              secretPatch[key] = extCopy[key];
+            }
+            delete extCopy[key];
+            foundInExt = true;
+            hadSecrets = true;
+          }
+        }
+        if (foundInExt) {
+          nextExts[extId] = extCopy;
+          if (Object.keys(secretPatch).length > 0) {
+            extracted.set(extId, secretPatch);
+          }
+        }
+      }
+      if (hadSecrets) {
+        clean["extensions"] = nextExts;
+      }
+    }
+    return { clean, extracted, hadSecrets };
+  }
+
+  #routeExtractedSecrets(extracted: Map<string, Record<string, unknown>>): void {
+    for (const [extId, secretPatch] of extracted) {
+      const sink = this.#extensionSecretSinks.get(extId);
+      if (!sink) {
+        const keys = Object.keys(secretPatch).join(", ");
+        throw new Error(
+          `Setting(s) '${keys}' for extension '${extId}' are marked secret and cannot be stored in settings.json`,
+        );
+      }
+      sink(secretPatch);
+    }
   }
 
   listSections(): readonly SettingsSectionSchema[] {
@@ -1063,11 +1138,13 @@ export class SettingsStore implements SettingsBackend {
         `Invalid settings: ${issues.map((i) => `${i.path}: ${i.message}`).join("; ")}`,
       );
     }
+    const { clean: patchClean, extracted } = this.#extractAndStripSecrets(patchObj);
     const merged: Record<string, unknown> = {
       $schema: typeof existing["$schema"] === "string" ? existing["$schema"] : `./${SCHEMA_FILE}`,
-      ...existing,
-      ...patchObj,
+      ...this.#extractAndStripSecrets(existing).clean,
+      ...patchClean,
     };
+    this.#routeExtractedSecrets(extracted);
     this.#writeRaw(`${JSON.stringify(merged, null, 2)}\n`);
     this.#notifyAll(sanitizeSettings(merged));
     return merged;
@@ -1080,7 +1157,7 @@ export class SettingsStore implements SettingsBackend {
     try {
       const raw = fs.readFileSync(this.filePath, "utf8");
       const parsed = parseSettingsJsonc(raw);
-      return sanitizeSettings(parsed);
+      return sanitizeSettings(this.#extractAndStripSecrets(parsed).clean);
     } catch {
       return {};
     }
@@ -1132,16 +1209,19 @@ export class SettingsStore implements SettingsBackend {
 
   getExtensionSettings<T extends object = Record<string, unknown>>(extensionId: string): T {
     const section = this.#extensionSections.get(extensionId);
+    const secretKeys = new Set(
+      (section?.fields ?? []).filter((f) => f.secret === true).map((f) => f.key),
+    );
     const out: Record<string, unknown> = {};
     if (section) {
       for (const f of section.fields) {
-        out[f.key] = f.default;
+        if (!f.secret) out[f.key] = f.default;
       }
     }
     const stored = this.read().extensions?.[extensionId];
     if (stored) {
       for (const [k, v] of Object.entries(stored)) {
-        if (v !== undefined) out[k] = v;
+        if (v !== undefined && !secretKeys.has(k)) out[k] = v;
       }
     }
     return out as T;
@@ -1152,10 +1232,21 @@ export class SettingsStore implements SettingsBackend {
     patch: Partial<T>,
   ): T {
     const section = this.#extensionSections.get(extensionId);
+    const secretKeys = new Set(
+      (section?.fields ?? []).filter((f) => f.secret === true).map((f) => f.key),
+    );
     const current = this.read();
     const curExt: Record<string, unknown> = { ...(current.extensions?.[extensionId] ?? {}) };
+    for (const key of secretKeys) {
+      delete curExt[key];
+    }
     for (const [k, rawVal] of Object.entries(patch)) {
       if (rawVal === undefined) continue;
+      if (secretKeys.has(k)) {
+        throw new Error(
+          `Setting 'extensions.${extensionId}.${k}' is marked secret and cannot be stored in settings.json`,
+        );
+      }
       const field = section?.fields.find((f) => f.key === k);
       const coerced = coerceSettingValue(field, rawVal);
       if (field) {
@@ -1234,7 +1325,9 @@ export class SettingsStore implements SettingsBackend {
         `Invalid settings: ${issues.map((i) => `${i.path}: ${i.message}`).join("; ")}`,
       );
     }
-    const next = sanitizeSettings(merged);
+    const { clean, extracted } = this.#extractAndStripSecrets(merged);
+    this.#routeExtractedSecrets(extracted);
+    const next = sanitizeSettings(clean);
     this.#writeSettings(next);
     return next;
   }
@@ -1297,11 +1390,22 @@ export class SettingsStore implements SettingsBackend {
         `Invalid settings: ${issues.map((i) => `${i.path}: ${i.message}`).join("; ")}`,
       );
     }
-    const next = sanitizeSettings(clone);
+    const { clean, extracted } = this.#extractAndStripSecrets(clone);
+    if (
+      found?.field.secret === true &&
+      extracted.size === 0 &&
+      found.section.namespace.startsWith("extensions.")
+    ) {
+      throw new Error(
+        `Setting '${cleanPath}' is marked secret and cannot be stored in settings.json`,
+      );
+    }
+    this.#routeExtractedSecrets(extracted);
+    const next = sanitizeSettings(clean);
     this.#writeSettings(next);
     return {
       settings: next,
-      value: this.getPath(cleanPath),
+      value: found?.field.secret === true ? undefined : this.getPath(cleanPath),
       restartRequired: found?.field.restartRequired === true,
     };
   }
@@ -1596,9 +1700,31 @@ export class SettingsStore implements SettingsBackend {
     return this.schemaPath;
   }
 
+  #hasAnyRegisteredSecretFields(): boolean {
+    for (const section of this.#extensionSections.values()) {
+      if (section.fields.some((f) => f.secret === true)) return true;
+    }
+    return false;
+  }
+
   readRawText(): string {
     if (fs.existsSync(this.filePath)) {
-      return fs.readFileSync(this.filePath, "utf8");
+      const raw = fs.readFileSync(this.filePath, "utf8");
+      try {
+        const parsed = parseSettingsJsonc(raw);
+        const { clean, hadSecrets } = this.#extractAndStripSecrets(parsed);
+        if (hadSecrets) {
+          return `${JSON.stringify(clean, null, 2)}\n`;
+        }
+        return raw;
+      } catch {
+        if (this.#hasAnyRegisteredSecretFields()) {
+          const safeMsg =
+            "Settings file contains invalid JSONC and cannot be safely redacted while secret fields are registered.";
+          throw new SettingsValidationError(safeMsg, [{ path: "$", message: safeMsg }]);
+        }
+        return raw;
+      }
     }
     const initial: Record<string, unknown> = {
       $schema: `./${SCHEMA_FILE}`,
@@ -1626,9 +1752,22 @@ export class SettingsStore implements SettingsBackend {
         issues,
       );
     }
-    const normalizedText = rawText.endsWith("\n") ? rawText : `${rawText}\n`;
+    const { clean, extracted, hadSecrets } = this.#extractAndStripSecrets(parsed);
+    if (extracted.size > 0) {
+      try {
+        this.#routeExtractedSecrets(extracted);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new SettingsValidationError(msg, [{ path: "extensions", message: msg }]);
+      }
+    }
+    const normalizedText = hadSecrets
+      ? `${JSON.stringify(clean, null, 2)}\n`
+      : rawText.endsWith("\n")
+        ? rawText
+        : `${rawText}\n`;
     this.#writeRaw(normalizedText);
-    const next = sanitizeSettings(parsed);
+    const next = sanitizeSettings(clean);
     this.#notifyAll(next);
     return {
       settings: next,
@@ -1731,7 +1870,7 @@ export class SettingsStore implements SettingsBackend {
       const issues = this.validateRaw(parsed);
       if (issues.length > 0) return;
       this.#lastDiskHash = hash;
-      const next = sanitizeSettings(parsed);
+      const next = sanitizeSettings(this.#extractAndStripSecrets(parsed).clean);
       this.#notifyAll(next);
     } catch {
       // Ignore transient half-written/invalid JSON while user is editing.

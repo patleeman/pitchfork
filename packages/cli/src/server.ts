@@ -40,6 +40,7 @@ import {
   isBlobHash,
   isDesignId,
   isProposalId,
+  isRpcError,
   isThreadId,
 } from "@pitchfork/core";
 import {
@@ -1204,6 +1205,103 @@ export async function startPitchforkDaemon(
     dataDir: config.dataDir,
     settings,
     getSocketPath: () => socketPath,
+    resources: {
+      listProjects: async () => {
+        const store = topicsStoreFor(runtime);
+        if (!store) return [];
+        return store.listTopics().map((t) => ({
+          id: t.id,
+          title: t.title,
+          status: t.status,
+          ...(t.summary ? { summary: t.summary } : {}),
+          ...(t.updatedAt ? { updatedAt: t.updatedAt } : {}),
+        }));
+      },
+      getProject: async (id) => {
+        const store = topicsStoreFor(runtime);
+        if (!store) return null;
+        const t = store.getTopic(id);
+        if (!t) return null;
+        return {
+          id: t.id,
+          title: t.title,
+          status: t.status,
+          ...(t.summary ? { summary: t.summary } : {}),
+          ...(t.updatedAt ? { updatedAt: t.updatedAt } : {}),
+        };
+      },
+      listPages: async () => {
+        const rows = await pagesStoreFor(runtime).pagesList({});
+        return rows.map((p) => ({
+          id: p.id,
+          relPath: p.relPath,
+          title: p.title,
+          kind: p.kind,
+          status: p.status,
+          updatedAt: p.updatedAt,
+        }));
+      },
+      readPage: async (idOrPath) => {
+        try {
+          const p = await pagesStoreFor(runtime).pagesRead(
+            idOrPath.startsWith("pg_") ? { id: idOrPath } : { path: idOrPath },
+          );
+          return {
+            id: p.id,
+            relPath: p.relPath,
+            title: p.title,
+            kind: p.kind,
+            status: p.status,
+            body: p.body,
+            updatedAt: p.updatedAt,
+          };
+        } catch {
+          return null;
+        }
+      },
+      listDesigns: async () => {
+        const rows = await designsStoreFor(runtime).designsList({});
+        return rows.map((d) => ({
+          id: d.id,
+          title: d.title,
+          status: d.status,
+          updatedAt: d.updatedAt,
+        }));
+      },
+      readDesign: async (id) => {
+        try {
+          const d = await designsStoreFor(runtime).designsRead({ id });
+          return {
+            id: d.id,
+            title: d.title,
+            status: d.status,
+            updatedAt: d.updatedAt,
+          };
+        } catch {
+          return null;
+        }
+      },
+      listHosts: async () => {
+        const payload = buildHostsPayload();
+        const out = payload.live.map((h) => ({
+          name: h.hostName,
+          connected: true,
+          providers: [h.providerName],
+          kind: "live",
+        }));
+        const byName = new Map<string, string[]>();
+        for (const s of payload.ssh) {
+          const list = byName.get(s.hostName) ?? [];
+          list.push(s.providerName);
+          byName.set(s.hostName, list);
+        }
+        for (const [name, providersList] of byName) {
+          out.push({ name, connected: false, providers: providersList, kind: "ssh" });
+        }
+        return out;
+      },
+      ...(config.defaultCwd ? { filesRoot: config.defaultCwd } : {}),
+    },
   });
 
   const providerCatalog = new ProviderCatalogService({
@@ -1792,12 +1890,18 @@ export async function startPitchforkDaemon(
           }
         }
         try {
+          const caller = route.public
+            ? ({ kind: "public" } as const)
+            : config.apiToken
+              ? ({ kind: "token" } as const)
+              : ({ kind: "loopback" } as const);
           const out = await route.handler({
             method,
             subPath,
             query: url.searchParams,
             body,
             headers: req.headers,
+            caller,
           });
           if (out.rawBody !== undefined) {
             const buf = Buffer.isBuffer(out.rawBody)
@@ -2487,12 +2591,20 @@ export async function startPitchforkDaemon(
     }
 
     if (method === "GET" && pathname === "/api/v1/settings/raw") {
-      sendJson(res, 200, {
-        raw: settings.readRawText(),
-        filePath: settings.filePath,
-        schemaPath: settings.schemaPath,
-        exists: fs.existsSync(settings.filePath),
-      });
+      try {
+        sendJson(res, 200, {
+          raw: settings.readRawText(),
+          filePath: settings.filePath,
+          schemaPath: settings.schemaPath,
+          exists: fs.existsSync(settings.filePath),
+        });
+      } catch (err) {
+        if (err instanceof SettingsValidationError) {
+          sendJson(res, 409, { error: err.message, issues: err.issues });
+          return;
+        }
+        throw err;
+      }
       return;
     }
 
@@ -4794,6 +4906,60 @@ export async function startPitchforkDaemon(
       return;
     }
 
+    const extRpcListMatch = /^\/api\/v1\/ext\/([^/]+)\/rpc$/.exec(pathname);
+    if (method === "GET" && extRpcListMatch) {
+      const extId = decodeURIComponent(extRpcListMatch[1]!);
+      sendJson(res, 200, { methods: extensions.listRpcMethods(extId) });
+      return;
+    }
+
+    const extRpcCallMatch = /^\/api\/v1\/ext\/([^/]+)\/rpc\/([^/]+)$/.exec(pathname);
+    if (method === "POST" && extRpcCallMatch) {
+      const extId = decodeURIComponent(extRpcCallMatch[1]!);
+      const rpcMethod = decodeURIComponent(extRpcCallMatch[2]!);
+      const body = await readJsonBody(req);
+      const input = "input" in body ? body["input"] : body;
+      try {
+        const result = await extensions.invokeRpc(extId, rpcMethod, input, "http");
+        sendJson(res, 200, { ok: true, result });
+      } catch (err) {
+        if (isRpcError(err)) {
+          const status =
+            err.code === "invalid"
+              ? 400
+              : err.code === "unauthorized"
+                ? 401
+                : err.code === "forbidden"
+                  ? 403
+                  : err.code === "not_found"
+                    ? 404
+                    : err.code === "conflict"
+                      ? 409
+                      : err.code === "timeout"
+                        ? 504
+                        : 500;
+          sendJson(res, status, {
+            ok: false,
+            error: {
+              code: err.code,
+              message: err.message,
+              ...(err.details !== undefined ? { details: err.details } : {}),
+            },
+          });
+          return;
+        }
+        throw err;
+      }
+      return;
+    }
+
+    const extSchedulesMatch = /^\/api\/v1\/extensions\/([^/]+)\/schedules$/.exec(pathname);
+    if (method === "GET" && extSchedulesMatch) {
+      const extId = decodeURIComponent(extSchedulesMatch[1]!);
+      sendJson(res, 200, { schedules: extensions.listSchedules(extId) });
+      return;
+    }
+
     const extCustomRouteMatch = /^\/api\/v1\/ext\/([^/]+)\/routes(\/.*)?$/.exec(pathname);
     if (extCustomRouteMatch) {
       const extId = decodeURIComponent(extCustomRouteMatch[1]!);
@@ -4804,12 +4970,16 @@ export async function startPitchforkDaemon(
         return;
       }
       const body = method === "GET" || method === "HEAD" ? {} : await readJsonBody(req);
+      const caller = config.apiToken
+        ? ({ kind: "token" } as const)
+        : ({ kind: "loopback" } as const);
       const out = await route.handler({
         method,
         subPath,
         query: url.searchParams,
         body,
         headers: req.headers,
+        caller,
       });
       if (out.rawBody !== undefined) {
         const buf = Buffer.isBuffer(out.rawBody) ? out.rawBody : Buffer.from(out.rawBody, "utf8");

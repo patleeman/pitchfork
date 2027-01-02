@@ -48,6 +48,13 @@ export const KNOWN_CAPABILITIES = new Set<string>([
   "themes:register",
   "network:outbound",
   "secrets:request",
+  "rpc:cross-ext",
+  "resources:read",
+  "threads:read",
+  "projects:read",
+  "wiki:read",
+  "files:read",
+  "files:write",
   ...Object.keys(CAPABILITY_ALIASES),
 ]);
 

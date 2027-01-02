@@ -4,19 +4,26 @@ import {
   GitBranch,
   Globe,
   LayoutGrid,
+  LayoutPanelLeft,
   ListTree,
   MessageSquare,
+  Puzzle,
   Search,
   Settings,
+  Terminal,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
+  data,
   focusProject,
   forkBranch,
   jumpTo,
+  openExtensionPanel,
+  openExtensionView,
   openSettings,
   openTab,
+  runExtensionCommand,
   setMainSurface,
   setMainViewMode,
   stepOut,
@@ -33,11 +40,14 @@ interface ActionItem {
   label: string;
   detail: string;
   icon: typeof Search;
+  section: "commands" | "extensions";
+  searchOnly?: boolean;
   run: () => void;
 }
 
 export function CommandPalette() {
   const open = useStore(ui, (s) => s.palette);
+  const extensions = useStore(data, (s) => s.extensions);
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [selected, setSelected] = useState(0);
@@ -50,6 +60,7 @@ export function CommandPalette() {
         label: "Go to Main",
         detail: "Conversation stream & inline quiet updates",
         icon: MessageSquare,
+        section: "commands",
         run: () => {
           setMainViewMode("chat");
           focusProject(null);
@@ -60,6 +71,7 @@ export function CommandPalette() {
         label: "Toggle Main Ledger",
         detail: "Zoomed-out active and recent work tree inside Main",
         icon: ListTree,
+        section: "commands",
         run: () => setMainViewMode(ui.get().mainViewMode === "ledger" ? "chat" : "ledger"),
       },
       {
@@ -67,6 +79,7 @@ export function CommandPalette() {
         label: "Open Library",
         detail: "Unified Pages and Designs collection",
         icon: LayoutGrid,
+        section: "commands",
         run: () => setMainSurface("library"),
       },
       {
@@ -74,6 +87,7 @@ export function CommandPalette() {
         label: "Open Wiki",
         detail: "Agent policy, usage telemetry & cull review",
         icon: BookOpen,
+        section: "commands",
         run: () => setMainSurface("wiki"),
       },
       {
@@ -81,6 +95,7 @@ export function CommandPalette() {
         label: "Open Browser",
         detail: "Live preview frame",
         icon: Globe,
+        section: "commands",
         run: () => openTab("browser"),
       },
       {
@@ -88,6 +103,7 @@ export function CommandPalette() {
         label: "Open Settings",
         detail: "Themes, models, providers & daemon host",
         icon: Settings,
+        section: "commands",
         run: () => openSettings(),
       },
       {
@@ -95,6 +111,7 @@ export function CommandPalette() {
         label: "Fork New Branch",
         detail: "Create interactive branch from Main",
         icon: GitBranch,
+        section: "commands",
         run: () => void forkBranch(),
       },
       {
@@ -102,6 +119,7 @@ export function CommandPalette() {
         label: "Swap Workbench Side",
         detail: "Toggle Right 50/50 ⇄ Left 60/40",
         icon: ArrowLeftRight,
+        section: "commands",
         run: () => swapBenchSide(),
       },
       {
@@ -109,11 +127,58 @@ export function CommandPalette() {
         label: "Toggle Workbench",
         detail: "Show or hide docked Workbench",
         icon: LayoutGrid,
+        section: "commands",
         run: () => toggleBench(),
       },
     ],
     [],
   );
+
+  const extensionActions = useMemo<ActionItem[]>(() => {
+    const out: ActionItem[] = [];
+    for (const ext of extensions) {
+      if (ext.loaded === false || ext.enabled === false) continue;
+      const isUser = ext.source === "user";
+      for (const view of ext.views ?? []) {
+        const detail = /\bview$/i.test(ext.name.trim()) ? ext.name : `${ext.name} · View`;
+        out.push({
+          id: `ext-view:${ext.id}:${view.id}`,
+          label: view.title,
+          detail,
+          icon: Puzzle,
+          section: "extensions",
+          searchOnly: !isUser,
+          run: () => openExtensionView(ext.id, view.id, view.title),
+        });
+      }
+      for (const panel of ext.panels ?? []) {
+        const detail = /\bpanel$/i.test(ext.name.trim()) ? ext.name : `${ext.name} · Panel`;
+        out.push({
+          id: `ext-panel:${ext.id}:${panel.id}`,
+          label: panel.title,
+          detail,
+          icon: LayoutPanelLeft,
+          section: "extensions",
+          searchOnly: !isUser,
+          run: () => openExtensionPanel(ext.id, panel.id, panel.title),
+        });
+      }
+      for (const cmd of ext.commands ?? []) {
+        const cleanCmd = cmd.name.replace(/^\/+/, "");
+        if (!cleanCmd) continue;
+        out.push({
+          id: `ext-cmd:${ext.id}:${cmd.name}`,
+          label: `/${cleanCmd}`,
+          detail: cmd.description || `${ext.name} · Command`,
+          icon: Terminal,
+          section: "extensions",
+          searchOnly: !isUser,
+          run: () => void runExtensionCommand(ext.id, cmd.name, []),
+        });
+      }
+    }
+    return out;
+  }, [extensions]);
 
   useEffect(() => {
     if (!open) return;
@@ -146,9 +211,15 @@ export function CommandPalette() {
   if (!open) return null;
 
   const q = query.trim().toLowerCase();
-  const filtered = q
+  const filteredCore = q
     ? actions.filter((a) => a.label.toLowerCase().includes(q) || a.detail.toLowerCase().includes(q))
     : actions;
+  const filteredExt = q
+    ? extensionActions.filter(
+        (a) => a.label.toLowerCase().includes(q) || a.detail.toLowerCase().includes(q),
+      )
+    : extensionActions.filter((a) => !a.searchOnly);
+  const filtered = [...filteredCore, ...filteredExt];
 
   const totalCount = filtered.length + hits.length;
 
@@ -202,11 +273,11 @@ export function CommandPalette() {
             }}
           />
         </div>
-        <div className="max-h-[340px] overflow-y-auto p-1.5">
-          {filtered.length > 0 && (
+        <div className="max-h-[min(560px,64vh)] overflow-y-auto p-1.5">
+          {filteredCore.length > 0 && (
             <div className="px-2 py-1 text-[11px] font-medium text-subtle-foreground">Commands</div>
           )}
-          {filtered.map((item, idx) => {
+          {filteredCore.map((item, idx) => {
             const Icon = item.icon;
             return (
               <button
@@ -227,6 +298,36 @@ export function CommandPalette() {
               </button>
             );
           })}
+          {filteredExt.length > 0 && (
+            <>
+              {filteredCore.length > 0 && <div className="my-1.5 h-px bg-border-seam" />}
+              <div className="px-2 py-1 text-[11px] font-medium text-subtle-foreground">
+                Extensions
+              </div>
+              {filteredExt.map((item, idx) => {
+                const pos = filteredCore.length + idx;
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={cn(
+                      "flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-xs transition-colors hover:bg-state-hover",
+                      selected === pos && "bg-state-active",
+                    )}
+                    onMouseEnter={() => setSelected(pos)}
+                    onClick={() => execute(pos)}
+                  >
+                    <Icon className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="font-medium text-foreground">{item.label}</span>
+                    <span className="ml-auto truncate text-[11px] text-subtle-foreground">
+                      {item.detail}
+                    </span>
+                  </button>
+                );
+              })}
+            </>
+          )}
           {hits.length > 0 && (
             <>
               <div className="my-1.5 h-px bg-border-seam" />

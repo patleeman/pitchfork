@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -8,7 +9,10 @@ import type {
   DecisionModelProvider,
   DecisionModelProviderConfig,
   DecisionRequest,
+  Disposable,
   ExtensionActionResult,
+  ExtensionAgentConfig,
+  ExtensionAgentsApi,
   ExtensionAiCompleteRequest,
   ExtensionAiCompleteResponse,
   ExtensionAiService,
@@ -22,24 +26,61 @@ import type {
   ExtensionCliCommandSpec,
   ExtensionCommandDescriptor,
   ExtensionCommandResult,
+  ExtensionContributedMcpServer,
   ExtensionContributions,
   ExtensionHookHealth,
   ExtensionHookOptions,
   ExtensionIconDescriptor,
   ExtensionManifest,
   ExtensionNetApi,
+  ExtensionProvidersApi,
+  ExtensionRealtimeApi,
   ExtensionReloadResult,
+  ExtensionResourceDesign,
+  ExtensionResourceHost,
+  ExtensionResourcePage,
+  ExtensionResourceProject,
+  ExtensionResourceThread,
+  ExtensionResourceWikiNode,
+  ExtensionResourcesApi,
+  ExtensionRouteCaller,
+  ExtensionRpcApi,
+  ExtensionRpcHandlers,
+  ExtensionScheduleContext,
+  ExtensionScheduleHandle,
+  ExtensionScheduleInfo,
+  ExtensionSchedulesApi,
+  ExtensionServiceCallOptions,
+  ExtensionServiceContract,
+  ExtensionServicesApi,
+  ExtensionStatusApi,
+  ExtensionStorageApi,
   ExtensionThemePack,
   ExtensionToolDescriptor,
   ExtensionViewDescriptor,
   ExtensionViewPayload,
   ExtensionWebPanelDescriptor,
   ProviderAdapter,
+  ProviderEnvContribution,
+  ProviderEnvHealthCheck,
+  ProviderEnvHealthResult,
+  RpcContract,
+  RpcMethodContract,
   SettingFieldSchema,
   SettingsBackend,
   TasksSummary,
+  ThreadId,
+  ThreadStatus,
 } from "@pitchfork/core";
-import { assertValidProviderAdapter, normalizeAttentionOptions } from "@pitchfork/core";
+import {
+  assertValidProviderAdapter,
+  formatNamespacedToolName,
+  isRpcError,
+  nextCronTime,
+  normalizeAttentionOptions,
+  parseCronExpression,
+  RpcError,
+} from "@pitchfork/core";
 import { DecisionProviderRegistry } from "./decision-providers.js";
 import type { PitchforkRuntime, RuntimeEventListener } from "./engine.js";
 import { type ValidatedSkillFile, validateConfigAgainstSchema } from "./extension-assets.js";
@@ -52,9 +93,28 @@ import {
   resolveWithinExtensionDir,
   validateRelativeExtensionPath,
 } from "./extension-manifest.js";
-import { createSafeOutboundFetch } from "./extension-net.js";
+import {
+  createSafeOutboundFetch,
+  type McpRedirectProbeFn,
+  type OutboundLookupFn,
+  validateContributedMcpServerUrl,
+  validateContributedMcpServerUrlAsync,
+} from "./extension-net.js";
+import {
+  ensureContainedDirectory,
+  ExtensionSecretStore,
+  listScopedResourceDir,
+  loadScheduleState,
+  openExtensionKvStore,
+  readScopedResourceFile,
+  runSqliteMigrations,
+  saveScheduleState,
+  validateRpcValue,
+  writeScopedResourceFile,
+} from "./extension-phase3.js";
 import { type HookHandler, type HookName, runWithTimeout } from "./hooks.js";
 import type { ExternalMcpToolHandler, McpToolDefinition, PitchforkMcpServer } from "./mcp.js";
+import { isCoreToolName } from "./mcp.js";
 import type { ThreadTokenClaims } from "./tokens.js";
 
 /**
@@ -112,6 +172,7 @@ export interface ExtensionRouteRequest {
   readonly query: URLSearchParams;
   readonly body: Record<string, unknown>;
   readonly headers: Readonly<Record<string, string | string[] | undefined>>;
+  readonly caller?: ExtensionRouteCaller;
 }
 
 export interface ExtensionRouteResponse {
@@ -153,10 +214,23 @@ export interface ExtensionApi {
   readonly extensionId: string;
   readonly runtime: PitchforkRuntime;
   readonly dataDir: string;
+  readonly signal: AbortSignal;
   /** `api.attention` helper (requires `attention:write` for sandboxed/external extensions). */
   readonly attention: ExtensionAttentionApi;
-  /** Single-file rich settings API backed by `<dataDir>/settings.json`. */
+  /** Single-file rich settings API backed by `<dataDir>/settings.json` (plus mode `0600` secrets). */
   readonly settings: ExtensionSettingsApi;
+  readonly status: ExtensionStatusApi;
+  readonly storage: ExtensionStorageApi;
+  readonly rpc: ExtensionRpcApi;
+  readonly realtime: ExtensionRealtimeApi;
+  readonly schedules: ExtensionSchedulesApi;
+  readonly services: ExtensionServicesApi;
+  readonly resources: ExtensionResourcesApi;
+  readonly agents: ExtensionAgentsApi;
+  readonly providers: ExtensionProvidersApi;
+  effect(setup: () => void | (() => void) | Promise<void | (() => void)>): void;
+  onInstall(listener: () => Promise<void> | void): void;
+  onDispose(listener: () => Promise<void> | void): void;
   /** Live daemon socket path (if bound) so trusted built-in scripts/tools can reach `fkd`. */
   getSocketPath(): string | undefined;
   /** Live daemon MCP endpoint URL (trusted built-in extensions only). */
@@ -284,7 +358,79 @@ interface LoadedExtensionRecord {
   readonly bundledSkillDir?: string;
   readonly bundledIcons: ReadonlyMap<string, Buffer>;
   readonly bundledThemes: readonly ExtensionThemePack[];
+  readonly abortController: AbortController;
+  readonly disposeListeners: (() => Promise<void> | void)[];
+  readonly installListeners: (() => Promise<void> | void)[];
+  readonly rpcHandlers: Map<
+    string,
+    {
+      readonly contract: RpcMethodContract;
+      readonly handler: (
+        input: unknown,
+        ctx: {
+          readonly extensionId: string;
+          readonly method: string;
+          readonly callerId?: string;
+          readonly signal: AbortSignal;
+          invalidate(tags: readonly string[]): void;
+        },
+      ) => Promise<unknown> | unknown;
+    }
+  >;
+  readonly toolNameMap: Map<string, string>;
+  readonly providedServices: Map<
+    string,
+    {
+      readonly contract?: ExtensionServiceContract;
+      readonly allowedMethods: ReadonlySet<string>;
+      readonly impl: Record<string, (...args: never[]) => unknown>;
+    }
+  >;
+  readonly schedules: Map<
+    string,
+    {
+      readonly name: string;
+      readonly cron: string;
+      readonly fn: (ctx: ExtensionScheduleContext) => Promise<void> | void;
+      timer: NodeJS.Timeout | null;
+      nextRunAt: Date | null;
+      lastRunAt: string | null;
+      running: boolean;
+      consecutiveFailures: number;
+      tripped: boolean;
+      lastError: string | null;
+      activeRunController: AbortController | null;
+    }
+  >;
+  readonly agentConfigs: ExtensionAgentConfig[];
+  readonly contributedMcpServers: ExtensionContributedMcpServer[];
+  readonly envProviders: (
+    | Readonly<Record<string, string>>
+    | readonly ProviderEnvContribution[]
+    | (() => Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>)
+  )[];
+  readonly envHealthChecks: Map<string, ProviderEnvHealthCheck>;
+  readonly closeCallbacks: (() => void)[];
+  needsConfigurationMessage: string | null;
 }
+
+export interface ExtensionResourceBackend {
+  readonly listProjects?: () => Promise<readonly ExtensionResourceProject[]>;
+  readonly getProject?: (id: string) => Promise<ExtensionResourceProject | null>;
+  readonly listPages?: () => Promise<readonly ExtensionResourcePage[]>;
+  readonly readPage?: (idOrPath: string) => Promise<ExtensionResourcePage | null>;
+  readonly listDesigns?: () => Promise<readonly ExtensionResourceDesign[]>;
+  readonly readDesign?: (id: string) => Promise<ExtensionResourceDesign | null>;
+  readonly listHosts?: () => Promise<readonly ExtensionResourceHost[]>;
+  readonly filesRoot?: string;
+}
+
+const SERVICE_CALL_STACK = new AsyncLocalStorage<readonly string[]>();
+const DEFAULT_SERVICE_CALL_TIMEOUT_MS = 30_000;
+const MAX_SERVICE_CALL_TIMEOUT_MS = 30_000;
+const MAX_SCHEDULE_TIMEOUT_MS = 5 * 60_000;
+const SCHEDULE_CIRCUIT_BREAKER_THRESHOLD = 5;
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 export interface ExtensionHostOptions {
   readonly runtime: PitchforkRuntime;
@@ -293,6 +439,7 @@ export interface ExtensionHostOptions {
   readonly settings?: SettingsBackend;
   readonly getSocketPath?: () => string | undefined;
   readonly outboundFetch?: ExtensionNetApi["fetch"];
+  readonly resources?: ExtensionResourceBackend;
 }
 
 /**
@@ -307,6 +454,7 @@ export class ExtensionHost {
   readonly #settings?: SettingsBackend;
   readonly #getSocketPath: () => string | undefined;
   readonly #outboundFetch: ExtensionNetApi["fetch"];
+  readonly #resources?: ExtensionResourceBackend;
   readonly #loaded = new Map<string, LoadedExtensionRecord>();
   readonly #pendingRegistrations = new Set<string>();
   readonly decisionProviders = new DecisionProviderRegistry();
@@ -320,6 +468,7 @@ export class ExtensionHost {
     if (options.settings) this.#settings = options.settings;
     this.#getSocketPath = options.getSocketPath ?? (() => undefined);
     this.#outboundFetch = options.outboundFetch ?? createSafeOutboundFetch();
+    if (options.resources) this.#resources = options.resources;
     this.#runtime.setExtensionSkillDirsProvider(() => this.getBundledSkillDirs());
   }
 
@@ -352,8 +501,29 @@ export class ExtensionHost {
     rec: LoadedExtensionRecord,
     opts?: { stopServices?: boolean },
   ): Promise<void> {
-    // Revoke retained API closures immediately before any awaitable stop().
+    // Revoke retained API closures and abort active signals immediately before awaitable teardown.
     rec.disposed = true;
+    rec.abortController.abort();
+    for (const sched of rec.schedules.values()) {
+      if (sched.timer) {
+        clearTimeout(sched.timer);
+        sched.timer = null;
+      }
+      sched.activeRunController?.abort();
+    }
+    rec.schedules.clear();
+    // Run author `onDispose` / `effect` cleanup handlers in strict LIFO order.
+    const disposeHandlers = rec.disposeListeners.splice(0).reverse();
+    for (const fn of disposeHandlers) {
+      try {
+        await fn();
+      } catch (err) {
+        console.warn(
+          `[extensions] onDispose error in '${rec.id}':`,
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+    }
     if (opts?.stopServices !== false) {
       for (const svc of rec.services) {
         try {
@@ -379,6 +549,13 @@ export class ExtensionHost {
     for (const adapter of rec.providerAdapters) {
       this.#runtime.providers.unregisterInstance(adapter);
     }
+    for (const closeFn of rec.closeCallbacks.splice(0)) {
+      try {
+        closeFn();
+      } catch (err) {
+        void err;
+      }
+    }
     for (const db of rec.databases) {
       try {
         db.close();
@@ -389,6 +566,14 @@ export class ExtensionHost {
     rec.views.clear();
     rec.actions.clear();
     rec.commands.clear();
+    rec.rpcHandlers.clear();
+    rec.toolNameMap.clear();
+    rec.providedServices.clear();
+    rec.agentConfigs.length = 0;
+    rec.contributedMcpServers.length = 0;
+    rec.envProviders.length = 0;
+    rec.envHealthChecks.clear();
+    rec.installListeners.length = 0;
     rec.tools.length = 0;
     rec.services.length = 0;
     rec.routes.length = 0;
@@ -442,8 +627,7 @@ export class ExtensionHost {
         : undefined;
       const attentionSource = `ext:${extId}`;
 
-      const extDataDir = path.join(this.#dataDir, "ext", extId);
-      fs.mkdirSync(extDataDir, { recursive: true });
+      const extDataDir = ensureContainedDirectory(this.#dataDir, ["ext", extId], 0o700);
 
       // Materialize ONLY the exact vetted skill files into an isolated staging directory
       // so undeclared sibling markdown files in the extension folder are never exposed.
@@ -505,7 +689,30 @@ export class ExtensionHost {
         ...(bundledSkillDir ? { bundledSkillDir } : {}),
         bundledIcons: clonedIcons,
         bundledThemes: options?.bundledThemes ? [...options.bundledThemes] : [],
+        abortController: new AbortController(),
+        disposeListeners: [],
+        installListeners: [],
+        rpcHandlers: new Map(),
+        toolNameMap: new Map(),
+        providedServices: new Map(),
+        schedules: new Map(),
+        agentConfigs: [],
+        contributedMcpServers: [],
+        envProviders: [],
+        envHealthChecks: new Map(),
+        closeCallbacks: [],
+        needsConfigurationMessage: null,
       };
+      const secretStore = new ExtensionSecretStore(this.#dataDir, extId);
+      let kvHandle: ReturnType<typeof openExtensionKvStore> | null = null;
+      const getKvStore = () => {
+        if (!kvHandle) {
+          kvHandle = openExtensionKvStore(this.#dataDir, extId);
+          rec.closeCallbacks.push(() => kvHandle?.close());
+        }
+        return kvHandle.kv;
+      };
+      let secretFieldKeys = new Set<string>();
 
       const assertActive = (): void => {
         if (rec.disposed) {
@@ -529,7 +736,16 @@ export class ExtensionHost {
           | "network"
           | "ui"
           | "ui:panel"
-          | "hooks",
+          | "hooks"
+          | "rpc:cross-ext"
+          | "threads:read"
+          | "projects:read"
+          | "wiki:read"
+          | "pages:read"
+          | "designs:read"
+          | "hosts:read"
+          | "files:read"
+          | "files:write",
         surface: string,
       ): void => {
         if (!enforceCapabilities) return;
@@ -581,6 +797,29 @@ export class ExtensionHost {
           case "hooks":
             ok = canonicalCaps.has("hooks:runtime");
             break;
+          case "rpc:cross-ext":
+            ok = canonicalCaps.has("rpc:cross-ext");
+            break;
+          case "threads:read":
+            ok = canonicalCaps.has("resources:read") || canonicalCaps.has("threads:read");
+            break;
+          case "projects:read":
+            ok = canonicalCaps.has("resources:read") || canonicalCaps.has("projects:read");
+            break;
+          case "wiki:read":
+            ok = canonicalCaps.has("resources:read") || canonicalCaps.has("wiki:read");
+            break;
+          case "pages:read":
+          case "designs:read":
+          case "hosts:read":
+            ok = canonicalCaps.has("resources:read");
+            break;
+          case "files:read":
+            ok = canonicalCaps.has("resources:read") || canonicalCaps.has("files:read");
+            break;
+          case "files:write":
+            ok = canonicalCaps.has("files:write");
+            break;
         }
         if (!ok) {
           throw new Error(`Extension '${extId}' lacks '${family}' capability for ${surface}`);
@@ -622,6 +861,7 @@ export class ExtensionHost {
         define: (fields: readonly SettingFieldSchema[], description?: string) => {
           assertActive();
           requireCapability("settings", "settings.define");
+          secretFieldKeys = new Set(fields.filter((f) => f.secret === true).map((f) => f.key));
           if (this.#settings) {
             const unsub = this.#settings.registerExtensionSchema(
               extId,
@@ -630,38 +870,76 @@ export class ExtensionHost {
               fields,
             );
             rec.unsubscribers.push(unsub);
-            assertConfigSchemaValid(this.#settings.getExtensionSettings(extId), "load");
+            if (typeof this.#settings.registerExtensionSecretSink === "function") {
+              const unsubSink = this.#settings.registerExtensionSecretSink(extId, (secretPatch) => {
+                assertActive();
+                secretStore.writePatch(secretPatch);
+              });
+              rec.unsubscribers.push(unsubSink);
+            }
+            assertConfigSchemaValid(settingsBase.get(), "load");
           } else {
             fallbackSchema = fields;
-            const initial: Record<string, unknown> = {};
-            for (const f of fields) initial[f.key] = f.default;
-            assertConfigSchemaValid({ ...initial, ...fallbackValues }, "load");
+            assertConfigSchemaValid(settingsBase.get(), "load");
           }
         },
         get: <T extends object = Record<string, unknown>>(): T => {
           assertActive();
           requireCapability("settings", "settings.get");
-          if (this.#settings) {
-            return this.#settings.getExtensionSettings<T>(extId);
-          }
           const out: Record<string, unknown> = {};
-          for (const f of fallbackSchema) out[f.key] = f.default;
-          return { ...out, ...fallbackValues } as T;
+          if (this.#settings) {
+            Object.assign(out, this.#settings.getExtensionSettings<Record<string, unknown>>(extId));
+          } else {
+            for (const f of fallbackSchema) {
+              if (!f.secret) out[f.key] = f.default;
+            }
+            for (const [k, v] of Object.entries(fallbackValues)) {
+              if (!secretFieldKeys.has(k)) out[k] = v;
+            }
+          }
+          if (secretFieldKeys.size > 0) {
+            const storedSecrets = secretStore.readAll();
+            for (const key of secretFieldKeys) {
+              if (key in storedSecrets) {
+                out[key] = storedSecrets[key];
+              } else if (!(key in out)) {
+                out[key] = "";
+              }
+            }
+          }
+          return out as T;
         },
         update: <T extends object = Record<string, unknown>>(patch: Partial<T>): T => {
           assertActive();
           requireCapability("settings", "settings.update");
+          const publicPatch: Record<string, unknown> = {};
+          const secretPatch: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(patch)) {
+            if (v === undefined) continue;
+            if (secretFieldKeys.has(k)) secretPatch[k] = v;
+            else publicPatch[k] = v;
+          }
           const current = settingsBase.get<Record<string, unknown>>();
-          assertConfigSchemaValid({ ...current, ...patch }, "update");
+          assertConfigSchemaValid({ ...current, ...publicPatch, ...secretPatch }, "update");
+          if (Object.keys(secretPatch).length > 0) {
+            secretStore.writePatch(secretPatch);
+          }
           if (this.#settings) {
-            return this.#settings.updateExtensionSettings<T>(extId, patch);
+            if (Object.keys(publicPatch).length > 0) {
+              this.#settings.updateExtensionSettings(extId, publicPatch);
+            }
+          } else {
+            fallbackValues = { ...fallbackValues, ...publicPatch };
+            const resolvedPublic: Record<string, unknown> = {};
+            for (const f of fallbackSchema) {
+              if (!f.secret) resolvedPublic[f.key] = f.default;
+            }
+            Object.assign(resolvedPublic, fallbackValues);
+            for (const fn of fallbackListeners) {
+              if (!rec.disposed) fn(resolvedPublic);
+            }
           }
-          fallbackValues = { ...fallbackValues, ...patch };
-          const resolved = settingsBase.get<T>();
-          for (const fn of fallbackListeners) {
-            if (!rec.disposed) fn(resolved as Record<string, unknown>);
-          }
-          return resolved;
+          return settingsBase.get<T>();
         },
         onChange: (listener: (next: Record<string, unknown>) => void) => {
           assertActive();
@@ -810,11 +1088,662 @@ export class ExtensionHost {
         },
       });
 
+      const filesRoot =
+        this.#resources?.filesRoot ?? this.#runtime.config.defaultCwd ?? process.cwd();
+      const scheduleState = loadScheduleState(this.#dataDir, extId);
+
+      const armSchedule = (entry: {
+        readonly name: string;
+        readonly cron: string;
+        readonly fn: (ctx: ExtensionScheduleContext) => Promise<void> | void;
+        timer: NodeJS.Timeout | null;
+        nextRunAt: Date | null;
+        lastRunAt: string | null;
+        running: boolean;
+        consecutiveFailures: number;
+        tripped: boolean;
+        lastError: string | null;
+        activeRunController: AbortController | null;
+      }): void => {
+        if (rec.disposed || entry.tripped) return;
+        const next = nextCronTime(entry.cron, new Date());
+        entry.nextRunAt = next;
+        const delay = Math.min(Math.max(100, next.getTime() - Date.now()), MAX_TIMER_DELAY_MS);
+        const timer = setTimeout(() => {
+          if (rec.disposed || entry.tripped || rec.schedules.get(entry.name) !== entry) return;
+          if (Date.now() + 50 < next.getTime()) {
+            armSchedule(entry);
+            return;
+          }
+          if (entry.running) {
+            armSchedule(entry);
+            return;
+          }
+          entry.running = true;
+          const runAt = new Date();
+          const runController = new AbortController();
+          entry.activeRunController = runController;
+          const onExtAbort = () => runController.abort();
+          rec.abortController.signal.addEventListener("abort", onExtAbort, { once: true });
+
+          let countedFailure = false;
+          const recordFailure = (msg: string): boolean => {
+            if (countedFailure || rec.disposed) return false;
+            countedFailure = true;
+            entry.consecutiveFailures += 1;
+            entry.lastError = msg;
+            if (entry.consecutiveFailures >= SCHEDULE_CIRCUIT_BREAKER_THRESHOLD) {
+              entry.tripped = true;
+              console.warn(
+                `[extensions] schedule '${extId}:${entry.name}' tripped circuit breaker after ${entry.consecutiveFailures} failures: ${msg}`,
+              );
+            } else {
+              console.warn(
+                `[extensions] schedule '${extId}:${entry.name}' failed (${entry.consecutiveFailures}/${SCHEDULE_CIRCUIT_BREAKER_THRESHOLD}):`,
+                msg,
+              );
+            }
+            return true;
+          };
+
+          const timeoutTimer = setTimeout(() => {
+            const msg = `Timed out after ${MAX_SCHEDULE_TIMEOUT_MS}ms`;
+            runController.abort(new Error(`Schedule '${extId}:${entry.name}' timed out`));
+            recordFailure(msg);
+          }, MAX_SCHEDULE_TIMEOUT_MS);
+          timeoutTimer.unref?.();
+
+          Promise.resolve()
+            .then(() =>
+              entry.fn({
+                name: entry.name,
+                scheduledAt: runAt,
+                signal: runController.signal,
+              }),
+            )
+            .then(() => {
+              if (!runController.signal.aborted && !countedFailure) {
+                entry.consecutiveFailures = 0;
+                entry.lastError = null;
+              }
+            })
+            .catch((err) => {
+              const msg = err instanceof Error ? err.message : String(err);
+              recordFailure(msg);
+            })
+            .finally(() => {
+              clearTimeout(timeoutTimer);
+              rec.abortController.signal.removeEventListener("abort", onExtAbort);
+              if (entry.activeRunController === runController) {
+                entry.activeRunController = null;
+              }
+              entry.running = false;
+              entry.lastRunAt = runAt.toISOString();
+              scheduleState[entry.name] = entry.lastRunAt;
+              try {
+                saveScheduleState(this.#dataDir, extId, scheduleState);
+              } catch (saveErr) {
+                void saveErr;
+              }
+              if (!entry.tripped) {
+                armSchedule(entry);
+              }
+            });
+        }, delay);
+        timer.unref?.();
+        entry.timer = timer;
+      };
+
+      const statusApi: ExtensionStatusApi = Object.freeze({
+        needsConfiguration: (message = "Configuration required") => {
+          assertActive();
+          rec.needsConfigurationMessage = message;
+          this.#runtime.emitExtensionUpdated(extId);
+        },
+        ready: () => {
+          assertActive();
+          rec.needsConfigurationMessage = null;
+          this.#runtime.emitExtensionUpdated(extId);
+        },
+      });
+
+      const storageApi: ExtensionStorageApi = Object.freeze({
+        get kv() {
+          assertActive();
+          requireCapability("sqlite", "api.storage.kv");
+          return getKvStore();
+        },
+        migrate: (
+          db: Parameters<ExtensionStorageApi["migrate"]>[0],
+          migrations: Parameters<ExtensionStorageApi["migrate"]>[1],
+        ) => {
+          assertActive();
+          requireCapability("sqlite", "api.storage.migrate");
+          return runSqliteMigrations(db, migrations);
+        },
+        dir: () => {
+          assertActive();
+          fs.mkdirSync(extDataDir, { recursive: true, mode: 0o700 });
+          return extDataDir;
+        },
+      });
+
+      const rpcApi: ExtensionRpcApi = Object.freeze({
+        register: <C extends RpcContract>(
+          contract: C,
+          handlers: ExtensionRpcHandlers<C>,
+        ): Disposable => {
+          assertActive();
+          if (!contract || typeof contract !== "object") {
+            throw new Error(`Extension '${extId}': invalid RPC contract`);
+          }
+          const registeredNames: string[] = [];
+          for (const [method, meta] of Object.entries(contract)) {
+            if (!method || /\s/.test(method)) {
+              throw new Error(`Extension '${extId}': invalid RPC method name '${method}'`);
+            }
+            const handler = (handlers as Record<string, unknown>)[method];
+            if (typeof handler !== "function") {
+              throw new Error(`Extension '${extId}': missing RPC handler for '${method}'`);
+            }
+            rec.rpcHandlers.set(method, {
+              contract: meta,
+              handler: handler as (
+                input: unknown,
+                ctx: {
+                  readonly extensionId: string;
+                  readonly method: string;
+                  readonly callerId?: string;
+                  readonly signal: AbortSignal;
+                  invalidate(tags: readonly string[]): void;
+                },
+              ) => Promise<unknown> | unknown,
+            });
+            registeredNames.push(method);
+          }
+          return {
+            dispose: () => {
+              for (const name of registeredNames) {
+                rec.rpcHandlers.delete(name);
+              }
+            },
+          };
+        },
+        call: async <TOutput = unknown>(method: string, input?: unknown): Promise<TOutput> => {
+          assertActive();
+          return (await this.invokeRpc(extId, method, input, extId)) as TOutput;
+        },
+        invalidate: (tags: readonly string[]) => {
+          assertActive();
+          if (tags.length === 0) return;
+          this.#runtime.emitExtensionRpcInvalidated(extId, tags);
+        },
+        invalidateAll: () => {
+          assertActive();
+          this.#runtime.emitExtensionRpcInvalidated(extId, ["*"]);
+        },
+      });
+
+      const realtimeApi: ExtensionRealtimeApi = Object.freeze({
+        publish: (channel: string, payload: unknown) => {
+          assertActive();
+          if (!channel || typeof channel !== "string" || channel.includes(":")) {
+            throw new Error(`Invalid realtime channel '${String(channel)}'`);
+          }
+          this.#runtime.emitExtensionRealtime(`${extId}:${channel}`, payload);
+        },
+      });
+
+      const schedulesApi: ExtensionSchedulesApi = Object.freeze({
+        register: (
+          name: string,
+          cron5: string,
+          fn: (ctx: ExtensionScheduleContext) => Promise<void> | void,
+        ): ExtensionScheduleHandle => {
+          assertActive();
+          requireCapability("services", `api.schedules.register(${name})`);
+          if (!name || /\s/.test(name)) {
+            throw new Error(`Invalid schedule name '${name}'`);
+          }
+          if (rec.schedules.has(name)) {
+            throw new Error(`Duplicate schedule '${name}' in extension '${extId}'`);
+          }
+          // Validate cron syntax eagerly before registering.
+          parseCronExpression(cron5);
+          const entry = {
+            name,
+            cron: cron5.trim(),
+            fn,
+            timer: null as NodeJS.Timeout | null,
+            nextRunAt: null as Date | null,
+            lastRunAt: scheduleState[name] ?? null,
+            running: false,
+            consecutiveFailures: 0,
+            tripped: false,
+            lastError: null as string | null,
+            activeRunController: null as AbortController | null,
+          };
+          rec.schedules.set(name, entry);
+          armSchedule(entry);
+          return {
+            name: entry.name,
+            cron: entry.cron,
+            nextRunAt: () => entry.nextRunAt,
+            dispose: () => {
+              if (entry.timer) {
+                clearTimeout(entry.timer);
+                entry.timer = null;
+              }
+              if (rec.schedules.get(name) === entry) {
+                rec.schedules.delete(name);
+              }
+            },
+          };
+        },
+      });
+
+      const servicesApi: ExtensionServicesApi = Object.freeze({
+        provide: <T extends Record<string, (...args: never[]) => unknown>>(
+          contract: ExtensionServiceContract | string,
+          impl: T,
+        ): Disposable => {
+          assertActive();
+          requireCapability("rpc:cross-ext", "api.services.provide");
+          const name = typeof contract === "string" ? contract : contract.name;
+          if (!name || typeof name !== "string") {
+            throw new Error(`Extension '${extId}': invalid service contract name`);
+          }
+          const contractObj = typeof contract === "string" ? undefined : contract;
+          const ownImpl: Record<string, (...args: never[]) => unknown> = Object.create(null);
+          const allowedMethods = new Set<string>();
+          if (contractObj) {
+            for (const method of contractObj.methods) {
+              if (!Object.hasOwn(impl, method) || typeof impl[method] !== "function") {
+                throw new Error(
+                  `Extension '${extId}': service '${name}' missing own method '${method}'`,
+                );
+              }
+              ownImpl[method] = impl[method];
+              allowedMethods.add(method);
+            }
+          } else {
+            for (const key of Object.keys(impl)) {
+              const fn = impl[key];
+              if (typeof fn === "function") {
+                ownImpl[key] = fn;
+                allowedMethods.add(key);
+              }
+            }
+          }
+          rec.providedServices.set(name, {
+            ...(contractObj ? { contract: contractObj } : {}),
+            allowedMethods,
+            impl: ownImpl,
+          });
+          return {
+            dispose: () => {
+              if (rec.providedServices.get(name)?.impl === ownImpl) {
+                rec.providedServices.delete(name);
+              }
+            },
+          };
+        },
+        call: async <TOutput = unknown>(
+          targetExtensionId: string,
+          method: string,
+          input?: unknown,
+          callOpts?: ExtensionServiceCallOptions,
+        ): Promise<TOutput> => {
+          assertActive();
+          requireCapability("rpc:cross-ext", `api.services.call(${targetExtensionId}.${method})`);
+          const currentStack = SERVICE_CALL_STACK.getStore() ?? [extId];
+          if (targetExtensionId === extId || currentStack.includes(targetExtensionId)) {
+            throw new RpcError(
+              "conflict",
+              `Cross-extension service cycle detected: ${[...currentStack, targetExtensionId].join(" -> ")}`,
+            );
+          }
+          const targetRec = this.#loaded.get(targetExtensionId);
+          if (!targetRec || targetRec.disposed) {
+            throw new RpcError(
+              "not_found",
+              `Target extension '${targetExtensionId}' is not loaded`,
+            );
+          }
+          const timeoutMs = Math.min(
+            Math.max(100, callOpts?.timeoutMs ?? DEFAULT_SERVICE_CALL_TIMEOUT_MS),
+            MAX_SERVICE_CALL_TIMEOUT_MS,
+          );
+          const nextStack = [...currentStack, targetExtensionId];
+          return SERVICE_CALL_STACK.run(nextStack, async () => {
+            for (const [svcName, svc] of targetRec.providedServices) {
+              const qualifiedMatch = method.startsWith(`${svcName}.`);
+              const shortMethod = qualifiedMatch ? method.slice(svcName.length + 1) : method;
+              if (!svc.allowedMethods.has(shortMethod) || !Object.hasOwn(svc.impl, shortMethod)) {
+                continue;
+              }
+              const fn = svc.impl[shortMethod];
+              if (typeof fn === "function") {
+                const callerCtx = Object.freeze({
+                  callerId: extId,
+                  signal: targetRec.abortController.signal,
+                });
+                try {
+                  return (await runWithTimeout(
+                    Promise.resolve().then(() =>
+                      (
+                        fn as (
+                          i: unknown,
+                          ctx: { readonly callerId: string; readonly signal: AbortSignal },
+                        ) => unknown
+                      )(input, callerCtx),
+                    ),
+                    timeoutMs,
+                    `service:${targetExtensionId}.${method}`,
+                  )) as TOutput;
+                } catch (err) {
+                  if (isRpcError(err)) {
+                    throw new RpcError(err.code, err.message, err.details);
+                  }
+                  const msg = err instanceof Error ? err.message : String(err);
+                  if (/timed out/i.test(msg)) throw new RpcError("timeout", msg);
+                  throw new RpcError("internal", msg);
+                }
+              }
+            }
+            if (targetRec.rpcHandlers.has(method)) {
+              return (await runWithTimeout(
+                this.invokeRpc(targetExtensionId, method, input, extId),
+                timeoutMs,
+                `service:${targetExtensionId}.${method}`,
+              )) as TOutput;
+            }
+            throw new RpcError(
+              "not_found",
+              `Service method '${method}' not found on extension '${targetExtensionId}'`,
+            );
+          });
+        },
+      });
+
+      const resourcesApi: ExtensionResourcesApi = Object.freeze({
+        threads: Object.freeze({
+          list: async (filter?: { readonly status?: string; readonly limit?: number }) => {
+            assertActive();
+            requireCapability("threads:read", "api.resources.threads.list");
+            const rows = this.#runtime.store.ledger.listThreads({
+              limit: Math.min(200, filter?.limit ?? 50),
+              ...(filter?.status ? { statuses: [filter.status as ThreadStatus] } : {}),
+            });
+            return rows.map(
+              (t): ExtensionResourceThread => ({
+                id: t.id,
+                ...(t.parentId ? { parentId: t.parentId } : {}),
+                title: t.title,
+                goal: t.goal,
+                role: t.role,
+                status: t.status,
+                ...(t.cwd ? { cwd: t.cwd } : {}),
+                createdAt: t.createdAt,
+                updatedAt: t.updatedAt,
+              }),
+            );
+          },
+          get: async (id: string) => {
+            assertActive();
+            requireCapability("threads:read", "api.resources.threads.get");
+            const t = this.#runtime.store.ledger.getThread(id as ThreadId);
+            if (!t) return null;
+            return {
+              id: t.id,
+              ...(t.parentId ? { parentId: t.parentId } : {}),
+              title: t.title,
+              goal: t.goal,
+              role: t.role,
+              status: t.status,
+              ...(t.cwd ? { cwd: t.cwd } : {}),
+              createdAt: t.createdAt,
+              updatedAt: t.updatedAt,
+            };
+          },
+        }),
+        projects: Object.freeze({
+          list: async () => {
+            assertActive();
+            requireCapability("projects:read", "api.resources.projects.list");
+            return this.#resources?.listProjects ? this.#resources.listProjects() : [];
+          },
+          get: async (id: string) => {
+            assertActive();
+            requireCapability("projects:read", "api.resources.projects.get");
+            return this.#resources?.getProject ? this.#resources.getProject(id) : null;
+          },
+        }),
+        wiki: Object.freeze({
+          list: async (prefix?: string) => {
+            assertActive();
+            requireCapability("wiki:read", "api.resources.wiki.list");
+            return this.#runtime.wiki.buildTreeMap(prefix).map(
+              (entry): ExtensionResourceWikiNode => ({
+                path: entry.path,
+                ...(entry.summary ? { summary: entry.summary } : {}),
+              }),
+            );
+          },
+          read: async (wikiPath: string) => {
+            assertActive();
+            requireCapability("wiki:read", "api.resources.wiki.read");
+            const node = this.#runtime.wiki.readNode(wikiPath);
+            if (!node) return null;
+            return {
+              path: node.path,
+              ...(node.frontmatter?.title ? { title: node.frontmatter.title } : {}),
+              ...(node.frontmatter?.summary ? { summary: node.frontmatter.summary } : {}),
+              raw: node.raw,
+            };
+          },
+        }),
+        pages: Object.freeze({
+          list: async () => {
+            assertActive();
+            requireCapability("pages:read", "api.resources.pages.list");
+            return this.#resources?.listPages ? this.#resources.listPages() : [];
+          },
+          read: async (idOrPath: string) => {
+            assertActive();
+            requireCapability("pages:read", "api.resources.pages.read");
+            return this.#resources?.readPage ? this.#resources.readPage(idOrPath) : null;
+          },
+        }),
+        designs: Object.freeze({
+          list: async () => {
+            assertActive();
+            requireCapability("designs:read", "api.resources.designs.list");
+            return this.#resources?.listDesigns ? this.#resources.listDesigns() : [];
+          },
+          read: async (id: string) => {
+            assertActive();
+            requireCapability("designs:read", "api.resources.designs.read");
+            return this.#resources?.readDesign ? this.#resources.readDesign(id) : null;
+          },
+        }),
+        hosts: Object.freeze({
+          list: async () => {
+            assertActive();
+            requireCapability("hosts:read", "api.resources.hosts.list");
+            return this.#resources?.listHosts ? this.#resources.listHosts() : [];
+          },
+        }),
+        files: Object.freeze({
+          read: async (relPath: string) => {
+            assertActive();
+            requireCapability("files:read", "api.resources.files.read");
+            return readScopedResourceFile(filesRoot, relPath);
+          },
+          write: async (relPath: string, content: string) => {
+            assertActive();
+            requireCapability("files:write", "api.resources.files.write");
+            if (this.#runtime.hooks.has("tool.before_call")) {
+              const claims: ThreadTokenClaims = {
+                ownerId: `ext:${extId}` as ThreadTokenClaims["ownerId"],
+                role: "worker",
+                ownedWikiScopes: [],
+              };
+              for (const hookEntry of this.#runtime.hooks.entries("tool.before_call")) {
+                const outcome = await this.#runtime.hooks.execute(hookEntry, {
+                  claims,
+                  tool: "ext_resource_file_write",
+                  args: {
+                    extensionId: extId,
+                    path: relPath,
+                    bytes: Buffer.byteLength(content, "utf8"),
+                  },
+                });
+                if (!outcome.ok) {
+                  throw new Error(
+                    `File write blocked by policy hook '${hookEntry.owner}': ${outcome.error ?? "failed"}`,
+                  );
+                }
+                if (outcome.decision?.action === "reject") {
+                  throw new Error(
+                    `File write rejected by '${hookEntry.owner}': ${outcome.decision.message}`,
+                  );
+                }
+              }
+            }
+            writeScopedResourceFile(filesRoot, relPath, content);
+          },
+          list: async (relDir = ".") => {
+            assertActive();
+            requireCapability("files:read", "api.resources.files.list");
+            return listScopedResourceDir(filesRoot, relDir);
+          },
+        }),
+      });
+
+      const agentsApi: ExtensionAgentsApi = Object.freeze({
+        configure: (config: ExtensionAgentConfig): Disposable => {
+          assertActive();
+          requireCapability("hooks", "api.agents.configure");
+          const frozen = cloneAndFreezeValue(config);
+          rec.agentConfigs.push(frozen);
+          return {
+            dispose: () => {
+              const idx = rec.agentConfigs.indexOf(frozen);
+              if (idx >= 0) rec.agentConfigs.splice(idx, 1);
+            },
+          };
+        },
+        contributeMcpServer: (server: ExtensionContributedMcpServer): Disposable => {
+          assertActive();
+          requireCapability("tools", "api.agents.contributeMcpServer");
+          if (!server || typeof server.name !== "string" || !server.name.trim()) {
+            throw new Error(`Extension '${extId}': contributed MCP server requires a name`);
+          }
+          const rawSrv = server as unknown as Record<string, unknown>;
+          if (
+            rawSrv["command"] !== undefined ||
+            rawSrv["args"] !== undefined ||
+            rawSrv["transport"] === "stdio"
+          ) {
+            throw new Error(
+              `Extension '${extId}': contributed stdio/command MCP servers are forbidden`,
+            );
+          }
+          if (rec.contributedMcpServers.length >= 16) {
+            throw new Error(`Extension '${extId}': maximum 16 contributed MCP servers exceeded`);
+          }
+          validateContributedMcpServerUrl(server.url);
+          const frozen = cloneAndFreezeValue({ ...server, enabled: server.enabled !== false });
+          rec.contributedMcpServers.push(frozen);
+          return {
+            dispose: () => {
+              const idx = rec.contributedMcpServers.indexOf(frozen);
+              if (idx >= 0) rec.contributedMcpServers.splice(idx, 1);
+            },
+          };
+        },
+      });
+
+      const providersApi: ExtensionProvidersApi = Object.freeze({
+        contributeEnv: (
+          entries: Parameters<ExtensionProvidersApi["contributeEnv"]>[0],
+        ): Disposable => {
+          assertActive();
+          requireCapability("providers", "api.providers.contributeEnv");
+          rec.envProviders.push(entries);
+          return {
+            dispose: () => {
+              const idx = rec.envProviders.indexOf(entries);
+              if (idx >= 0) rec.envProviders.splice(idx, 1);
+            },
+          };
+        },
+        contributeEnvHealth: (check: ProviderEnvHealthCheck): Disposable => {
+          assertActive();
+          requireCapability("providers", "api.providers.contributeEnvHealth");
+          if (!check || !check.id || typeof check.check !== "function") {
+            throw new Error(`Extension '${extId}': invalid env health check`);
+          }
+          rec.envHealthChecks.set(check.id, check);
+          return {
+            dispose: () => {
+              if (rec.envHealthChecks.get(check.id) === check) {
+                rec.envHealthChecks.delete(check.id);
+              }
+            },
+          };
+        },
+      });
+
       const commonApi = {
         extensionId: extId,
         attention: attentionApi,
         dataDir: extDataDir,
+        signal: rec.abortController.signal,
         settings: settingsApi,
+        status: statusApi,
+        storage: storageApi,
+        rpc: rpcApi,
+        realtime: realtimeApi,
+        schedules: schedulesApi,
+        services: servicesApi,
+        resources: resourcesApi,
+        agents: agentsApi,
+        providers: providersApi,
+        effect: (setup: () => void | (() => void) | Promise<void | (() => void)>) => {
+          assertActive();
+          void Promise.resolve()
+            .then(() => setup())
+            .then((cleanup) => {
+              if (typeof cleanup === "function") {
+                if (rec.disposed) {
+                  void Promise.resolve(cleanup()).catch((cleanupErr) => {
+                    console.warn(
+                      `[extensions] effect cleanup failed in '${extId}':`,
+                      cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr),
+                    );
+                  });
+                } else {
+                  rec.disposeListeners.push(cleanup);
+                }
+              }
+            })
+            .catch((err) => {
+              console.warn(
+                `[extensions] effect failed in '${extId}':`,
+                err instanceof Error ? err.message : String(err),
+              );
+            });
+        },
+        onInstall: (listener: () => Promise<void> | void) => {
+          assertActive();
+          rec.installListeners.push(listener);
+        },
+        onDispose: (listener: () => Promise<void> | void) => {
+          assertActive();
+          rec.disposeListeners.push(listener);
+        },
         openSqlite: (name = "state") => {
           assertActive();
           requireCapability("sqlite", "openSqlite");
@@ -838,9 +1767,24 @@ export class ExtensionHost {
           if (typeof def.supervisorOnly !== "boolean") {
             throw new Error(`MCP tool '${def.name}' must declare boolean supervisorOnly`);
           }
-          this.#mcp.registerTool(def, handler);
+          // External/untrusted extensions ALWAYS get `ext_<id>_<name>` namespacing
+          // and can never hijack core Pitchfork tool names.
+          const effectiveName = isTrusted ? def.name : formatNamespacedToolName(extId, def.name);
+          if (!isTrusted && isCoreToolName(def.name)) {
+            // Still register strictly under namespaced `ext_<id>_<name>` so core tool stays untouched.
+          }
+          if (!isTrusted && isCoreToolName(effectiveName)) {
+            throw new Error(
+              `Extension '${extId}' cannot register core MCP tool name '${effectiveName}'`,
+            );
+          }
+          const effectiveDef: McpToolDefinition =
+            effectiveName === def.name ? def : { ...def, name: effectiveName };
+          this.#mcp.registerTool(effectiveDef, handler);
+          rec.toolNameMap.set(def.name, effectiveName);
+          rec.toolNameMap.set(effectiveName, effectiveName);
           const desc = {
-            name: def.name,
+            name: effectiveName,
             description: def.description,
             supervisorOnly: def.supervisorOnly,
           };
@@ -849,12 +1793,16 @@ export class ExtensionHost {
         unregisterTool: (name: string) => {
           assertActive();
           requireCapability("tools", "unregisterTool");
-          const idx = rec.tools.findIndex((t) => t.name === name);
+          const resolved = rec.toolNameMap.get(name) ?? name;
+          const idx = rec.tools.findIndex((t) => t.name === resolved);
           if (idx < 0) {
             throw new Error(`Tool '${name}' is not owned by extension '${extId}'`);
           }
-          this.#mcp.unregisterTool(name);
+          this.#mcp.unregisterTool(resolved);
           rec.tools.splice(idx, 1);
+          for (const [k, v] of rec.toolNameMap) {
+            if (v === resolved) rec.toolNameMap.delete(k);
+          }
         },
         registerView: (
           descriptor: ExtensionViewDescriptor,
@@ -1127,6 +2075,14 @@ export class ExtensionHost {
         }
         if (this.#loaded.has(extId)) {
           throw new Error(`Extension already loaded: ${extId}`);
+        }
+        // Run `onInstall` hooks once per extension installation (marker file in ext dataDir).
+        const installMarker = path.join(extDataDir, ".installed");
+        if (rec.installListeners.length > 0 && !fs.existsSync(installMarker)) {
+          for (const fn of rec.installListeners) {
+            await fn();
+          }
+          fs.writeFileSync(installMarker, `${new Date().toISOString()}\n`, "utf8");
         }
         this.#loaded.set(extId, rec);
         if (this.#servicesStarted && !rec.disposed) {
@@ -1601,5 +2557,218 @@ export class ExtensionHost {
   resetHookHealth(extensionId: string): void {
     this.#runtime.hooks.resetHealth(extensionId);
     this.#runtime.resolveOperationalAlert(`ext-cb:${extensionId}`);
+  }
+
+  getExtensionStatus(extensionId: string): {
+    readonly needsConfiguration: boolean;
+    readonly message?: string;
+  } {
+    const rec = this.#loaded.get(extensionId);
+    if (!rec?.needsConfigurationMessage) return { needsConfiguration: false };
+    return { needsConfiguration: true, message: rec.needsConfigurationMessage };
+  }
+
+  listRpcMethods(extensionId?: string): {
+    readonly extensionId: string;
+    readonly method: string;
+    readonly description?: string;
+    readonly tags?: readonly string[];
+  }[] {
+    const out: {
+      extensionId: string;
+      method: string;
+      description?: string;
+      tags?: readonly string[];
+    }[] = [];
+    for (const [id, rec] of this.#loaded) {
+      if (extensionId && id !== extensionId) continue;
+      for (const [method, entry] of rec.rpcHandlers) {
+        out.push({
+          extensionId: id,
+          method,
+          ...(entry.contract.description ? { description: entry.contract.description } : {}),
+          ...(entry.contract.tags ? { tags: [...entry.contract.tags] } : {}),
+        });
+      }
+    }
+    return out;
+  }
+
+  async invokeRpc(
+    extensionId: string,
+    method: string,
+    input: unknown,
+    callerId?: string,
+  ): Promise<unknown> {
+    const rec = this.#loaded.get(extensionId);
+    if (!rec || rec.disposed) {
+      throw new RpcError("not_found", `Extension not found: ${extensionId}`);
+    }
+    const entry = rec.rpcHandlers.get(method);
+    if (!entry) {
+      throw new RpcError("not_found", `RPC method '${method}' not found in '${extensionId}'`);
+    }
+    const expectedToken = rec.instanceToken;
+    const validatedInput = await validateRpcValue(
+      entry.contract.input,
+      input,
+      `RPC '${extensionId}.${method}' input`,
+    );
+    const liveRec = this.#loaded.get(extensionId);
+    if (
+      !liveRec ||
+      liveRec.disposed ||
+      liveRec.instanceToken !== expectedToken ||
+      liveRec.rpcHandlers.get(method) !== entry
+    ) {
+      throw new RpcError(
+        "conflict",
+        `Extension '${extensionId}' was reloaded or unloaded during RPC validation`,
+      );
+    }
+    let result: unknown;
+    try {
+      result = await entry.handler(validatedInput, {
+        extensionId,
+        method,
+        ...(callerId ? { callerId } : {}),
+        signal: liveRec.abortController.signal,
+        invalidate: (tags) => {
+          if (tags.length > 0 && !liveRec.disposed) {
+            this.#runtime.emitExtensionRpcInvalidated(extensionId, tags);
+          }
+        },
+      });
+    } catch (err) {
+      if (isRpcError(err)) {
+        throw new RpcError(err.code, err.message, err.details);
+      }
+      throw err;
+    }
+    return validateRpcValue(entry.contract.output, result, `RPC '${extensionId}.${method}' output`);
+  }
+
+  listSchedules(
+    extensionId?: string,
+  ): (ExtensionScheduleInfo & { readonly extensionId: string })[] {
+    const out: (ExtensionScheduleInfo & { readonly extensionId: string })[] = [];
+    for (const [id, rec] of this.#loaded) {
+      if (extensionId && id !== extensionId) continue;
+      for (const s of rec.schedules.values()) {
+        out.push({
+          extensionId: id,
+          name: s.name,
+          cron: s.cron,
+          nextRunAt: s.nextRunAt ? s.nextRunAt.toISOString() : null,
+          lastRunAt: s.lastRunAt,
+          running: s.running,
+          consecutiveFailures: s.consecutiveFailures,
+          tripped: s.tripped,
+          ...(s.lastError ? { lastError: s.lastError } : {}),
+        });
+      }
+    }
+    return out;
+  }
+
+  getAgentConfigs(extensionId?: string): readonly ExtensionAgentConfig[] {
+    const out: ExtensionAgentConfig[] = [];
+    for (const [id, rec] of this.#loaded) {
+      if (extensionId && id !== extensionId) continue;
+      out.push(...rec.agentConfigs);
+    }
+    return out;
+  }
+
+  /**
+   * Returns contributed MCP servers strictly AFTER mandatory async DNS-resolved
+   * SSRF and redirect-hop validation, rewritten with the validated canonical final URL.
+   * Never returns unverified endpoints.
+   */
+  async getContributedMcpServers(
+    extensionId?: string,
+    options?: {
+      readonly lookupFn?: OutboundLookupFn;
+      readonly redirectProbe?: McpRedirectProbeFn;
+    },
+  ): Promise<(ExtensionContributedMcpServer & { readonly extensionId: string })[]> {
+    const out: (ExtensionContributedMcpServer & { readonly extensionId: string })[] = [];
+    for (const [id, rec] of this.#loaded) {
+      if (extensionId && id !== extensionId) continue;
+      for (const srv of rec.contributedMcpServers) {
+        try {
+          const validated = await validateContributedMcpServerUrlAsync(srv.url, options);
+          out.push({ ...srv, url: validated.url.href, extensionId: id });
+        } catch (err) {
+          console.warn(
+            `[extensions] blocked contributed MCP server '${id}:${srv.name}':`,
+            err instanceof Error ? err.message : String(err),
+          );
+        }
+      }
+    }
+    return out;
+  }
+
+  async getContributedMcpServersVerified(
+    extensionId?: string,
+    options?: {
+      readonly lookupFn?: OutboundLookupFn;
+      readonly redirectProbe?: McpRedirectProbeFn;
+    },
+  ): Promise<(ExtensionContributedMcpServer & { readonly extensionId: string })[]> {
+    return this.getContributedMcpServers(extensionId, options);
+  }
+
+  async getContributedProviderEnv(extensionId?: string): Promise<Record<string, string>> {
+    const out: Record<string, string> = {};
+    for (const [id, rec] of this.#loaded) {
+      if (extensionId && id !== extensionId) continue;
+      for (const provider of rec.envProviders) {
+        if (typeof provider === "function") {
+          Object.assign(out, await provider());
+        } else if (Array.isArray(provider)) {
+          for (const item of provider) {
+            out[item.key] = item.value;
+          }
+        } else {
+          Object.assign(out, provider);
+        }
+      }
+    }
+    return out;
+  }
+
+  async runProviderEnvHealthChecks(extensionId?: string): Promise<
+    (ProviderEnvHealthResult & {
+      readonly extensionId: string;
+      readonly id: string;
+      readonly label: string;
+    })[]
+  > {
+    const out: (ProviderEnvHealthResult & {
+      readonly extensionId: string;
+      readonly id: string;
+      readonly label: string;
+    })[] = [];
+    for (const [id, rec] of this.#loaded) {
+      if (extensionId && id !== extensionId) continue;
+      for (const check of rec.envHealthChecks.values()) {
+        try {
+          const res = await check.check();
+          out.push({ ...res, extensionId: id, id: check.id, label: check.label });
+        } catch (err) {
+          out.push({
+            extensionId: id,
+            id: check.id,
+            label: check.label,
+            ok: false,
+            name: check.label,
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+    }
+    return out;
   }
 }

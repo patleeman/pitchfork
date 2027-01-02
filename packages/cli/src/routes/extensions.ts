@@ -220,6 +220,16 @@ export function buildExtensionsSnapshot(ctx: ExtensionRoutesContext): {
     const aiServices = ctx.extensions.listAiServices(m.id);
     const hookHealth = ctx.extensions.getHookHealth(m.id)[0];
     const configSchema = ctx.extensions.getConfigSchema(m.id) ?? disc?.configSchema;
+    const extStatus =
+      typeof ctx.extensions.getExtensionStatus === "function"
+        ? ctx.extensions.getExtensionStatus(m.id)
+        : { needsConfiguration: false };
+    const rpcMethods =
+      typeof ctx.extensions.listRpcMethods === "function"
+        ? ctx.extensions.listRpcMethods(m.id)
+        : [];
+    const schedules =
+      typeof ctx.extensions.listSchedules === "function" ? ctx.extensions.listSchedules(m.id) : [];
     const loadError =
       disc?.status === "error" && disc.error
         ? disc.error
@@ -246,6 +256,11 @@ export function buildExtensionsSnapshot(ctx: ExtensionRoutesContext): {
       ...(icons.length > 0 ? { icons } : {}),
       ...(themes.length > 0 ? { themes } : {}),
       ...(aiServices.length > 0 ? { aiServices } : {}),
+      ...(rpcMethods.length > 0 ? { rpcMethods } : {}),
+      ...(schedules.length > 0 ? { schedules } : {}),
+      ...(extStatus.needsConfiguration
+        ? { needsConfiguration: true, configurationMessage: extStatus.message }
+        : {}),
       ...(hookHealth ? { hookHealth } : {}),
       ...(configSchema ? { configSchema } : {}),
       ...(disc?.approvedHash ? { approvedHash: disc.approvedHash } : {}),

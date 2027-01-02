@@ -281,6 +281,12 @@ export type RuntimeEvent =
   | { readonly type: "wiki_proposal_created"; readonly proposal: WikiProposalRecord }
   | { readonly type: "wiki_proposal_resolved"; readonly proposal: WikiProposalRecord }
   | { readonly type: "extension_updated"; readonly extensionId: string; readonly viewId?: string }
+  | { readonly type: "extension_realtime"; readonly channel: string; readonly payload: unknown }
+  | {
+      readonly type: "extension_rpc_invalidated";
+      readonly extensionId: string;
+      readonly tags: readonly string[];
+    }
   | {
       readonly type: "monologue_notice_alert";
       readonly alert: MonologueNoticeAlertPayload;
@@ -1657,6 +1663,22 @@ export class PitchforkRuntime {
       type: "extension_updated",
       extensionId,
       ...(viewId !== undefined ? { viewId } : {}),
+    });
+  }
+
+  emitExtensionRealtime(channel: string, payload: unknown): void {
+    this.#emit({
+      type: "extension_realtime",
+      channel,
+      payload,
+    });
+  }
+
+  emitExtensionRpcInvalidated(extensionId: string, tags: readonly string[]): void {
+    this.#emit({
+      type: "extension_rpc_invalidated",
+      extensionId,
+      tags: [...tags],
     });
   }
 

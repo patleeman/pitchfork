@@ -1184,7 +1184,9 @@ describe("Codex R2 security & lifecycle probes", () => {
 
     // Winning registration must remain intact with all contributions registered.
     expect(host.has("raceext")).toBe(true);
-    expect(host.listContributions("raceext")[0]?.tools.map((t) => t.name)).toEqual(["race_tool"]);
+    expect(host.listContributions("raceext")[0]?.tools.map((t) => t.name)).toEqual([
+      "ext_raceext_race_tool",
+    ]);
     expect(providers.has("race-provider")).toBe(true);
     expect(await host.unload("raceext")).toBe(true);
     expect(providers.has("race-provider")).toBe(false);
@@ -1369,7 +1371,9 @@ describe("Codex R2 security & lifecycle probes", () => {
 
     expect(host.has("orig-ok")).toBe(true);
     expect(host.has("mutated-id")).toBe(false);
-    expect(host.listContributions("orig-ok")[0]?.tools.map((t) => t.name)).toEqual(["ok_tool"]);
+    expect(host.listContributions("orig-ok")[0]?.tools.map((t) => t.name)).toEqual([
+      "ext_orig_ok_ok_tool",
+    ]);
     expect(host.listContributions("mutated-id")).toHaveLength(0);
     expect(host.listManifests().find((m) => m.id === "orig-ok")).toMatchObject({
       id: "orig-ok",

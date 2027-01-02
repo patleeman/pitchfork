@@ -301,7 +301,7 @@ export default {
         method: "tools/list",
       });
       const supNames = (supList.result as { tools: { name: string }[] }).tools.map((t) => t.name);
-      expect(supNames).toContain("hello_ping");
+      expect(supNames).toContain("ext_hello_hello_ping");
       expect(supNames).toContain("automation_create");
 
       const workerList = await daemon.mcp.handleRequest(workerTok, {
@@ -312,7 +312,7 @@ export default {
       const workerNames = (workerList.result as { tools: { name: string }[] }).tools.map(
         (t) => t.name,
       );
-      expect(workerNames).not.toContain("hello_ping");
+      expect(workerNames).not.toContain("ext_hello_hello_ping");
       expect(workerNames).not.toContain("automation_create");
 
       const workerDenied = await daemon.mcp.handleRequest(workerTok, {

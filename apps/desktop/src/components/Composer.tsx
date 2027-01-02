@@ -48,6 +48,7 @@ import {
   removeQueued,
   resetSession,
   runAttentionAction,
+  runExtensionCommand,
   sendDrafts,
   sendMessage,
   setAttentionDiscuss,
@@ -145,7 +146,7 @@ import { useStore } from "../lib/store";
 import { THEMES } from "../lib/themes";
 import { filterLiveTurnsForTopics, liveTurnAttributionKey } from "../lib/timeline";
 import { isTauri } from "../lib/transport";
-import type { QueuedMessage, StagedAttachment, Topic } from "../lib/types";
+import type { ExtensionManifest, QueuedMessage, StagedAttachment, Topic } from "../lib/types";
 import { AttentionDock } from "./composer/AttentionDock";
 import { ComposerEditor, type ComposerEditorHandle } from "./composer/ComposerEditor";
 import { MicDevicePicker } from "./composer/MicDevicePicker";
@@ -180,6 +181,10 @@ export interface SlashCommandEntry {
   cmd: string;
   desc: string;
   isSkill?: boolean;
+  isExtensionCommand?: boolean;
+  extensionId?: string;
+  extensionName?: string;
+  commandName?: string;
   source?: string;
 }
 
@@ -201,23 +206,50 @@ const SLASH_COMMANDS: readonly SlashCommandEntry[] = [
   { cmd: "/help", desc: "Show available slash commands" },
 ];
 
-/** Builds merged built-in slash commands + dynamic installed skills from `/api/v1/skills`. */
+/** Builds merged built-in slash commands + installed skills + loaded extension commands. */
 export function buildSlashAutocompleteItems(
   installedSkills: readonly { slug: string; title: string; summary: string; source: string }[],
   input: string,
+  extensions: readonly ExtensionManifest[] = [],
 ): SlashCommandEntry[] {
   if (!input.startsWith("/") || input.includes("\n") || input.includes(" ")) return [];
   const prefix = input.trim().toLowerCase();
-  const builtInCmds = new Set(SLASH_COMMANDS.map((c) => c.cmd));
-  const skillEntries: SlashCommandEntry[] = installedSkills
-    .filter((s) => s.slug && !builtInCmds.has(`/${s.slug.toLowerCase()}`))
-    .map((s) => ({
-      cmd: `/${s.slug}`,
+  const seenCmds = new Set(SLASH_COMMANDS.map((c) => c.cmd));
+  const skillEntries: SlashCommandEntry[] = [];
+  for (const s of installedSkills) {
+    const cmd = `/${s.slug}`;
+    if (!s.slug || seenCmds.has(cmd.toLowerCase())) continue;
+    seenCmds.add(cmd.toLowerCase());
+    skillEntries.push({
+      cmd,
       desc: s.summary || s.title || "Installed skill",
       isSkill: true,
       source: s.source,
-    }));
-  return [...SLASH_COMMANDS, ...skillEntries].filter((c) => c.cmd.toLowerCase().startsWith(prefix));
+    });
+  }
+  const extEntries: SlashCommandEntry[] = [];
+  for (const ext of extensions) {
+    if (ext.loaded === false || ext.enabled === false || ext.source !== "user") continue;
+    for (const c of ext.commands ?? []) {
+      const cleanName = c.name.replace(/^\/+/, "");
+      if (!cleanName) continue;
+      const cmd = `/${cleanName}`;
+      if (seenCmds.has(cmd.toLowerCase())) continue;
+      seenCmds.add(cmd.toLowerCase());
+      extEntries.push({
+        cmd,
+        desc: c.description || `${ext.name} command`,
+        isExtensionCommand: true,
+        extensionId: ext.id,
+        extensionName: ext.name,
+        commandName: c.name,
+        source: ext.id,
+      });
+    }
+  }
+  return [...SLASH_COMMANDS, ...extEntries, ...skillEntries].filter((c) =>
+    c.cmd.toLowerCase().startsWith(prefix),
+  );
 }
 
 export function ContextWindowIndicator({
@@ -757,9 +789,10 @@ function InteractiveComposer() {
   }, []);
 
   const installedSkills = useStore(data, (s) => s.installedSkills);
+  const extensions = useStore(data, (s) => s.extensions);
   const slashMatches = useMemo(
-    () => (hasPills ? [] : buildSlashAutocompleteItems(installedSkills, text)),
-    [installedSkills, text, hasPills],
+    () => (hasPills ? [] : buildSlashAutocompleteItems(installedSkills, text, extensions)),
+    [installedSkills, extensions, text, hasPills],
   );
 
   useEffect(() => {
@@ -1238,12 +1271,30 @@ function InteractiveComposer() {
       case "/help":
         setText("");
         notify(
-          "Commands: /fork /new /compact /thinking /attach /model /library /wiki /ledger /theme (plus installed skills)",
+          "Commands: /fork /new /compact /thinking /attach /model /library /wiki /ledger /theme (plus skills & extension commands)",
         );
         break;
-      default:
-        notify(`Unknown command ${cmd}. Prefix with a space to send literally.`, "error");
+      default: {
+        const cleanCmd = (cmd ?? "").replace(/^\/+/, "").toLowerCase();
+        let matchedExt: { extId: string; cmdName: string } | undefined;
+        for (const ext of data.get().extensions) {
+          if (ext.loaded === false || ext.enabled === false) continue;
+          const found = (ext.commands ?? []).find(
+            (c) => c.name.replace(/^\/+/, "").toLowerCase() === cleanCmd,
+          );
+          if (found) {
+            matchedExt = { extId: ext.id, cmdName: found.name };
+            break;
+          }
+        }
+        if (matchedExt) {
+          setText("");
+          await runExtensionCommand(matchedExt.extId, matchedExt.cmdName, rest);
+        } else {
+          notify(`Unknown command ${cmd}. Prefix with a space to send literally.`, "error");
+        }
         break;
+      }
     }
   };
 
@@ -2448,8 +2499,13 @@ function InteractiveComposer() {
                       {item.desc}
                     </span>
                     {item.isSkill && (
-                      <span className="shrink-0 rounded bg-surface-recessed px-1.5 py-0.5 text-[10px] font-medium text-subtle-foreground">
+                      <span className="shrink-0 rounded border border-border-hairline bg-surface-recessed-solid px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
                         Skill
+                      </span>
+                    )}
+                    {item.isExtensionCommand && (
+                      <span className="shrink-0 rounded border border-border-hairline bg-surface-recessed-solid px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                        Ext
                       </span>
                     )}
                   </button>

@@ -10,6 +10,158 @@ export const DEFAULT_NET_FETCH_MAX_BYTES = 2 * 1024 * 1024;
 export const MAX_NET_FETCH_MAX_BYTES = 10 * 1024 * 1024;
 export const MAX_NET_FETCH_REDIRECTS = 5;
 
+/**
+ * Synchronous pre-check for contributed HTTP MCP server URLs.
+ * Enforces `https://` strictly (NO loopback bypass), rejects embedded credentials,
+ * `localhost`/`.localhost`, metadata hosts, and any blocked private/loopback/reserved IP literals.
+ */
+export function validateContributedMcpServerUrl(rawUrl: string): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    throw new Error(`Invalid MCP server URL: '${rawUrl}'`);
+  }
+  if (parsed.protocol !== "https:") {
+    throw new Error(`Contributed MCP server URL must use https://: '${rawUrl}'`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("MCP server URL must not contain embedded credentials");
+  }
+  const hostname = parsed.hostname
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.+$/, "");
+  if (!hostname || BLOCKED_HOSTNAMES.has(hostname) || hostname.endsWith(".localhost")) {
+    throw new Error(`Blocked private/loopback/metadata host in MCP server URL: '${hostname}'`);
+  }
+  if (net.isIP(hostname) !== 0 && isBlockedOutboundIp(hostname)) {
+    throw new Error(`Blocked private/loopback/metadata IP in MCP server URL: '${hostname}'`);
+  }
+  return parsed;
+}
+
+export type McpRedirectProbeFn = (req: {
+  readonly url: URL;
+  readonly pinnedAddress: string;
+  readonly pinnedFamily: number;
+  readonly timeoutMs: number;
+}) => Promise<{ readonly status: number; readonly location?: string }>;
+
+/**
+ * Default manual-redirect HEAD probe pinned directly to the already-validated DNS IP.
+ * Never follows redirects automatically and never connects to an unvalidated address.
+ */
+function defaultMcpRedirectProbe(req: {
+  readonly url: URL;
+  readonly pinnedAddress: string;
+  readonly pinnedFamily: number;
+  readonly timeoutMs: number;
+}): Promise<{ readonly status: number; readonly location?: string }> {
+  const hostname = req.url.hostname.replace(/^\[|\]$/g, "");
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (err?: Error, value?: { status: number; location?: string }) => {
+      if (settled) return;
+      settled = true;
+      if (err) reject(err);
+      else resolve(value!);
+    };
+    const outReq = https.request(
+      {
+        protocol: req.url.protocol,
+        hostname,
+        servername: hostname,
+        port: req.url.port ? Number(req.url.port) : 443,
+        path: `${req.url.pathname}${req.url.search}`,
+        method: "HEAD",
+        headers: { Host: req.url.host, Connection: "close" },
+        // Node 24 autoSelectFamily passes `{ all: true }` and expects an array callback.
+        lookup: (_h, opts, cb) => {
+          const wantAll = typeof opts === "object" && opts !== null && Boolean(opts.all);
+          if (wantAll) {
+            cb(null, [{ address: req.pinnedAddress, family: req.pinnedFamily }]);
+          } else {
+            cb(null, req.pinnedAddress, req.pinnedFamily);
+          }
+        },
+        timeout: Math.max(100, req.timeoutMs),
+      },
+      (res) => {
+        const rawLoc = res.headers["location"];
+        const location = typeof rawLoc === "string" ? rawLoc : undefined;
+        res.resume();
+        finish(undefined, {
+          status: res.statusCode ?? 0,
+          ...(location ? { location } : {}),
+        });
+      },
+    );
+    outReq.on("timeout", () => {
+      outReq.destroy(new Error(`Contributed MCP redirect probe timed out for '${req.url.host}'`));
+    });
+    outReq.on("error", (err) => {
+      finish(err instanceof Error ? err : new Error(String(err)));
+    });
+    outReq.end();
+  });
+}
+
+/**
+ * Async DNS-resolved + manual redirect SSRF validator for contributed MCP server URLs.
+ * Rejects non-HTTPS schemes, loopback, RFC1918, link-local, metadata, and any hostname
+ * resolving to a blocked IP address (zero loopback bypass). ALWAYS validates redirect hops
+ * using `redirectProbe` (defaulting to a pinned manual HEAD probe).
+ */
+export async function validateContributedMcpServerUrlAsync(
+  rawUrl: string,
+  options?: {
+    readonly lookupFn?: OutboundLookupFn;
+    readonly timeoutMs?: number;
+    readonly maxRedirects?: number;
+    readonly redirectProbe?: McpRedirectProbeFn;
+  },
+): Promise<{ readonly url: URL; readonly pinnedAddress: string; readonly pinnedFamily: number }> {
+  const lookupFn: OutboundLookupFn =
+    options?.lookupFn ?? ((hostname, opts) => dns.promises.lookup(hostname, opts));
+  const redirectProbe: McpRedirectProbeFn = options?.redirectProbe ?? defaultMcpRedirectProbe;
+  const deadlineMs = Date.now() + Math.min(options?.timeoutMs ?? 5_000, MAX_NET_FETCH_TIMEOUT_MS);
+  const maxRedirects = Math.min(
+    options?.maxRedirects ?? MAX_NET_FETCH_REDIRECTS,
+    MAX_NET_FETCH_REDIRECTS,
+  );
+
+  let currentUrl = rawUrl;
+  let lastValidated: {
+    readonly url: URL;
+    readonly pinnedAddress: string;
+    readonly pinnedFamily: number;
+  } | null = null;
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    validateContributedMcpServerUrl(currentUrl);
+    lastValidated = await resolveAndValidateUrl(currentUrl, lookupFn, deadlineMs, false);
+    const remainingMs = Math.max(100, deadlineMs - Date.now());
+    const probe = await withRemainingDeadline(
+      redirectProbe({ ...lastValidated, timeoutMs: remainingMs }),
+      deadlineMs,
+      `mcp-redirect:${lastValidated.url.hostname}`,
+    );
+    if (probe.status < 300 || probe.status >= 400) {
+      return lastValidated;
+    }
+    if (!probe.location?.trim()) {
+      throw new Error(
+        `Contributed MCP server returned redirect ${probe.status} without Location header`,
+      );
+    }
+    if (hop === maxRedirects) {
+      throw new Error(`Contributed MCP server exceeded maximum redirect limit (${maxRedirects})`);
+    }
+    currentUrl = new URL(probe.location, lastValidated.url).href;
+  }
+  return lastValidated!;
+}
+
 const BLOCKED_HOSTNAMES = new Set([
   "localhost",
   "metadata.google.internal",

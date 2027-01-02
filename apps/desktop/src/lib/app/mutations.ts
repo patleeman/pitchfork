@@ -1,6 +1,8 @@
 import { isMissingRoute, type MessageOptions, type ReviewNote, type TagLedgerPatch } from "../api";
 import {
   ACTIVE_STATUSES,
+  type ExtensionCommandResult,
+  type ExtensionManifest,
   type InteractionResponse,
   type LedgerTag,
   type MergeMode,
@@ -22,7 +24,7 @@ import {
   scheduleAttentionRefresh,
   scheduleStatusBoardRefresh,
 } from "./connection";
-import { openThreadTab } from "./nav";
+import { openExtensionPanel, openExtensionView, openThreadTab } from "./nav";
 import {
   api,
   attempt,
@@ -1060,6 +1062,76 @@ export async function dismissWikiCullBatch(batchId: string): Promise<boolean> {
   scheduleAttentionRefresh();
   notify("Dismissed wiki cull batch");
   return true;
+}
+
+export type CommandOpenTarget =
+  | {
+      readonly kind: "view";
+      readonly extensionId: string;
+      readonly id: string;
+      readonly title: string;
+    }
+  | {
+      readonly kind: "panel";
+      readonly extensionId: string;
+      readonly id: string;
+      readonly title: string;
+    };
+
+/**
+ * Resolves a validated open target from an `ExtensionCommandResult`.
+ * Only honors `openView` when the command succeeded AND `(extensionId, viewId)`
+ * matches a loaded, enabled extension view or panel.
+ */
+export function resolveCommandOpenTarget(
+  res: ExtensionCommandResult,
+  extensions: readonly ExtensionManifest[],
+): CommandOpenTarget | null {
+  if (res.ok !== true) return null;
+  const req = res.openView;
+  if (!req?.extensionId || !req?.viewId) return null;
+  const ext = extensions.find(
+    (e) => e.id === req.extensionId && e.loaded !== false && e.enabled !== false,
+  );
+  if (!ext) return null;
+  const view = (ext.views ?? []).find((v) => v.id === req.viewId);
+  if (view) {
+    return { kind: "view", extensionId: ext.id, id: view.id, title: view.title };
+  }
+  const panel = (ext.panels ?? []).find((p) => p.id === req.viewId);
+  if (panel) {
+    return { kind: "panel", extensionId: ext.id, id: panel.id, title: panel.title };
+  }
+  return null;
+}
+
+export async function runExtensionCommand(
+  extId: string,
+  cmdName: string,
+  args: string[] = [],
+): Promise<boolean> {
+  const gen = connRef.connectGeneration;
+  try {
+    const res = await api().extensionCommand(extId, cmdName, args);
+    // Discard stale responses if the user switched servers while the command was in flight.
+    if (gen !== connRef.connectGeneration) return false;
+    if (res.output) {
+      notify(res.output, res.ok ? "info" : "error");
+    } else if (!res.ok) {
+      notify(`Command /${cmdName.replace(/^\//, "")} failed`, "error");
+    }
+    const target = resolveCommandOpenTarget(res, data.get().extensions);
+    if (target?.kind === "view") {
+      openExtensionView(target.extensionId, target.id, target.title);
+    } else if (target?.kind === "panel") {
+      openExtensionPanel(target.extensionId, target.id, target.title);
+    }
+    return res.ok;
+  } catch (err) {
+    if (gen !== connRef.connectGeneration) return false;
+    notify(err instanceof Error ? err.message : String(err), "error");
+    return false;
+  }
 }
 
 // ----- layout -------------------------------------------------------------------------------

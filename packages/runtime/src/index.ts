@@ -5,6 +5,7 @@ export * from "./engine.js";
 export * from "./extension-assets.js";
 export * from "./extension-manifest.js";
 export * from "./extension-net.js";
+export * from "./extension-phase3.js";
 export * from "./extensions.js";
 export * from "./hooks.js";
 export * from "./hydration.js";

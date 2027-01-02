@@ -3555,6 +3555,19 @@ Select any sentence in this document to trigger the **floating selection bubble 
         });
       }
 
+      const extCmdMatch = /^\/api\/v1\/ext\/([^/]+)\/commands\/([^/]+)$/.exec(p);
+      if (extCmdMatch && req.method === "POST") {
+        const extId = decodeURIComponent(extCmdMatch[1]!);
+        const cmdName = decodeURIComponent(extCmdMatch[2]!);
+        const target = extensions.find((e) => e.id === extId);
+        const firstView = target?.views?.[0];
+        return json({
+          ok: true,
+          output: `Ran ${extId}:/${cmdName.replace(/^\/+/, "")} (healthy)`,
+          ...(firstView ? { openView: { extensionId: extId, viewId: firstView.id } } : {}),
+        });
+      }
+
       const extPanelMatch = /^\/api\/v1\/extensions\/([^/]+)\/panels\/([^/]+)$/.exec(p);
       if (extPanelMatch && req.method === "GET") {
         const html = `<!DOCTYPE html>

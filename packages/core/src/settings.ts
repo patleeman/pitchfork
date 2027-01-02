@@ -15,6 +15,8 @@ export interface SettingFieldSchema {
   readonly max?: number;
   readonly placeholder?: string;
   readonly restartRequired?: boolean;
+  /** When true, stored ONLY in mode `0600` `<dataDir>/ext/<id>/secrets.json` and redacted from client APIs. */
+  readonly secret?: boolean;
 }
 
 export interface SettingsSectionSchema {
@@ -175,6 +177,10 @@ export interface SettingsBackend {
     title: string,
     description: string,
     fields: readonly SettingFieldSchema[],
+  ): () => void;
+  registerExtensionSecretSink?(
+    extensionId: string,
+    sink: (patch: Record<string, unknown>) => void,
   ): () => void;
   getExtensionSettings<T extends object = Record<string, unknown>>(extensionId: string): T;
   updateExtensionSettings<T extends object = Record<string, unknown>>(

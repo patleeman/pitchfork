@@ -368,6 +368,8 @@ const SENSITIVE_CAPABILITIES = new Set([
   "hooks:runtime",
   "providers:register",
   "tools:mcp",
+  "rpc:cross-ext",
+  "files:write",
 ]);
 
 const RESERVED_EXTENSION_IDS = new Set([

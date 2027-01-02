@@ -282,7 +282,7 @@ export interface ExtensionInboxItem {
   readonly actions?: readonly ExtensionViewActionDef[];
 }
 
-/** Canonical capability identifiers declared in `pitchfork.json` (Extension System v1 §8). */
+/** Canonical capability identifiers declared in `pitchfork.json` (Extension System v1 §8 + v2 Phase 3). */
 export type ExtensionCapability =
   | "tools:mcp"
   | "hooks:runtime"
@@ -299,7 +299,14 @@ export type ExtensionCapability =
   | "ui:slots"
   | "themes:register"
   | "network:outbound"
-  | "secrets:request";
+  | "secrets:request"
+  | "rpc:cross-ext"
+  | "resources:read"
+  | "threads:read"
+  | "projects:read"
+  | "wiki:read"
+  | "files:read"
+  | "files:write";
 
 /** `pitchfork.json` contributes block (declarative surfaces an extension claims). */
 export interface PitchforkManifestContributes {
@@ -619,4 +626,363 @@ export interface ExtensionThemePack {
 export interface ExtensionIconDescriptor {
   readonly name: string;
   readonly url: string;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3: Typed RPC, Realtime, Schedules, Storage, Services, Resources,
+// Agents, Provider Env & Namespaced MCP Tools
+// ---------------------------------------------------------------------------
+
+export type RpcErrorCode =
+  "invalid" | "unauthorized" | "forbidden" | "not_found" | "conflict" | "timeout" | "internal";
+
+export interface RpcErrorShape {
+  readonly code: RpcErrorCode;
+  readonly message: string;
+  readonly details?: unknown;
+}
+
+const RPC_ERROR_BRAND = Symbol.for("pitchfork.rpcError");
+const VALID_RPC_ERROR_CODES = new Set<RpcErrorCode>([
+  "invalid",
+  "unauthorized",
+  "forbidden",
+  "not_found",
+  "conflict",
+  "timeout",
+  "internal",
+]);
+
+export class RpcError extends Error {
+  readonly [RPC_ERROR_BRAND] = true;
+  readonly code: RpcErrorCode;
+  readonly details?: unknown;
+
+  constructor(code: RpcErrorCode, message: string, details?: unknown) {
+    super(message);
+    this.name = "RpcError";
+    this.code = code;
+    if (details !== undefined) this.details = details;
+  }
+
+  toJSON(): RpcErrorShape {
+    return {
+      code: this.code,
+      message: this.message,
+      ...(this.details !== undefined ? { details: this.details } : {}),
+    };
+  }
+}
+
+/** Cross-package / cross-realm guard matching `RpcError` from both `@pitchfork/core` and `@pitchfork/sdk`. */
+export function isRpcError(err: unknown): err is RpcErrorShape & { readonly name: "RpcError" } {
+  if (!err || typeof err !== "object") return false;
+  const rec = err as Record<PropertyKey, unknown>;
+  const code = rec["code"];
+  if (typeof code !== "string" || !VALID_RPC_ERROR_CODES.has(code as RpcErrorCode)) return false;
+  if (typeof rec["message"] !== "string") return false;
+  return rec[RPC_ERROR_BRAND] === true || rec["name"] === "RpcError";
+}
+
+export interface StandardSchemaV1<T = unknown> {
+  readonly "~standard": {
+    readonly version: 1;
+    readonly vendor: string;
+    validate(
+      value: unknown,
+    ):
+      | { readonly value: T; readonly issues?: undefined }
+      | { readonly issues: readonly { readonly message: string }[] }
+      | Promise<
+          | { readonly value: T; readonly issues?: undefined }
+          | { readonly issues: readonly { readonly message: string }[] }
+        >;
+  };
+}
+
+export type RpcSchemaLike<T = unknown> = StandardSchemaV1<T> | Readonly<Record<string, unknown>>;
+
+export interface RpcMethodContract<TInput = unknown, TOutput = unknown> {
+  readonly input?: RpcSchemaLike<TInput>;
+  readonly output?: RpcSchemaLike<TOutput>;
+  readonly description?: string;
+  readonly tags?: readonly string[];
+}
+
+export type RpcContract = Readonly<Record<string, RpcMethodContract>>;
+
+export interface ExtensionRpcContext {
+  readonly extensionId: string;
+  readonly method: string;
+  readonly callerId?: string;
+  readonly signal: AbortSignal;
+  invalidate(tags: readonly string[]): void;
+}
+
+export type ExtensionRpcHandler<TInput = unknown, TOutput = unknown> = (
+  input: TInput,
+  ctx: ExtensionRpcContext,
+) => Promise<TOutput> | TOutput;
+
+export type ExtensionRpcHandlers<C extends RpcContract = RpcContract> = {
+  readonly [K in keyof C]: C[K] extends RpcMethodContract<infer TIn, infer TOut>
+    ? ExtensionRpcHandler<TIn, TOut>
+    : ExtensionRpcHandler;
+};
+
+export interface ExtensionRpcApi {
+  register<C extends RpcContract>(contract: C, handlers: ExtensionRpcHandlers<C>): Disposable;
+  call<TOutput = unknown>(method: string, input?: unknown): Promise<TOutput>;
+  invalidate(tags: readonly string[]): void;
+  invalidateAll(): void;
+}
+
+export interface ExtensionRealtimeApi {
+  publish(channel: string, payload: unknown): void;
+}
+
+export interface ExtensionScheduleContext {
+  readonly name: string;
+  readonly scheduledAt: Date;
+  readonly signal: AbortSignal;
+}
+
+export interface ExtensionScheduleHandle extends Disposable {
+  readonly name: string;
+  readonly cron: string;
+  nextRunAt(): Date | null;
+}
+
+export interface ExtensionSchedulesApi {
+  register(
+    name: string,
+    cron5: string,
+    fn: (ctx: ExtensionScheduleContext) => Promise<void> | void,
+  ): ExtensionScheduleHandle;
+}
+
+export interface ExtensionKvStore {
+  get<T = unknown>(key: string): T | undefined;
+  set(key: string, value: unknown, options?: { readonly ttlMs?: number }): void;
+  delete(key: string): boolean;
+  keys(prefix?: string): readonly string[];
+}
+
+export interface ExtensionMigration {
+  readonly version: number;
+  readonly name?: string;
+  readonly sql: string | readonly string[];
+}
+
+export interface ExtensionStorageDb {
+  exec(sql: string): void;
+  prepare(sql: string): {
+    get(
+      ...params: (null | number | bigint | string | ArrayBufferView)[]
+    ): Record<string, unknown> | undefined;
+    run(...params: (null | number | bigint | string | ArrayBufferView)[]): {
+      readonly changes: number | bigint;
+      readonly lastInsertRowid: number | bigint;
+    };
+  };
+}
+
+export interface ExtensionStorageApi {
+  readonly kv: ExtensionKvStore;
+  migrate(db: ExtensionStorageDb, migrations: readonly (string | ExtensionMigration)[]): number;
+  dir(): string;
+}
+
+export interface ExtensionServiceContract {
+  readonly name: string;
+  readonly version?: string;
+  readonly description?: string;
+  readonly methods: readonly string[];
+}
+
+export interface ExtensionServiceCallOptions {
+  readonly timeoutMs?: number;
+}
+
+export interface ExtensionServicesApi {
+  provide<T extends Record<string, (...args: never[]) => unknown>>(
+    contract: ExtensionServiceContract | string,
+    impl: T,
+  ): Disposable;
+  call<TOutput = unknown>(
+    targetExtensionId: string,
+    method: string,
+    input?: unknown,
+    options?: ExtensionServiceCallOptions,
+  ): Promise<TOutput>;
+}
+
+export interface ExtensionResourceThread {
+  readonly id: string;
+  readonly parentId?: string;
+  readonly title: string;
+  readonly goal: string;
+  readonly role: "supervisor" | "worker" | "reviewer";
+  readonly status: string;
+  readonly cwd?: string;
+  readonly topicId?: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface ExtensionResourceProject {
+  readonly id: string;
+  readonly title: string;
+  readonly status: string;
+  readonly summary?: string;
+  readonly goal?: string;
+  readonly updatedAt?: string;
+}
+
+export interface ExtensionResourceWikiNode {
+  readonly path: string;
+  readonly title?: string;
+  readonly summary?: string;
+  readonly raw?: string;
+}
+
+export interface ExtensionResourcePage {
+  readonly id: string;
+  readonly relPath: string;
+  readonly title: string;
+  readonly kind?: string;
+  readonly status?: string;
+  readonly body?: string;
+  readonly updatedAt?: string;
+}
+
+export interface ExtensionResourceDesign {
+  readonly id: string;
+  readonly title: string;
+  readonly status?: string;
+  readonly updatedAt?: string;
+}
+
+export interface ExtensionResourceHost {
+  readonly name: string;
+  readonly connected: boolean;
+  readonly providers: readonly string[];
+  readonly kind?: string;
+}
+
+export interface ExtensionResourcesApi {
+  readonly threads: {
+    list(filter?: {
+      readonly status?: string;
+      readonly limit?: number;
+    }): Promise<readonly ExtensionResourceThread[]>;
+    get(id: string): Promise<ExtensionResourceThread | null>;
+  };
+  readonly projects: {
+    list(): Promise<readonly ExtensionResourceProject[]>;
+    get(id: string): Promise<ExtensionResourceProject | null>;
+  };
+  readonly wiki: {
+    list(prefix?: string): Promise<readonly ExtensionResourceWikiNode[]>;
+    read(wikiPath: string): Promise<ExtensionResourceWikiNode | null>;
+  };
+  readonly pages: {
+    list(): Promise<readonly ExtensionResourcePage[]>;
+    read(idOrPath: string): Promise<ExtensionResourcePage | null>;
+  };
+  readonly designs: {
+    list(): Promise<readonly ExtensionResourceDesign[]>;
+    read(id: string): Promise<ExtensionResourceDesign | null>;
+  };
+  readonly hosts: {
+    list(): Promise<readonly ExtensionResourceHost[]>;
+  };
+  readonly files: {
+    read(relPath: string): Promise<string>;
+    write(relPath: string, content: string): Promise<void>;
+    list(relDir?: string): Promise<readonly string[]>;
+  };
+}
+
+export interface ExtensionAgentConfig {
+  readonly systemInstructionsAppend?: string;
+  readonly allowTools?: readonly string[];
+  readonly denyTools?: readonly string[];
+  readonly roles?: readonly ("supervisor" | "worker" | "reviewer")[];
+}
+
+export interface ExtensionContributedMcpServer {
+  readonly name: string;
+  readonly url: string;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly eagerTools?: readonly string[];
+  readonly enabled?: boolean;
+}
+
+export interface ExtensionAgentsApi {
+  configure(config: ExtensionAgentConfig): Disposable;
+  contributeMcpServer(server: ExtensionContributedMcpServer): Disposable;
+}
+
+export interface ProviderEnvContribution {
+  readonly key: string;
+  readonly value: string;
+  readonly providerId?: string;
+  readonly description?: string;
+}
+
+export interface ProviderEnvHealthResult {
+  readonly ok: boolean;
+  readonly name: string;
+  readonly message?: string;
+  readonly detail?: string;
+}
+
+export interface ProviderEnvHealthCheck {
+  readonly id: string;
+  readonly label: string;
+  readonly providerId?: string;
+  check(): Promise<ProviderEnvHealthResult> | ProviderEnvHealthResult;
+}
+
+export interface ExtensionProvidersApi {
+  contributeEnv(
+    entries:
+      | Readonly<Record<string, string>>
+      | readonly ProviderEnvContribution[]
+      | (() => Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>),
+  ): Disposable;
+  contributeEnvHealth(check: ProviderEnvHealthCheck): Disposable;
+}
+
+export interface ExtensionStatusApi {
+  needsConfiguration(message?: string): void;
+  ready(): void;
+}
+
+export interface ExtensionRouteCaller {
+  readonly kind: "user" | "token" | "public" | "loopback";
+  readonly id?: string;
+}
+
+export interface ExtensionScheduleInfo {
+  readonly name: string;
+  readonly cron: string;
+  readonly nextRunAt: string | null;
+  readonly lastRunAt: string | null;
+  readonly running: boolean;
+  readonly consecutiveFailures?: number;
+  readonly tripped?: boolean;
+  readonly lastError?: string;
+}
+
+/**
+ * Computes the canonical namespaced MCP tool name for an external extension.
+ * Prevents collisions and hijacking of built-in Pitchfork core tools.
+ */
+export function formatNamespacedToolName(extensionId: string, toolName: string): string {
+  const cleanExt = extensionId.replace(/[^a-z0-9_]/gi, "_").toLowerCase();
+  const cleanTool = toolName.replace(/[^a-z0-9_]/gi, "_").toLowerCase();
+  const prefix = `ext_${cleanExt}_`;
+  return cleanTool.startsWith(prefix) ? cleanTool : `${prefix}${cleanTool}`;
 }

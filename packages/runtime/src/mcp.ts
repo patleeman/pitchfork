@@ -922,6 +922,11 @@ const CORE_TOOL_REGISTRY = new Map<string, CoreMcpToolEntry>(
   CORE_TOOL_ENTRIES.map((entry) => [entry.def.name, entry]),
 );
 
+/** Returns true if `name` is a built-in Pitchfork core MCP tool name. */
+export function isCoreToolName(name: string): boolean {
+  return CORE_TOOL_REGISTRY.has(name);
+}
+
 /**
  * Capability-scoped JSON-RPC 2.0 MCP server (Section 5).
  * Enforces all role, scope, ownership, circuit-breaker, and verification invariants on the server.
