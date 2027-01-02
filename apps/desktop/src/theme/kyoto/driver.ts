@@ -101,7 +101,7 @@ export function mixUniforms(from: KyotoUniforms, to: KyotoUniforms, t: number): 
 }
 
 export function kyotoDriver(deps: KyotoDriverDeps = browserKyotoDeps): SceneDriver {
-  return (publish) => {
+  return (publish, scene) => {
     let sky: Sky | null = null;
     let previewAt: number | null = null;
     let mode: Mode | null = null;
@@ -113,9 +113,11 @@ export function kyotoDriver(deps: KyotoDriverDeps = browserKyotoDeps): SceneDriv
     const paint = gardenPainter(deps.createCanvas);
     const emit = () => {
       if (stopped) return;
+      const forcedMode = scene?.mode?.() ?? null;
       const reading = readGarden(new Date(previewAt ?? deps.now()), sky, {
         liveWeather: previewAt === null,
         previous: mode,
+        mode: forcedMode,
       });
       const target = reading.uniforms;
       const key = JSON.stringify([target, reading.mode]);
@@ -178,9 +180,11 @@ export function kyotoDriver(deps: KyotoDriverDeps = browserKyotoDeps): SceneDriv
       deps.every(GARDEN_WEATHER_MS, refreshSky),
       deps.every(GARDEN_PREVIEW_MS, refreshPreview),
     ];
+    const stopMode = scene?.onMode?.(emit);
     return () => {
       stopped = true;
       stopFade();
+      stopMode?.();
       for (const stop of stops) stop();
     };
   };

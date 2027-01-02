@@ -250,6 +250,7 @@ export class ThemeEngine {
   } | null = null;
   private layoutWatch = new LayoutWatch();
   private layoutListeners = new Set<() => void>();
+  private modeListeners = new Set<() => void>();
   private stopLayout: (() => void) | null = null;
   private readonly inputs: SceneInputs = {
     layout: () => this.layoutWatch.current(),
@@ -257,6 +258,13 @@ export class ThemeEngine {
       this.layoutListeners.add(run);
       return () => {
         this.layoutListeners.delete(run);
+      };
+    },
+    mode: () => (this.shown ? this.explicitMode(this.shown) : null),
+    onMode: (run) => {
+      this.modeListeners.add(run);
+      return () => {
+        this.modeListeners.delete(run);
       };
     },
   };
@@ -280,12 +288,14 @@ export class ThemeEngine {
   show(next: ShownTheme | null, mode: Mode): void {
     if (this.disposed) return;
     const previous = this.shown;
+    const prevExplicit = previous ? this.explicitMode(previous) : null;
     this.shown = next;
     this.mode = mode;
     if (!next || next.theme.scene.kind !== "shader") {
       this.clear();
       return;
     }
+    const nextExplicit = this.explicitMode(next);
     const sameTheme = previous?.theme.id === next.theme.id;
     if (!sameTheme) {
       this.sceneTime = 0;
@@ -295,6 +305,8 @@ export class ThemeEngine {
         next.theme,
         !!previous && previous.theme.scene.kind === "shader" && !this.env.reducedMotion,
       );
+    } else if (prevExplicit !== nextExplicit) {
+      for (const run of [...this.modeListeners]) run();
     }
     const look = this.resolve(next);
     if (
@@ -319,7 +331,16 @@ export class ThemeEngine {
     this.wake();
   }
 
+  private explicitMode(shown: ShownTheme): Mode | null {
+    const requested = shown.appearance.mode;
+    return requested && shown.theme.variants[requested] ? requested : null;
+  }
+
   private resolve(shown: ShownTheme): ResolvedLook {
+    const explicit = this.explicitMode(shown);
+    if (explicit) {
+      return resolveLook(shown.theme, shown.appearance, explicit, this.env.reducedMotion);
+    }
     const top = this.top();
     const scene = shown.theme.scene;
     const unlit: Mode | null =
@@ -330,11 +351,10 @@ export class ThemeEngine {
         : null;
     const chosen = top?.mode ?? unlit;
     const driven = chosen !== null && !!shown.theme.variants[chosen];
-    const requestedMode = shown.appearance.mode ?? this.mode;
     const look = resolveLook(
       shown.theme,
       shown.appearance,
-      driven ? chosen : requestedMode,
+      driven ? chosen : this.mode,
       this.env.reducedMotion,
     );
     return driven ? { ...look, fixedMode: true } : look;

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { revertPopoverPreview, ThemePopoverTrigger } from "../src/components/ThemePopover";
 import { ui } from "../src/lib/app";
 import { ALL_THEMES, normalizeThemeId, themeInfo } from "../src/lib/themes";
@@ -14,6 +14,8 @@ import {
 import { checkTheme } from "../src/theme/checks";
 import { ThemeEngine } from "../src/theme/engine";
 import { BUNDLED_FONTS, bundledFontsFor } from "../src/theme/fonts";
+import { FADE_STEP_MS, FADE_STEPS, kyotoDriver } from "../src/theme/kyoto/driver";
+import { LIGHT_MIN_DAY, readGarden } from "../src/theme/kyoto/scene";
 import { resolveLook } from "../src/theme/look";
 import { gridMove } from "../src/theme/quick";
 import {
@@ -387,6 +389,195 @@ describe("BB Studio WebGL scene theme port", () => {
       );
     }
     expect(createdContexts).toBeLessThanOrEqual(2);
+    engine.dispose();
+  });
+
+  it("preserves explicit light polarity on kyoto-garden after sunset while keeping auto mode circadian", async () => {
+    // 2027-01-02T03:00:00Z is late night across US time zones (sun well below horizon).
+    const nightMs = Date.parse("2027-01-02T03:00:00Z");
+    const nightDate = new Date(nightMs);
+    const autoReading = readGarden(nightDate, {
+      place: { name: "Tokyo", latitude: 35.68, longitude: 139.69, source: "city" },
+      weather: null,
+    });
+    // Midday Tokyo vs late-night NYC: pick coordinates where the sun is guaranteed down.
+    const nyNightPlace = {
+      name: "New York",
+      latitude: 40.71,
+      longitude: -74.01,
+      source: "city" as const,
+    };
+    const nyAuto = readGarden(nightDate, { place: nyNightPlace, weather: null });
+    expect(nyAuto.mode).toBe("dark");
+    expect(autoReading.elevation).toBeDefined();
+
+    // Explicit light override keeps garden lighting in daylight mode even at night.
+    const nyForcedLight = readGarden(
+      nightDate,
+      { place: nyNightPlace, weather: null },
+      { mode: "light" },
+    );
+    expect(nyForcedLight.mode).toBe("light");
+    expect(nyForcedLight.uniforms.u_sky[0]).toBeGreaterThanOrEqual(LIGHT_MIN_DAY);
+
+    const publishedModes: Array<string | undefined> = [];
+    const modeListeners: Array<() => void> = [];
+    const onModeUnsubscribe = vi.fn();
+    const fadeTicks: Array<() => void> = [];
+    let resolveSky!: () => void;
+    const skyLoaded = new Promise<void>((resolve) => {
+      resolveSky = resolve;
+    });
+    let nowMs = nightMs;
+    let currentExplicitMode: "light" | "dark" | null = "light";
+    const stopDriver = kyotoDriver({
+      createCanvas: () => null,
+      loadSky: () => {
+        resolveSky();
+        return Promise.resolve({ place: nyNightPlace, weather: null });
+      },
+      loadPreview: () => new Promise(() => undefined),
+      now: () => nowMs,
+      timeZone: () => "America/New_York",
+      every: (ms, run) => {
+        if (ms === FADE_STEP_MS) fadeTicks.push(run);
+        return () => undefined;
+      },
+    })(
+      (_uniforms, _layer, mode) => {
+        publishedModes.push(mode);
+      },
+      {
+        layout: () => null,
+        onLayout: () => () => undefined,
+        mode: () => currentExplicitMode,
+        onMode: (run) => {
+          modeListeners.push(run);
+          return onModeUnsubscribe;
+        },
+      },
+    );
+    // Wait for the async sky fixture to settle so TZ (e.g. Asia/Tokyo) never races auto fallback.
+    await skyLoaded;
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(publishedModes.at(-1)).toBe("light");
+
+    // Switching back to auto mode lets the driver fade back to local nightfall.
+    currentExplicitMode = null;
+    for (const fn of modeListeners) fn();
+    for (let i = 0; i < FADE_STEPS; i += 1) {
+      nowMs += FADE_STEP_MS;
+      for (const tick of fadeTicks) tick();
+    }
+    expect(publishedModes.at(-1)).toBe("dark");
+    stopDriver();
+    expect(onModeUnsubscribe).toHaveBeenCalledTimes(1);
+
+    // Verify ThemeEngine never lets a dark scene driver override an explicit light preference.
+    const makeEl = () => ({
+      id: "",
+      textContent: "",
+      getAttribute: () => "",
+      setAttribute: () => undefined,
+      removeAttribute: () => undefined,
+      remove: () => undefined,
+      appendChild: () => undefined,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      style: {
+        opacity: "1",
+        background: "",
+        setProperty: () => undefined,
+        removeProperty: () => undefined,
+      },
+      dataset: {} as Record<string, string>,
+      classList: { toggle: () => undefined },
+      ownerDocument: null as unknown as Document,
+    });
+    const head = { appendChild: () => undefined };
+    const doc = {
+      getElementById: () => null,
+      createElement: () => makeEl(),
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      head,
+    } as unknown as Document;
+    const root = { ...makeEl(), ownerDocument: doc } as unknown as HTMLElement;
+    const host = { ...makeEl(), ownerDocument: doc } as unknown as HTMLElement;
+    const fakeGl = {
+      VERTEX_SHADER: 1,
+      FRAGMENT_SHADER: 2,
+      COMPILE_STATUS: 3,
+      LINK_STATUS: 4,
+      ARRAY_BUFFER: 5,
+      STATIC_DRAW: 6,
+      createShader: () => ({}),
+      shaderSource: () => undefined,
+      compileShader: () => undefined,
+      getShaderParameter: () => true,
+      deleteShader: () => undefined,
+      createProgram: () => ({}),
+      attachShader: () => undefined,
+      bindAttribLocation: () => undefined,
+      linkProgram: () => undefined,
+      getProgramParameter: () => true,
+      deleteProgram: () => undefined,
+      createBuffer: () => ({}),
+      bindBuffer: () => undefined,
+      bufferData: () => undefined,
+      deleteBuffer: () => undefined,
+      deleteTexture: () => undefined,
+      getUniformLocation: () => null,
+      getExtension: () => ({ loseContext: () => undefined }),
+    } as unknown as WebGLRenderingContext;
+
+    let engineModeCb: (() => void) | null = null;
+    const seenDriverModes: Array<string | null> = [];
+    const engine = new ThemeEngine({
+      root,
+      host,
+      createContext: () => fakeGl,
+      requestFrame: () => 1,
+      cancelFrame: () => undefined,
+      now: () => 1,
+      size: () => ({ width: 1280, height: 800 }),
+      drivers: {
+        "kyoto-garden": (publish, scene) => {
+          seenDriverModes.push(scene?.mode?.() ?? null);
+          engineModeCb = () => {
+            seenDriverModes.push(scene?.mode?.() ?? null);
+          };
+          const stop = scene?.onMode?.(engineModeCb);
+          // Simulate wall-clock driver publishing "dark" after sunset.
+          publish({}, undefined, "dark");
+          return () => stop?.();
+        },
+      },
+    });
+    const kyoto = THEME_REGISTRY.get("kyoto-garden")!;
+    engine.show(
+      {
+        key: "kyoto:light",
+        theme: kyoto,
+        appearance: normalizeAppearance("kyoto-garden", { mode: "light" }),
+      },
+      "light",
+    );
+    expect(root.dataset.mode).toBe("light");
+    expect(seenDriverModes).toEqual(["light"]);
+
+    // When appearance.mode is omitted (auto), the driver's dark reading applies normally.
+    engine.show(
+      {
+        key: "kyoto:auto",
+        theme: kyoto,
+        appearance: normalizeAppearance("kyoto-garden", {}),
+      },
+      "light",
+    );
+    expect(root.dataset.mode).toBe("dark");
+    expect(seenDriverModes).toEqual(["light", null]);
     engine.dispose();
   });
 });

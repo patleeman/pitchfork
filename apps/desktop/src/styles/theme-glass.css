@@ -125,6 +125,25 @@ html[data-pf-glass] [data-selection-quote-toolbar] {
   box-shadow: var(--pf-glass-shadow);
 }
 
+/* Floating day pill scrim & glass button stay legible over translucent scenes */
+html[data-pf-glass] .pf-day-pill-scrim {
+  background: linear-gradient(
+    to bottom,
+    color-mix(in oklab, var(--canvas) 86%, transparent) 0%,
+    color-mix(in oklab, var(--canvas) 74%, transparent) 58%,
+    transparent 100%
+  );
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  -webkit-mask-image: linear-gradient(to bottom, #000 54%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 54%, transparent 100%);
+}
+
+html[data-pf-glass] .pf-day-pill-btn {
+  background: var(--popover);
+  border-color: var(--pf-glass-edge);
+}
+
 /* Inline quote & emoji pills keep crisp legibility over translucent glass scenes */
 html[data-pf-glass] .pf-composer-pill {
   background: color-mix(

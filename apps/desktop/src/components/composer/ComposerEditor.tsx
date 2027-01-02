@@ -14,12 +14,13 @@ import {
 } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { Quote, X } from "lucide-react";
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import {
   appendComposerSegments,
   type ComposerPillData,
   type ComposerSegment,
   createPillId,
+  hasOnlyComposerPills,
   isImeComposingKeyEvent,
   pillAccessibleLabel,
   pillPreviewText,
@@ -160,6 +161,7 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorPro
     const placeholderRef = useRef(placeholder);
     placeholderRef.current = placeholder;
     const editorRef = useRef<ReturnType<typeof useEditor>>(null);
+    const [pillsOnly, setPillsOnly] = useState(() => hasOnlyComposerPills(initialSegments ?? []));
 
     const extensions = useMemo(
       () => [
@@ -251,6 +253,7 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorPro
       },
       onUpdate({ editor: ed }) {
         const segs = tipTapDocToSegments(ed.getJSON() as TipTapJsonNode);
+        setPillsOnly(hasOnlyComposerPills(segs));
         onChangeRef.current(segs);
       },
     });
@@ -283,6 +286,7 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorPro
           if (!editor || editor.isDestroyed) return;
           const doc = segmentsToTipTapDoc(segments);
           editor.commands.setContent(doc, { emitUpdate: false });
+          setPillsOnly(hasOnlyComposerPills(segments));
         },
         appendSegments(segments) {
           if (!editor || editor.isDestroyed) return;
@@ -336,6 +340,10 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorPro
       [editor],
     );
 
-    return <EditorContent editor={editor} />;
+    return (
+      <div className="pf-composer-editor-wrap" data-has-pills-only={pillsOnly ? "1" : undefined}>
+        <EditorContent editor={editor} />
+      </div>
+    );
   },
 );

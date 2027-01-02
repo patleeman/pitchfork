@@ -605,8 +605,14 @@ function shouldRunViewForCombo(view, theme, themeIdx, viewportIdx, totalViews) {
   return view === "chat" || view === "ledger";
 }
 
-async function probeLiveDaemon(baseUrl, token) {
-  const healthUrl = `${baseUrl.replace(/\/+$/, "")}/api/v1/health`;
+export const LIVE_PROBE_PATH = "/api/v1/status";
+
+export function resolveLiveProbeUrl(baseUrl) {
+  return `${baseUrl.replace(/\/+$/, "")}${LIVE_PROBE_PATH}`;
+}
+
+export async function probeLiveDaemon(baseUrl, token) {
+  const healthUrl = resolveLiveProbeUrl(baseUrl);
   const headers = token ? { Authorization: `Bearer ${token}` } : {};
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
@@ -762,6 +768,10 @@ async function main() {
       const { identifier: initScriptId } = await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
         source: `if (window.location.origin === ${JSON.stringify(expectedOrigin)}) {
           try {
+            for (let i = localStorage.length - 1; i >= 0; i--) {
+              const k = localStorage.key(i);
+              if (k && k.startsWith('pitchfork:draft')) localStorage.removeItem(k);
+            }
             localStorage.setItem('pitchfork.desktop.prefs', ${JSON.stringify(JSON.stringify(prefsPayload))});
           } catch (err) {
             window.__PF_QA_PREFS_ERROR__ = String(err && err.message ? err.message : err);
@@ -911,7 +921,21 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error("[qa:visual] ERROR:", err?.message || err);
-  process.exit(1);
-});
+function safeRealpath(filePath) {
+  try {
+    return fs.realpathSync(filePath);
+  } catch {
+    return path.resolve(filePath);
+  }
+}
+
+const isMainModule =
+  Boolean(process.argv[1]) &&
+  safeRealpath(process.argv[1]) === safeRealpath(fileURLToPath(import.meta.url));
+
+if (isMainModule) {
+  main().catch((err) => {
+    console.error("[qa:visual] ERROR:", err?.message || err);
+    process.exit(1);
+  });
+}

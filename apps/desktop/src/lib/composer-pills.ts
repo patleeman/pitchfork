@@ -102,6 +102,16 @@ export function hasComposerPills(segments: readonly ComposerSegment[]): boolean 
   return segments.some((s) => s.type === "pill");
 }
 
+/** Returns true when one or more inline pills are attached with zero non-whitespace text yet. */
+export function hasOnlyComposerPills(segments: readonly ComposerSegment[]): boolean {
+  let hasPill = false;
+  for (const s of segments) {
+    if (s.type === "pill") hasPill = true;
+    else if (s.type === "text" && s.text.trim().length > 0) return false;
+  }
+  return hasPill;
+}
+
 /** Returns all pills in exact document order. */
 export function extractComposerPills(segments: readonly ComposerSegment[]): ComposerPillData[] {
   const pills: ComposerPillData[] = [];

@@ -89,6 +89,7 @@ export interface GardenReading {
 export interface GardenOptions {
   liveWeather?: boolean;
   previous?: Mode | null;
+  mode?: Mode | null;
 }
 
 export function readGarden(at: Date, sky: Sky | null, options: GardenOptions = {}): GardenReading {
@@ -97,7 +98,7 @@ export function readGarden(at: Date, sky: Sky | null, options: GardenOptions = {
   const rising = elevationAt(new Date(at.getTime() + 600_000), place) > elevation;
   const weights = seasonWeights(at, place?.latitude ?? null);
   const weather = options.liveWeather === false ? null : (sky?.weather ?? null);
-  const mode = sceneVariant(elevation, options.previous ?? null);
+  const mode = options.mode ?? sceneVariant(elevation, options.previous ?? null);
   const sunlight = smooth(-6, 2, elevation);
   const day =
     mode === "light" ? Math.max(sunlight, LIGHT_MIN_DAY) : Math.min(sunlight, DARK_MAX_DAY);

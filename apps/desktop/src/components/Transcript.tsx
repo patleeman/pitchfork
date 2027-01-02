@@ -3369,10 +3369,14 @@ export function Transcript() {
               data-visible={dayPillVisible ? "1" : "0"}
               aria-hidden={!dayPillVisible}
               className={cn(
-                "pointer-events-none absolute inset-x-0 top-2.5 z-20 flex justify-center transition-all duration-200 ease-out",
+                "pointer-events-none absolute inset-x-0 top-0 z-20 flex justify-center pt-2.5 pb-5 transition-all duration-200 ease-out",
                 dayPillVisible ? "translate-y-0 opacity-100" : "-translate-y-1 opacity-0",
               )}
             >
+              <div
+                aria-hidden="true"
+                className="pf-day-pill-scrim pointer-events-none absolute inset-0"
+              />
               <Popover open={dayPickerOpen} onOpenChange={setDayPickerOpen}>
                 <PopoverTrigger asChild>
                   <button
@@ -3381,7 +3385,7 @@ export function Transcript() {
                     onMouseEnter={() => setDayPillHovered(true)}
                     onMouseLeave={() => setDayPillHovered(false)}
                     className={cn(
-                      "inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-popover/95 px-2.5 text-[11px] font-medium text-muted-foreground shadow-xs backdrop-blur-xs transition-colors hover:bg-state-hover hover:text-foreground",
+                      "pf-day-pill-btn relative z-10 inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-popover px-2.5 text-[11px] font-medium text-muted-foreground shadow-sm transition-colors hover:bg-state-hover hover:text-foreground",
                       dayPillVisible ? "pointer-events-auto" : "pointer-events-none",
                     )}
                     title="Jump to date in timeline"

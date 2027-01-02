@@ -18,6 +18,7 @@ import {
   type ComposerPillData,
   type ComposerSegment,
   hasInlineSerializedQuotes,
+  hasOnlyComposerPills,
   hasSendableSegments,
   isImeComposingKeyEvent,
   normalizeComposerSegments,
@@ -40,6 +41,7 @@ import {
 import { addSavedDraftItem, readSavedDrafts, writeSavedDrafts } from "../src/lib/saved-drafts";
 import { buildMainTimeline } from "../src/lib/timeline";
 import type { LedgerEntry } from "../src/lib/types";
+import shellCss from "../src/styles/shell.css?raw";
 import settingsSrc from "../src/tabs/SettingsTab.tsx?raw";
 
 function createMemoryStorage(): Storage {
@@ -332,6 +334,27 @@ describe("inline quote & emoji-response pill model", () => {
     expect(hasSendableSegments([{ type: "text", text: "   " }])).toBe(false);
   });
 
+  it("detects pill-only composer docs so the typing cue stays visible after quotes", () => {
+    expect(hasOnlyComposerPills([])).toBe(false);
+    expect(hasOnlyComposerPills([{ type: "text", text: "   " }])).toBe(false);
+    expect(hasOnlyComposerPills([{ type: "text", text: "hello" }])).toBe(false);
+    expect(hasOnlyComposerPills([{ type: "pill", pill: quote1 }])).toBe(true);
+    expect(
+      hasOnlyComposerPills([
+        { type: "pill", pill: quote1 },
+        { type: "text", text: " " },
+        { type: "pill", pill: emojiQuote2 },
+        { type: "text", text: " \n " },
+      ]),
+    ).toBe(true);
+    expect(
+      hasOnlyComposerPills([
+        { type: "pill", pill: quote1 },
+        { type: "text", text: " Looks good" },
+      ]),
+    ).toBe(false);
+  });
+
   it("persists structured pill drafts, pill-only saved drafts, and preserves plain-text whitespace", () => {
     const storage = createMemoryStorage();
     const segs: ComposerSegment[] = [
@@ -587,6 +610,11 @@ describe("timeline deduplication, fenced code protection & user-bubble rendering
     expect(composerSrc).toContain("<ComposerEditor");
     expect(composerSrc).toContain("ADD_COMPOSER_PILL_EVENT");
     expect(composerSrc).toContain("promotedLegacyReplyKeysRef");
+    expect(composerEditorSrc).toContain("hasOnlyComposerPills");
+    expect(composerEditorSrc).toContain("data-has-pills-only");
+    expect(shellCss).toContain('.pf-composer-editor-wrap[data-has-pills-only="1"]');
+    expect(shellCss).toContain("Add a message…");
+    expect(shellCss).toContain(".pf-day-pill-scrim");
     expect(settingsSrc).toContain("data-reactions-settings");
     expect(settingsSrc).toContain("data-reactions-input");
     expect(settingsSrc).toContain("data-reactions-toggle");

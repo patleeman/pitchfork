@@ -1,3 +1,4 @@
+import type { Mode } from "../schema";
 import { OPEN_ROOM, WINDOW_BOTTOM, WINDOW_TOP } from "./contract";
 
 export interface LayoutRect {
@@ -28,6 +29,9 @@ export interface LayoutSample {
 export interface SceneInputs {
   layout(): SceneLayout | null;
   onLayout(run: () => void): () => void;
+  /** Explicit user-selected polarity (`dark` / `light`), or `null` when following scene auto mode. */
+  mode?(): Mode | null;
+  onMode?(run: () => void): () => void;
 }
 
 export const LAYOUT_SETTLE_MS = 220;
