@@ -109,6 +109,7 @@ import {
   stopMediaStreamTracks,
   TARGET_DICTATION_SAMPLE_RATE,
 } from "../lib/dictation";
+import { wantsTourMode } from "../lib/embed";
 import { compactTokens, modelLabel } from "../lib/format";
 import { stripMacosControlAndFunctionChars } from "../lib/macos-key-guard";
 import {
@@ -150,6 +151,7 @@ import { MicDevicePicker } from "./composer/MicDevicePicker";
 import { SavedDraftsTray } from "./composer/SavedDraftsTray";
 import { type ComposerSendMode, SendSplitButton } from "./composer/SendSplitButton";
 import { ModelReasoningPicker } from "./ModelReasoningPicker";
+import { TourPlaybackBar } from "./TourPlaybackBar";
 import { Button } from "./ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 import { cn } from "./ui/utils";
@@ -324,6 +326,13 @@ export function composerTopicChipLabel(
 }
 
 export function Composer() {
+  if (wantsTourMode()) {
+    return <TourPlaybackBar />;
+  }
+  return <InteractiveComposer />;
+}
+
+function InteractiveComposer() {
   const branchId = useStore(data, (s) => s.branchId);
   const owner = branchId ?? "main";
 

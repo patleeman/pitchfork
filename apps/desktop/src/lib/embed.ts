@@ -16,22 +16,39 @@ export const EMBED_SCENARIO_IDS = [
 
 export const TOUR_SCENARIO_IDS = ["tour-fork", "tour-wiki", "tour-monologue"] as const;
 export type TourScenario = (typeof TOUR_SCENARIO_IDS)[number];
+export type TourPlaybackStatus = "idle" | "playing" | "paused" | "ended";
 
 export type EmbedTheme = (typeof EMBED_THEME_IDS)[number];
 export type EmbedScenario = (typeof EMBED_SCENARIO_IDS)[number];
+
 export type EmbedCommand =
   | { type: "pitchfork:embed-theme"; theme: EmbedTheme }
-  | { type: "pitchfork:embed-scenario"; scenario: EmbedScenario };
+  | { type: "pitchfork:embed-scenario"; scenario: EmbedScenario; autoplay?: boolean }
+  | { type: "pitchfork:embed-play"; beat?: TourScenario }
+  | { type: "pitchfork:embed-pause" }
+  | { type: "pitchfork:embed-replay"; beat?: TourScenario };
+
+export interface TourStatePayload {
+  type: "pitchfork:tour-state";
+  beat: TourScenario;
+  status: TourPlaybackStatus;
+  activeWorkers: number;
+  stepLabel: string;
+}
 
 export interface EmbedBridgeHandlers {
   onTheme: (theme: EmbedTheme) => void;
-  onScenario: (scenario: EmbedScenario) => void | Promise<void>;
+  onScenario: (scenario: EmbedScenario, opts?: { autoplay?: boolean }) => void | Promise<void>;
+  onTourPlay?: (beat?: TourScenario) => void | Promise<void>;
+  onTourPause?: () => void;
+  onTourReplay?: (beat?: TourScenario) => void | Promise<void>;
   getTheme: () => ThemeId;
 }
 
 export interface EmbedBridge {
   destroy(): void;
   notifyReady(): void;
+  notifyTourState(state: Omit<TourStatePayload, "type">): void;
 }
 
 function hasWindow(): boolean {
@@ -88,21 +105,62 @@ export function canRunEmbedScenario(scenario: EmbedScenario, tourMode: boolean):
   return isTourScenario(scenario) ? tourMode : true;
 }
 
-/** Parses only plain, supported command objects. Unknown data never reaches app actions. */
+function parseOptionalTourBeat(value: unknown): TourScenario | undefined {
+  return typeof value === "string" && (TOUR_SCENARIO_IDS as readonly string[]).includes(value)
+    ? (value as TourScenario)
+    : undefined;
+}
+
+function hasOnlyKeys(obj: Record<string, unknown>, allowed: readonly string[]): boolean {
+  const allowedSet = new Set(allowed);
+  for (const key of Object.keys(obj)) {
+    if (!allowedSet.has(key)) return false;
+  }
+  return true;
+}
+
+/** Parses only plain, supported command objects. Unknown fields or bad types are rejected. */
 export function parseEmbedCommand(value: unknown): EmbedCommand | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const message = value as Record<string, unknown>;
   if (message.type === "pitchfork:embed-theme") {
+    if (!hasOnlyKeys(message, ["type", "theme"])) return null;
     return typeof message.theme === "string" &&
       (EMBED_THEME_IDS as readonly string[]).includes(message.theme)
       ? { type: "pitchfork:embed-theme", theme: message.theme as EmbedTheme }
       : null;
   }
   if (message.type === "pitchfork:embed-scenario") {
-    return typeof message.scenario === "string" &&
-      (EMBED_SCENARIO_IDS as readonly string[]).includes(message.scenario)
-      ? { type: "pitchfork:embed-scenario", scenario: message.scenario as EmbedScenario }
-      : null;
+    if (!hasOnlyKeys(message, ["type", "scenario", "autoplay"])) return null;
+    if (
+      typeof message.scenario !== "string" ||
+      !(EMBED_SCENARIO_IDS as readonly string[]).includes(message.scenario)
+    ) {
+      return null;
+    }
+    if (message.autoplay !== undefined && typeof message.autoplay !== "boolean") return null;
+    const cmd: EmbedCommand = {
+      type: "pitchfork:embed-scenario",
+      scenario: message.scenario as EmbedScenario,
+    };
+    if (message.autoplay !== undefined) cmd.autoplay = message.autoplay;
+    return cmd;
+  }
+  if (message.type === "pitchfork:embed-play") {
+    if (!hasOnlyKeys(message, ["type", "beat"])) return null;
+    const beat = parseOptionalTourBeat(message.beat);
+    if (message.beat !== undefined && !beat) return null;
+    return beat ? { type: "pitchfork:embed-play", beat } : { type: "pitchfork:embed-play" };
+  }
+  if (message.type === "pitchfork:embed-pause") {
+    if (!hasOnlyKeys(message, ["type"])) return null;
+    return { type: "pitchfork:embed-pause" };
+  }
+  if (message.type === "pitchfork:embed-replay") {
+    if (!hasOnlyKeys(message, ["type", "beat"])) return null;
+    const beat = parseOptionalTourBeat(message.beat);
+    if (message.beat !== undefined && !beat) return null;
+    return beat ? { type: "pitchfork:embed-replay", beat } : { type: "pitchfork:embed-replay" };
   }
   return null;
 }
@@ -115,8 +173,25 @@ export function applyEmbedThemeFromUrl(search: string): boolean {
   return true;
 }
 
+function safeCall(fn: (() => void | Promise<void>) | undefined) {
+  if (!fn) return;
+  try {
+    void Promise.resolve(fn()).catch(() => {
+      // A failed showcase action must not produce an unhandled rejection in the host page.
+    });
+  } catch {
+    // Malformed or unavailable app state is inert to the embedded host.
+  }
+}
+
 export function mountEmbedBridge(handlers: EmbedBridgeHandlers): EmbedBridge {
-  if (!hasWindow()) return { destroy() {}, notifyReady() {} };
+  if (!hasWindow()) {
+    return {
+      destroy() {},
+      notifyReady() {},
+      notifyTourState() {},
+    };
+  }
 
   let disposed = false;
   let readyFrame: number | null = null;
@@ -130,12 +205,24 @@ export function mountEmbedBridge(handlers: EmbedBridgeHandlers): EmbedBridge {
       handlers.onTheme(command.theme);
       return;
     }
-    try {
-      void Promise.resolve(handlers.onScenario(command.scenario)).catch(() => {
-        // A failed showcase action must not produce an unhandled rejection in the host page.
-      });
-    } catch {
-      // Malformed or unavailable app state is inert to the embedded host.
+    if (command.type === "pitchfork:embed-scenario") {
+      safeCall(() =>
+        command.autoplay !== undefined
+          ? handlers.onScenario(command.scenario, { autoplay: command.autoplay })
+          : handlers.onScenario(command.scenario),
+      );
+      return;
+    }
+    if (command.type === "pitchfork:embed-play") {
+      safeCall(() => handlers.onTourPlay?.(command.beat));
+      return;
+    }
+    if (command.type === "pitchfork:embed-pause") {
+      handlers.onTourPause?.();
+      return;
+    }
+    if (command.type === "pitchfork:embed-replay") {
+      safeCall(() => handlers.onTourReplay?.(command.beat));
     }
   };
 
@@ -156,6 +243,17 @@ export function mountEmbedBridge(handlers: EmbedBridgeHandlers): EmbedBridge {
           origin,
         );
       });
+    },
+    notifyTourState(state) {
+      if (disposed || window.parent === window) return;
+      const payload: TourStatePayload = {
+        type: "pitchfork:tour-state",
+        beat: state.beat,
+        status: state.status,
+        activeWorkers: state.activeWorkers,
+        stepLabel: state.stepLabel,
+      };
+      window.parent.postMessage(payload, origin);
     },
   };
 }

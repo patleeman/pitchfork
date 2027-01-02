@@ -2,7 +2,9 @@
 import TridentMark from "../components/TridentMark.astro";
 import "../styles/orbit.css";
 
+const AGENT_INSTALL_PROMPT = "Install Pitchfork by following https://pitchfork.work/llms.txt";
 const INSTALL_CMD = "curl -fsSL https://pitchfork.work/install.sh | sh";
+const MACOS_DOWNLOAD_URL = "/download/macos";
 const RELEASE_URL = "https://github.com/patleeman/pitchfork/releases/latest";
 const REPO_URL = "https://github.com/patleeman/pitchfork";
 const DEMO_BASE = "/demo-app/index.html";
@@ -12,24 +14,24 @@ const TOUR_STEPS = [
   {
     id: "fork",
     num: "01",
-    label: "Always ready",
+    label: "Three agents at once",
     scenario: "tour-fork",
-    watchTitle: "Send multiple messages — never wait in a queue",
+    watchTitle: "Three agents working simultaneously",
     watchDesc:
-      "Send three requests back-to-back in one conversation. Each forks a background worker and returns when done while your main agent stays ready to answer you.",
+      "Three requests fork into parallel background agents at once while Main stays open for instant follow-up questions.",
     screenshot: "/screenshots/tour-fork.png",
-    alt: "Pitchfork Desktop showing a forked background worker running beside the main conversation while chat stays open",
+    alt: "Pitchfork Desktop showing three active simulated agents running simultaneously in the left rail and main conversation while chat stays open",
   },
   {
     id: "wiki",
     num: "02",
-    label: "Self-improving Wiki",
+    label: "Wiki learns a rule",
     scenario: "tour-wiki",
     watchTitle: "Self-improving structured Wiki",
     watchDesc:
-      'After finishing a project, your agent tells you "I\'ll update the wiki with the new doctrine after working on this project" and organizes the rule into its own knowledge base.',
+      "After finishing a fix, your agent extracts the durable billing rule and commits it straight into the project Wiki.",
     screenshot: "/screenshots/tour-wiki.png",
-    alt: "Pitchfork Desktop Wiki view showing the organized page tree and a proposed doctrine update ready to review",
+    alt: "Pitchfork Desktop Wiki view showing the organized page tree and the Checkout Pricing Doctrine rule saved from the session",
   },
   {
     id: "monologue",
@@ -38,52 +40,34 @@ const TOUR_STEPS = [
     scenario: "tour-monologue",
     watchTitle: "Proactive Background Monologue",
     watchDesc:
-      "A single agent wakes up in the background to audit open work, handle upkeep on its own, and inform you concisely what it did.",
+      "At 3:12 AM, one loop wakes to check open projects, fix a flaky test, update Wiki notes, and leave one clear decision waiting.",
     screenshot: "/screenshots/tour-monologue.png",
-    alt: "Pitchfork Desktop main conversation with concise background notices and the Attention Dock",
+    alt: "Pitchfork Desktop main conversation with overnight Background Monologue summary and the interactive Attention Dock",
   },
 ] as const;
 
 const PROBLEM_BEATS = [
   {
-    tag: "01 · Waiting",
-    peers: "Single-chat bots (Grok bot, Dots, Muse)",
-    problemTitle: "Blocked chat threads",
-    problemBody:
-      "Single-chat bots often queue follow-up messages while busy working on an earlier request.",
-    fixTitle: "Always ready (Fork & Merge)",
-    fixBody:
-      "Pitchfork forks heavy work into the background and merges results back when done so chat stays open.",
+    problem: "Single-chat bots queue your follow-up messages while working on an earlier request.",
+    solution:
+      "Pitchfork forks heavy work into background agents and merges results back so chat stays open.",
   },
   {
-    tag: "02 · Babysitting",
-    peers: "Claude Code, Codex, T3 Code",
-    problemTitle: "Session soup",
-    problemBody:
-      "Juggling parallel subagents and project tasks still spreads context across separate tabs and threads.",
-    fixTitle: "One Agent, full context",
-    fixBody:
-      "Keep one permanent non-blocking trunk across every project so you focus on the goal, not tab switching.",
+    problem:
+      "Parallel coding sessions scatter your work and context across separate tabs and threads.",
+    solution:
+      "Pitchfork keeps one permanent conversation across every project so you never juggle tabs.",
   },
   {
-    tag: "03 · Stale context",
-    peers: "Claude Code, Codex",
-    problemTitle: "Scattered notes & files",
-    problemBody:
-      "Auto-memory and layered repo files help per project, yet stay bound to one provider or repo instead of one cross-project knowledge base across harnesses.",
-    fixTitle: "Structured Wiki",
-    fixBody:
-      "A real knowledge base your agent updates as you work together, then trims and prunes on scheduled maintenance.",
+    problem: "Memory stays stuck inside one tool or repo instead of compounding across your work.",
+    solution:
+      "Pitchfork extracts durable rules into one inherited Wiki that every harness reads and updates.",
   },
   {
-    tag: "04 · Drift",
-    peers: "Per-task tools & schedules",
-    problemTitle: "No shared watchtower",
-    problemBody:
-      "Scheduled jobs can run isolated prompts, but rarely watch every open project and shared rule together.",
-    fixTitle: "Background Monologue",
-    fixBody:
-      "One loop checking all projects together to catch drift, tidy its wiki, and tell you concisely what it handled.",
+    problem:
+      "Isolated scheduled prompts miss how open projects and shared rules affect one another.",
+    solution:
+      "Pitchfork runs one Background Monologue across every project to fix drift and brief you concisely.",
   },
 ] as const;
 
@@ -117,9 +101,9 @@ const COMPARE_ROWS: {
   values: Record<(typeof COMPARE_TOOLS)[number]["key"], CompareCell>;
 }[] = [
   {
-    label: "Always ready (no message queue)",
+    label: "Always ready",
     values: {
-      pitchfork: { status: "yes", text: "Yes · Permanent trunk" },
+      pitchfork: { status: "yes", text: "Permanent trunk" },
       claude: { status: "partial", text: "Partial · Subagents" },
       codex: { status: "partial", text: "Partial · Subagents" },
       t3: { status: "partial", text: "Partial · Delegation" },
@@ -128,20 +112,26 @@ const COMPARE_ROWS: {
     },
   },
   {
-    label: "Zero session or tab management",
+    label: "Zero tab juggling",
     values: {
-      pitchfork: { status: "yes", text: "Yes · One trunk" },
-      claude: { status: "no", text: "No · Per-task tabs" },
-      codex: { status: "no", text: "No · Separate tasks" },
+      pitchfork: { status: "yes", text: "One chat" },
+      claude: {
+        status: "partial",
+        text: "Partial · Subagents from chat, but work splits into sessions/tabs",
+      },
+      codex: {
+        status: "partial",
+        text: "Partial · Subagents from chat, but work splits into separate tasks",
+      },
       t3: { status: "no", text: "No · Task sessions" },
       hermes: { status: "partial", text: "Partial · Channels" },
       grok: { status: "yes", text: "Yes · Single chat" },
     },
   },
   {
-    label: "Meta-harness (runs real harnesses underneath)",
+    label: "Runs your harnesses",
     values: {
-      pitchfork: { status: "yes", text: "Yes · 6+ runners" },
+      pitchfork: { status: "yes", text: "6+ harnesses" },
       claude: { status: "no", text: "No · Own loop" },
       codex: { status: "no", text: "No · Own loop" },
       t3: { status: "partial", text: "Partial · Multi-UI" },
@@ -150,9 +140,9 @@ const COMPARE_ROWS: {
     },
   },
   {
-    label: "Structured inherited Wiki maintained over time",
+    label: "Inherited Wiki",
     values: {
-      pitchfork: { status: "yes", text: "Yes · Inherited tree" },
+      pitchfork: { status: "yes", text: "Auto-updated tree" },
       claude: { status: "partial", text: "Partial · Auto-memory" },
       codex: { status: "partial", text: "Partial · Project files" },
       t3: { status: "no", text: "No · Not built in" },
@@ -161,9 +151,9 @@ const COMPARE_ROWS: {
     },
   },
   {
-    label: "Proactive Background Monologue across projects",
+    label: "Background Monologue",
     values: {
-      pitchfork: { status: "yes", text: "Yes · All projects" },
+      pitchfork: { status: "yes", text: "Always-on" },
       claude: { status: "partial", text: "Partial · Scheduled tasks" },
       codex: { status: "partial", text: "Partial · Automations" },
       t3: { status: "no", text: "No · Per-task" },
@@ -172,10 +162,10 @@ const COMPARE_ROWS: {
     },
   },
   {
-    label: "Extension system + Desktop, terminal & iPhone",
+    label: "Desktop, TUI & iOS",
     values: {
-      pitchfork: { status: "yes", text: "Yes · All three" },
-      claude: { status: "partial", text: "Partial · CLI & ext" },
+      pitchfork: { status: "yes", text: "Mac, TUI, iOS" },
+      claude: { status: "partial", text: "Partial · CLI & extensions" },
       codex: { status: "partial", text: "Partial · App & CLI" },
       t3: { status: "partial", text: "Partial · UI & phone" },
       hermes: { status: "partial", text: "Partial · Plugins" },
@@ -264,7 +254,7 @@ const glyphFor = (status: CellStatus) =>
             </p>
 
             <div class="pf-hero-actions">
-              <a class="pf-btn pf-btn--primary" href={RELEASE_URL}>
+              <a class="pf-btn pf-btn--primary" href={MACOS_DOWNLOAD_URL}>
                 Download for macOS
               </a>
               <a class="pf-btn pf-btn--secondary" href="#walkthrough">
@@ -272,18 +262,26 @@ const glyphFor = (status: CellStatus) =>
               </a>
             </div>
 
-            <div class="pf-install-box" role="region" aria-label="Install command">
-              <code class="pf-install-box__code">
-                <span class="pf-install-box__prompt" aria-hidden="true">$</span>
-                <span>{INSTALL_CMD}</span>
-              </code>
-              <button
-                class="pf-install-box__copy"
-                type="button"
-                data-copy={INSTALL_CMD}
+            <div class="pf-agent-install">
+              <div
+                class="pf-install-box pf-install-box--agent"
+                role="region"
+                aria-label="Give this to your agent to install Pitchfork"
               >
-                Copy
-              </button>
+                <span class="pf-install-box__label">Give this to your agent</span>
+                <code class="pf-install-box__code">{AGENT_INSTALL_PROMPT}</code>
+                <button
+                  class="pf-install-box__copy"
+                  type="button"
+                  data-copy={AGENT_INSTALL_PROMPT}
+                >
+                  Copy
+                </button>
+              </div>
+              <p class="pf-install-hint">
+                Paste into Claude Code, Codex, or any coding agent — Pitchfork auto-detects your
+                installed harnesses. <a href={RELEASE_URL}>All releases</a>
+              </p>
             </div>
           </div>
 
@@ -302,6 +300,28 @@ const glyphFor = (status: CellStatus) =>
                 <span data-tour-counter>Step 1 of 3</span>
               </div>
               <div class="pf-tour__controls">
+                <button
+                  class="pf-tour__nav-btn pf-tour__nav-btn--play"
+                  type="button"
+                  data-tour-play
+                  data-state="idle"
+                  aria-pressed="false"
+                >
+                  <span class="pf-tour__play-icons" aria-hidden="true">
+                    <svg class="pf-tour__icon pf-tour__icon--play" width="12" height="12" viewBox="0 0 12 12" fill="currentColor">
+                      <path d="M2.5 1.8L10 6L2.5 10.2V1.8Z" />
+                    </svg>
+                    <svg class="pf-tour__icon pf-tour__icon--pause" width="12" height="12" viewBox="0 0 12 12" fill="currentColor">
+                      <rect x="2.2" y="1.8" width="2.6" height="8.4" rx="0.6" />
+                      <rect x="7.2" y="1.8" width="2.6" height="8.4" rx="0.6" />
+                    </svg>
+                    <svg class="pf-tour__icon pf-tour__icon--replay" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M2.2 4.8A4.2 4.2 0 1 1 2.8 8.3" />
+                      <path d="M2.2 1.9V4.8H5.1" />
+                    </svg>
+                  </span>
+                  <span data-tour-play-label>Play demo</span>
+                </button>
                 <button
                   class="pf-tour__nav-btn"
                   type="button"
@@ -394,9 +414,6 @@ const glyphFor = (status: CellStatus) =>
                     loading={idx === 0 ? "eager" : "lazy"}
                     decoding={idx === 0 ? "sync" : "async"}
                   />
-                  <figcaption class="pf-tour__mobile-caption">
-                    {step.watchDesc}
-                  </figcaption>
                 </figure>
               ))}
             </div>
@@ -412,7 +429,7 @@ const glyphFor = (status: CellStatus) =>
       >
         <div class="pf-container">
           <div class="pf-section-head">
-            <span class="pf-eyebrow">The problem</span>
+            <span class="pf-eyebrow">Why Pitchfork</span>
             <h2 id="problem-heading">
               Right now, you orchestrate your agents.<br />
               Let one agent handle it instead
@@ -422,21 +439,18 @@ const glyphFor = (status: CellStatus) =>
           <div class="pf-problem-grid">
             {PROBLEM_BEATS.map((item) => (
               <article class="pf-problem-card">
-                <div class="pf-problem-card__top">
-                  <div class="pf-problem-card__meta">
-                    <span class="pf-problem-card__tag">{item.tag}</span>
-                    <span class="pf-problem-card__peers">{item.peers}</span>
-                  </div>
-                  <h3>{item.problemTitle}</h3>
-                  <p class="pf-problem-card__pain">{item.problemBody}</p>
+                <div class="pf-problem-card__half">
+                  <span class="pf-problem-card__label">Problem</span>
+                  <p class="pf-problem-card__pain">{item.problem}</p>
                 </div>
 
-                <div class="pf-problem-card__fix">
-                  <span class="pf-problem-card__fix-kicker">Pitchfork</span>
-                  <strong class="pf-problem-card__fix-title">
-                    {item.fixTitle}
-                  </strong>
-                  <p>{item.fixBody}</p>
+                <div class="pf-problem-card__divider" aria-hidden="true">
+                  <span class="pf-problem-card__arrow">↓</span>
+                </div>
+
+                <div class="pf-problem-card__half">
+                  <span class="pf-problem-card__label pf-problem-card__label--fix">Pitchfork</span>
+                  <p class="pf-problem-card__fix">{item.solution}</p>
                 </div>
               </article>
             ))}
@@ -664,6 +678,14 @@ const glyphFor = (status: CellStatus) =>
             </p>
           </div>
 
+          <p class="pf-compare-legend" aria-label="Comparison key">
+            <span class="pf-status__mark pf-status__mark--yes" aria-hidden="true">✓</span> Built-in
+            &nbsp;·&nbsp;
+            <span class="pf-status__mark pf-status__mark--partial" aria-hidden="true">◐</span> Partial
+            &nbsp;·&nbsp;
+            <span class="pf-status__mark pf-status__mark--no" aria-hidden="true">—</span> None
+          </p>
+
           <!-- Desktop 6-way table -->
           <div class="pf-compare-table-wrap">
             <table class="pf-compare-table">
@@ -673,7 +695,7 @@ const glyphFor = (status: CellStatus) =>
                   {COMPARE_TOOLS.map((tool) => (
                     <th
                       scope="col"
-                      class={tool.featured ? "is-pitchfork" : undefined}
+                      class={tool.featured ? "is-pitchfork" : "is-symbol"}
                     >
                       {tool.name}
                     </th>
@@ -686,13 +708,28 @@ const glyphFor = (status: CellStatus) =>
                     <th scope="row">{row.label}</th>
                     {COMPARE_TOOLS.map((tool) => {
                       const cell = row.values[tool.key];
+                      if (tool.featured) {
+                        return (
+                          <td class="is-pitchfork">
+                            <span class={`pf-status pf-status--${cell.status}`}>
+                              <span class="pf-status__mark" aria-hidden="true">
+                                {glyphFor(cell.status)}
+                              </span>
+                              <span>{cell.text}</span>
+                            </span>
+                          </td>
+                        );
+                      }
                       return (
-                        <td class={tool.featured ? "is-pitchfork" : undefined}>
-                          <span class={`pf-status pf-status--${cell.status}`}>
+                        <td class="is-symbol">
+                          <span
+                            class={`pf-status pf-status--${cell.status} pf-status--symbol`}
+                            title={cell.text}
+                            aria-label={`${tool.name}: ${cell.text}`}
+                          >
                             <span class="pf-status__mark" aria-hidden="true">
                               {glyphFor(cell.status)}
                             </span>
-                            <span>{cell.text}</span>
                           </span>
                         </td>
                       );
@@ -710,19 +747,31 @@ const glyphFor = (status: CellStatus) =>
                 class={`pf-compare-card${tool.featured ? " pf-compare-card--pitchfork" : ""}`}
               >
                 <div class="pf-compare-card__head">{tool.name}</div>
-                <dl>
+                <dl class={tool.featured ? undefined : "pf-compare-card__grid"}>
                   {COMPARE_ROWS.map((row) => {
                     const cell = row.values[tool.key];
                     return (
                       <div class="pf-compare-card__row">
                         <dt>{row.label}</dt>
                         <dd>
-                          <span class={`pf-status pf-status--${cell.status}`}>
-                            <span class="pf-status__mark" aria-hidden="true">
-                              {glyphFor(cell.status)}
+                          {tool.featured ? (
+                            <span class={`pf-status pf-status--${cell.status}`}>
+                              <span class="pf-status__mark" aria-hidden="true">
+                                {glyphFor(cell.status)}
+                              </span>
+                              <span>{cell.text}</span>
                             </span>
-                            <span>{cell.text}</span>
-                          </span>
+                          ) : (
+                            <span
+                              class={`pf-status pf-status--${cell.status} pf-status--symbol`}
+                              title={cell.text}
+                              aria-label={`${tool.name}: ${cell.text}`}
+                            >
+                              <span class="pf-status__mark" aria-hidden="true">
+                                {glyphFor(cell.status)}
+                              </span>
+                            </span>
+                          )}
                         </dd>
                       </div>
                     );
@@ -731,17 +780,6 @@ const glyphFor = (status: CellStatus) =>
               </article>
             ))}
           </div>
-
-          <p class="pf-compare-note">
-            Claude Code offers parallel subagents and auto-memory, Codex supports
-            parallel subagents and scheduled automations, T3 Code adds in-thread
-            delegation and mobile approvals, and Hermes combines isolated
-            subagents with scheduling. Single-chat bots like Grok bot often
-            queue follow-ups while busy. Pitchfork is built around one permanent
-            non-blocking trunk across all your projects, running real provider
-            harnesses underneath with a structured inherited Wiki and an
-            always-on Background Monologue.
-          </p>
         </div>
       </section>
 
@@ -765,21 +803,28 @@ const glyphFor = (status: CellStatus) =>
         <div class="pf-container pf-closing-inner">
           <h2 id="install-heading">One Agent. Start talking</h2>
           <div class="pf-closing-actions">
-            <a class="pf-btn pf-btn--primary" href={RELEASE_URL}>
+            <a class="pf-btn pf-btn--primary" href={MACOS_DOWNLOAD_URL}>
               Download for macOS
             </a>
-            <div class="pf-install-box" role="region" aria-label="Install command">
-              <code class="pf-install-box__code">
-                <span class="pf-install-box__prompt" aria-hidden="true">$</span>
-                <span>{INSTALL_CMD}</span>
-              </code>
-              <button
-                class="pf-install-box__copy"
-                type="button"
-                data-copy={INSTALL_CMD}
+            <div class="pf-agent-install">
+              <div
+                class="pf-install-box pf-install-box--agent"
+                role="region"
+                aria-label="Give this to your agent to install Pitchfork"
               >
-                Copy
-              </button>
+                <span class="pf-install-box__label">Give this to your agent</span>
+                <code class="pf-install-box__code">{AGENT_INSTALL_PROMPT}</code>
+                <button
+                  class="pf-install-box__copy"
+                  type="button"
+                  data-copy={AGENT_INSTALL_PROMPT}
+                >
+                  Copy
+                </button>
+              </div>
+              <p class="pf-install-hint">
+                Or run manually: <code>{INSTALL_CMD}</code> · <a href={RELEASE_URL}>All releases</a>
+              </p>
             </div>
           </div>
         </div>
@@ -819,15 +864,41 @@ const glyphFor = (status: CellStatus) =>
       const counter = document.querySelector("[data-tour-counter]");
       const watchTitle = document.querySelector("[data-tour-watch-title]");
       const watchDesc = document.querySelector("[data-tour-watch-desc]");
+      const playBtn = document.querySelector("[data-tour-play]");
+      const playLabel = document.querySelector("[data-tour-play-label]");
       const prevBtn = document.querySelector("[data-tour-prev]");
       const nextBtn = document.querySelector("[data-tour-next]");
 
       let currentIndex = 0;
+      let playbackStatus = "idle";
       let booted = false;
       let ready = false;
       let pendingScenario = null;
+      let pendingPlay = false;
 
       const activeScenarioFor = (idx) => tabs[idx]?.dataset.tourScenario || "tour-fork";
+
+      const renderPlayButton = (status) => {
+        playbackStatus = status;
+        if (!playBtn || !playLabel) return;
+        if (status === "playing") {
+          playLabel.textContent = "Pause";
+          playBtn.setAttribute("aria-pressed", "true");
+          playBtn.dataset.state = "playing";
+        } else if (status === "paused") {
+          playLabel.textContent = "Resume";
+          playBtn.setAttribute("aria-pressed", "false");
+          playBtn.dataset.state = "paused";
+        } else if (status === "ended") {
+          playLabel.textContent = "Replay";
+          playBtn.setAttribute("aria-pressed", "false");
+          playBtn.dataset.state = "ended";
+        } else {
+          playLabel.textContent = "Play demo";
+          playBtn.setAttribute("aria-pressed", "false");
+          playBtn.dataset.state = "idle";
+        }
+      };
 
       const syncTabPanelsAria = () => {
         const isMobile = mobileOrTouch.matches;
@@ -841,9 +912,30 @@ const glyphFor = (status: CellStatus) =>
         }
       };
 
-      const dispatchScenario = (scenario) => {
+      const dispatchScenario = (scenario, autoplay = false) => {
         frame?.contentWindow?.postMessage(
-          { type: "pitchfork:embed-scenario", scenario },
+          { type: "pitchfork:embed-scenario", scenario, autoplay },
+          window.location.origin,
+        );
+      };
+
+      const dispatchPlay = (beat) => {
+        frame?.contentWindow?.postMessage(
+          beat ? { type: "pitchfork:embed-play", beat } : { type: "pitchfork:embed-play" },
+          window.location.origin,
+        );
+      };
+
+      const dispatchPause = () => {
+        frame?.contentWindow?.postMessage(
+          { type: "pitchfork:embed-pause" },
+          window.location.origin,
+        );
+      };
+
+      const dispatchReplay = (beat) => {
+        frame?.contentWindow?.postMessage(
+          beat ? { type: "pitchfork:embed-replay", beat } : { type: "pitchfork:embed-replay" },
           window.location.origin,
         );
       };
@@ -854,6 +946,8 @@ const glyphFor = (status: CellStatus) =>
         booted = false;
         ready = false;
         pendingScenario = null;
+        pendingPlay = false;
+        renderPlayButton("idle");
         if (hadSrc) {
           try {
             frame.contentWindow?.location.replace("about:blank");
@@ -880,7 +974,7 @@ const glyphFor = (status: CellStatus) =>
         else bootFrame();
       };
 
-      const setStep = (index) => {
+      const paintStepUI = (index) => {
         const clamped = Math.max(0, Math.min(tabs.length - 1, index));
         currentIndex = clamped;
         const tab = tabs[clamped];
@@ -906,14 +1000,42 @@ const glyphFor = (status: CellStatus) =>
           nextBtn.disabled = clamped === tabs.length - 1;
           nextBtn.textContent = clamped === tabs.length - 1 ? "Done" : "Next step →";
         }
+      };
 
-        const scenario = activeScenarioFor(clamped);
+      const setStep = (index) => {
+        paintStepUI(index);
+        const scenario = activeScenarioFor(currentIndex);
         if (!mobileOrTouch.matches) {
+          pendingPlay = false;
+          renderPlayButton("idle");
           if (!booted) bootFrame();
-          else if (ready) dispatchScenario(scenario);
+          else if (ready) dispatchScenario(scenario, false);
           else pendingScenario = scenario;
         }
       };
+
+      playBtn?.addEventListener("click", () => {
+        if (mobileOrTouch.matches) return;
+        if (!booted) {
+          pendingPlay = true;
+          bootFrame();
+          return;
+        }
+        if (!ready) {
+          pendingPlay = true;
+          return;
+        }
+        if (playbackStatus === "playing") {
+          dispatchPause();
+        } else if (playbackStatus === "paused") {
+          dispatchPlay();
+        } else if (playbackStatus === "ended") {
+          paintStepUI(0);
+          dispatchReplay("tour-fork");
+        } else {
+          dispatchPlay(activeScenarioFor(currentIndex));
+        }
+      });
 
       tabs.forEach((tab, idx) => {
         tab.addEventListener("click", () => setStep(idx));
@@ -936,15 +1058,37 @@ const glyphFor = (status: CellStatus) =>
       window.addEventListener("message", (event) => {
         if (!booted || mobileOrTouch.matches) return;
         if (event.origin !== window.location.origin || event.source !== frame?.contentWindow) return;
-        if (event.data?.type !== "pitchfork:embed-ready") return;
-        ready = true;
-        frame?.contentWindow?.postMessage(
-          { type: "pitchfork:embed-theme", theme: "mineral" },
-          window.location.origin,
-        );
-        const target = pendingScenario || activeScenarioFor(currentIndex);
-        pendingScenario = null;
-        dispatchScenario(target);
+        const payload = event.data;
+        if (payload?.type === "pitchfork:embed-ready") {
+          ready = true;
+          frame?.contentWindow?.postMessage(
+            { type: "pitchfork:embed-theme", theme: "mineral" },
+            window.location.origin,
+          );
+          const target = pendingScenario || activeScenarioFor(currentIndex);
+          pendingScenario = null;
+          if (pendingPlay) {
+            pendingPlay = false;
+            dispatchPlay(target);
+          } else {
+            dispatchScenario(target, false);
+          }
+          return;
+        }
+        if (payload?.type === "pitchfork:tour-state") {
+          const beatIdx = tabs.findIndex((t) => t.dataset.tourScenario === payload.beat);
+          if (beatIdx >= 0 && beatIdx !== currentIndex) {
+            paintStepUI(beatIdx);
+          }
+          if (
+            payload.status === "idle" ||
+            payload.status === "playing" ||
+            payload.status === "paused" ||
+            payload.status === "ended"
+          ) {
+            renderPlayButton(payload.status);
+          }
+        }
       });
 
       syncFrame();

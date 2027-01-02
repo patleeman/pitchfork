@@ -1,8 +1,9 @@
 // Minimal, jargon-free 3-beat Northstar walkthrough fixture for `?embed=1&tour=1`.
-// Designed for pitchfork.work so first-time visitors grasp parallel worker forks,
-// the self-improving structured Wiki, and proactive Background Monologue in 2 seconds.
+// Designed for pitchfork.work so first-time visitors watch 3 simulated agents
+// work simultaneously, extract a Wiki rule, and run Background Monologue.
 
 import type { TourScenario } from "./embed";
+import { wantsTourMode } from "./embed";
 import type {
   ApprovalRecord,
   AttentionItem,
@@ -18,7 +19,23 @@ import type {
 } from "./types";
 
 export const TOUR_WIKI_CHECKOUT_PATH = "/projects/northstar/checkout-rules.md";
+export const TOUR_WIKI_ONBOARDING_PATH = "/projects/northstar/onboarding.md";
 export const TOUR_ATTENTION_DECISION_ID = "att_tour_ship_webhook";
+
+export const TOUR_WORKER_IDS = {
+  promo: "thr_tour_promo",
+  copy: "thr_tour_copy",
+  webhook: "thr_tour_webhook",
+} as const;
+
+export const TOUR_BEAT1_PROMPTS = {
+  p1: "Fix the checkout promo code bug on annual plans.",
+  p2: "Draft the new Team tier pricing copy.",
+  p3: "Audit the Stripe webhook retry tests.",
+  p4: "Quick check—did we cap trial extensions at 14 days?",
+} as const;
+
+export const TOUR_BEAT2_PROMPT = "Save those billing rules so future workers never break them.";
 
 export interface TourDataset {
   readonly latestSeq: number;
@@ -38,13 +55,13 @@ export interface TourDataset {
   readonly monologueLastRun: Record<string, unknown>;
 }
 
-const TOUR_PROVIDER = "antigravity";
-const TOUR_MODEL = "gemini-3-neon-high";
-const TOUR_HOST = "local";
-const TOUR_CWD = "/workspace/northstar";
-const TOUR_WIKI_COMMIT = "c8d4109f2a1b";
+export const TOUR_PROVIDER = "antigravity";
+export const TOUR_MODEL = "gemini-3-neon-high";
+export const TOUR_HOST = "local";
+export const TOUR_CWD = "/workspace/northstar";
+export const TOUR_WIKI_COMMIT = "c8d4109f2a1b";
 
-function localOvernightIso(hour: number, minute: number): string {
+export function localOvernightIso(hour: number, minute: number): string {
   const d = new Date();
   d.setHours(hour, minute, 0, 0);
   if (d.getTime() > Date.now()) d.setDate(d.getDate() - 1);
@@ -52,12 +69,7 @@ function localOvernightIso(hour: number, minute: number): string {
 }
 
 export function isTourFixtureRequested(): boolean {
-  try {
-    const params = new URLSearchParams(window.location.search);
-    return params.get("embed") === "1" && params.get("tour") === "1";
-  } catch {
-    return false;
-  }
+  return wantsTourMode();
 }
 
 export function buildTourWikiNodes(): Record<
@@ -132,7 +144,7 @@ summary: Plan tiers, invoices, and payment retries.
 - Standard trials run 14 days. Extensions stay capped at 14 days max.
 `,
     },
-    "/projects/northstar/onboarding.md": {
+    [TOUR_WIKI_ONBOARDING_PATH]: {
       title: "Onboarding",
       summary: "Welcome flow and trial setup notes updated overnight.",
       raw: `---
@@ -150,7 +162,9 @@ summary: Welcome flow and trial setup notes updated overnight.
   };
 }
 
-function buildTourPages(nowIso: (offsetMinutes?: number) => string): Record<string, PageDetail> {
+export function buildTourPages(
+  nowIso: (offsetMinutes?: number) => string,
+): Record<string, PageDetail> {
   return {
     pg_northstar_pricing: {
       id: "pg_northstar_pricing",
@@ -164,7 +178,7 @@ function buildTourPages(nowIso: (offsetMinutes?: number) => string): Record<stri
       updatedAt: nowIso(-1),
       bodyPreview: "Clear headline, annual savings line, and simple seat pricing for Team plans.",
       openCommentCount: 0,
-      threadId: "thr_tour_copy",
+      threadId: TOUR_WORKER_IDS.copy,
       body: `# Team Tier Pricing Copy
 
 ## Headline
@@ -180,8 +194,17 @@ Collaborate in one shared workspace—save 20% when you bill annually.
   };
 }
 
-function buildTourTopics(nowIso: (offsetMinutes?: number) => string, beat: TourScenario): Topic[] {
+export function buildTourTopics(
+  nowIso: (offsetMinutes?: number) => string,
+  beat: TourScenario,
+  activeCountOverride?: number,
+): Topic[] {
   const isMonologue = beat === "tour-monologue";
+  const activeCount = activeCountOverride ?? (beat === "tour-fork" ? 3 : 0);
+  const forkAction =
+    activeCount > 0
+      ? `${activeCount} ${activeCount === 1 ? "agent" : "agents"} working`
+      : "3 updates merged";
   return [
     {
       id: "top_northstar",
@@ -189,19 +212,29 @@ function buildTourTopics(nowIso: (offsetMinutes?: number) => string, beat: TourS
       status: "active",
       priority: 3,
       ownershipMode: "pairing",
-      delegationState: isMonologue ? "waiting_on_you" : beat === "tour-wiki" ? "healthy" : "moving",
+      delegationState: isMonologue
+        ? "waiting_on_you"
+        : beat === "tour-wiki"
+          ? "healthy"
+          : activeCount > 0
+            ? "moving"
+            : "healthy",
       summary: isMonologue
         ? "Overnight upkeep finished. One release choice waiting."
         : beat === "tour-wiki"
           ? "Checkout doctrine updated in Wiki."
-          : "Annual promo fix and Team pricing copy.",
+          : activeCount > 0
+            ? "Promo fix, pricing copy, and webhook audit running together."
+            : "All 3 parallel updates merged cleanly.",
       nextAction: isMonologue
         ? "Waiting on you"
         : beat === "tour-wiki"
           ? "Wiki updated"
-          : "2 updates merged",
+          : forkAction,
       ledgerSeq: null,
-      threadIds: isMonologue ? ["thr_tour_webhook"] : ["thr_tour_promo", "thr_tour_copy"],
+      threadIds: isMonologue
+        ? [TOUR_WORKER_IDS.webhook]
+        : [TOUR_WORKER_IDS.promo, TOUR_WORKER_IDS.copy, TOUR_WORKER_IDS.webhook],
       pageIds: ["pg_northstar_pricing"],
       updatedAt: nowIso(-1),
     },
@@ -238,62 +271,87 @@ function buildTourTopics(nowIso: (offsetMinutes?: number) => string, beat: TourS
   ];
 }
 
-function buildForkBeat(nowIso: (offsetMinutes?: number) => string) {
-  const threads: Record<string, ThreadRecord> = {
-    thr_tour_promo: {
-      id: "thr_tour_promo",
+export function makeTourWorkerThreads(
+  nowIso: (offsetMinutes?: number) => string,
+): Record<string, ThreadRecord> {
+  return {
+    [TOUR_WORKER_IDS.promo]: {
+      id: TOUR_WORKER_IDS.promo,
       parentId: "main",
       rootAncestorId: "main",
       depth: 1,
       forkRef: "seq:3",
-      title: "Annual promo fix · 14 tests pass",
+      title: "Annual promo fix",
       goal: "Fix promo code proration on annual checkout plans and run tests.",
       role: "worker",
-      status: "landed",
+      status: "active",
       interactive: false,
       cwd: TOUR_CWD,
       host: TOUR_HOST,
       wikiCommit: TOUR_WIKI_COMMIT,
       wikiPaths: [TOUR_WIKI_CHECKOUT_PATH],
-      landSummary: "Fixed annual promo proration before tax. All 14 checkout tests pass.",
-      createdAt: nowIso(-3),
-      updatedAt: nowIso(-1.2),
-      sealedAt: nowIso(-1.2),
+      createdAt: nowIso(-2),
+      updatedAt: nowIso(-0.2),
     },
-    thr_tour_copy: {
-      id: "thr_tour_copy",
+    [TOUR_WORKER_IDS.copy]: {
+      id: TOUR_WORKER_IDS.copy,
       parentId: "main",
       rootAncestorId: "main",
       depth: 1,
       forkRef: "seq:6",
-      title: "Team tier pricing copy · ready for review",
+      title: "Team tier pricing copy",
       goal: "Draft clear pricing page copy for the new Team tier.",
       role: "worker",
-      status: "landed",
+      status: "active",
       interactive: false,
       cwd: TOUR_CWD,
       host: TOUR_HOST,
       wikiCommit: TOUR_WIKI_COMMIT,
       wikiPaths: ["/domains/writing-style.md"],
-      landSummary: "Drafted Team tier headline, annual savings line, and FAQ summary.",
-      createdAt: nowIso(-2.7),
-      updatedAt: nowIso(-0.8),
-      sealedAt: nowIso(-0.8),
+      createdAt: nowIso(-1.7),
+      updatedAt: nowIso(-0.15),
+    },
+    [TOUR_WORKER_IDS.webhook]: {
+      id: TOUR_WORKER_IDS.webhook,
+      parentId: "main",
+      rootAncestorId: "main",
+      depth: 1,
+      forkRef: "seq:9",
+      title: "Stripe webhook retry audit",
+      goal: "Audit the Stripe webhook retry tests and eliminate timing flakes.",
+      role: "worker",
+      status: "active",
+      interactive: false,
+      cwd: TOUR_CWD,
+      host: TOUR_HOST,
+      wikiCommit: TOUR_WIKI_COMMIT,
+      wikiPaths: ["/projects/northstar/billing.md"],
+      createdAt: nowIso(-1.4),
+      updatedAt: nowIso(-0.1),
     },
   };
+}
+
+/**
+ * Peak snapshot for Beat 1 (shown before clicking Play and under reduced motion):
+ * all 3 simulated agents are visibly active simultaneously alongside the 4 prompts
+ * and Main's instant unblocked answer.
+ */
+function buildForkBeat(nowIso: (offsetMinutes?: number) => string) {
+  const threads = makeTourWorkerThreads(nowIso);
 
   const threadEvents: Record<string, ThreadEvent[]> = {
-    thr_tour_promo: [
+    [TOUR_WORKER_IDS.promo]: [
       {
         seq: 1,
-        ts: nowIso(-3),
+        ts: nowIso(-2),
         kind: "message",
         actor: "human",
-        text: "Fix the checkout promo code bug on annual plans.",
+        text: TOUR_BEAT1_PROMPTS.p1,
       },
       {
         seq: 2,
-        ts: nowIso(-2.8),
+        ts: nowIso(-1.8),
         kind: "tool_call",
         callId: "tc_promo_read",
         tool: "read_file",
@@ -301,54 +359,73 @@ function buildForkBeat(nowIso: (offsetMinutes?: number) => string) {
       },
       {
         seq: 3,
-        ts: nowIso(-2.6),
+        ts: nowIso(-1.4),
         kind: "tool_result",
         callId: "tc_promo_read",
         tool: "read_file",
         ok: true,
-        summary: "Found discount applied after tax on annual plans",
-        output: "applyPromoDiscount() ran after tax calculation instead of before.",
+        summary: "Discount applied after tax on annual plans",
+        output: "applyPromoDiscount() runs after tax calculation instead of before.",
       },
       {
         seq: 4,
-        ts: nowIso(-1.6),
+        ts: nowIso(-0.5),
         kind: "tool_call",
-        callId: "tc_promo_test",
-        tool: "run_tests",
-        input: { command: "checkout totals tests" },
-      },
-      {
-        seq: 5,
-        ts: nowIso(-1.3),
-        kind: "tool_result",
-        callId: "tc_promo_test",
-        tool: "run_tests",
-        ok: true,
-        summary: "14 checkout tests passed",
-        output: "All annual and monthly promo code cases passed.",
-      },
-      {
-        seq: 6,
-        ts: nowIso(-1.2),
-        kind: "message",
-        actor: "assistant",
-        text: "Fixed annual promo proration before tax. All 14 checkout tests pass.",
+        callId: "tc_promo_edit",
+        tool: "edit_file",
+        input: { path: "src/checkout/totals.ts" },
       },
     ],
-    thr_tour_copy: [
+    [TOUR_WORKER_IDS.copy]: [
       {
         seq: 1,
-        ts: nowIso(-2.7),
+        ts: nowIso(-1.7),
         kind: "message",
         actor: "human",
-        text: "Draft the new Team tier pricing copy.",
+        text: TOUR_BEAT1_PROMPTS.p2,
       },
       {
         seq: 2,
-        ts: nowIso(-1.1),
+        ts: nowIso(-1.3),
+        kind: "tool_call",
+        callId: "tc_copy_read",
+        tool: "read_file",
+        input: { path: "plans/team-tier-pricing.md" },
+      },
+      {
+        seq: 3,
+        ts: nowIso(-0.7),
+        kind: "tool_result",
+        callId: "tc_copy_read",
+        tool: "read_file",
+        ok: true,
+        summary: "Loaded Team plan limits and annual discount",
+        output: "Team: $49/seat/month billed annually, 20% annual savings.",
+      },
+      {
+        seq: 4,
+        ts: nowIso(-0.2),
+        kind: "tool_call",
+        callId: "tc_copy_edit",
+        tool: "edit_file",
+        input: { path: "plans/team-tier-pricing.md" },
+      },
+    ],
+    [TOUR_WORKER_IDS.webhook]: [
+      {
+        seq: 1,
+        ts: nowIso(-1.4),
         kind: "message",
-        actor: "assistant",
-        text: "Drafted Team tier headline, annual savings line, and FAQ summary in plain English.",
+        actor: "human",
+        text: TOUR_BEAT1_PROMPTS.p3,
+      },
+      {
+        seq: 2,
+        ts: nowIso(-0.9),
+        kind: "tool_call",
+        callId: "tc_wh_test",
+        tool: "run_tests",
+        input: { command: "stripe webhook retry suite" },
       },
     ],
   };
@@ -358,34 +435,34 @@ function buildForkBeat(nowIso: (offsetMinutes?: number) => string) {
       seq: 1,
       id: "ent_1",
       actor: "human",
-      createdAt: nowIso(-3),
+      createdAt: nowIso(-2),
       refs: [],
       kind: "message",
       role: "human",
-      text: "Fix the checkout promo code bug on annual plans.",
+      text: TOUR_BEAT1_PROMPTS.p1,
     },
     {
       seq: 2,
       id: "ent_2",
       actor: "main",
-      createdAt: nowIso(-2.98),
+      createdAt: nowIso(-1.98),
       refs: [{ target: "ent_1", relation: "replies_to" }],
       kind: "message",
       role: "assistant",
       provider: TOUR_PROVIDER,
       model: TOUR_MODEL,
-      text: "Forked a worker to fix annual promo codes—still right here if you need anything else.",
+      text: "Forked **Annual promo fix**—still right here if you need anything else.",
     },
     {
       seq: 3,
       id: "ent_3",
       actor: "main",
-      createdAt: nowIso(-2.96),
+      createdAt: nowIso(-1.96),
       refs: [],
       kind: "thread_fork",
-      threadId: "thr_tour_promo",
-      title: "Annual promo fix · 14 tests pass",
-      goal: "Fix promo code proration on annual checkout plans and run tests.",
+      threadId: TOUR_WORKER_IDS.promo,
+      title: "Annual promo fix",
+      goal: threads[TOUR_WORKER_IDS.promo]!.goal,
       role: "worker",
       provider: TOUR_PROVIDER,
       model: TOUR_MODEL,
@@ -396,34 +473,34 @@ function buildForkBeat(nowIso: (offsetMinutes?: number) => string) {
       seq: 4,
       id: "ent_4",
       actor: "human",
-      createdAt: nowIso(-2.75),
+      createdAt: nowIso(-1.72),
       refs: [],
       kind: "message",
       role: "human",
-      text: "Also draft the new Team tier pricing copy.",
+      text: TOUR_BEAT1_PROMPTS.p2,
     },
     {
       seq: 5,
       id: "ent_5",
       actor: "main",
-      createdAt: nowIso(-2.72),
+      createdAt: nowIso(-1.7),
       refs: [{ target: "ent_4", relation: "replies_to" }],
       kind: "message",
       role: "assistant",
       provider: TOUR_PROVIDER,
       model: TOUR_MODEL,
-      text: "Forked a second worker for the Team tier copy while the checkout fix runs.",
+      text: "Forked **Team tier pricing copy** while the promo fix runs.",
     },
     {
       seq: 6,
       id: "ent_6",
       actor: "main",
-      createdAt: nowIso(-2.7),
+      createdAt: nowIso(-1.68),
       refs: [],
       kind: "thread_fork",
-      threadId: "thr_tour_copy",
-      title: "Team tier pricing copy · ready for review",
-      goal: "Draft clear pricing page copy for the new Team tier.",
+      threadId: TOUR_WORKER_IDS.copy,
+      title: "Team tier pricing copy",
+      goal: threads[TOUR_WORKER_IDS.copy]!.goal,
       role: "worker",
       provider: TOUR_PROVIDER,
       model: TOUR_MODEL,
@@ -434,57 +511,61 @@ function buildForkBeat(nowIso: (offsetMinutes?: number) => string) {
       seq: 7,
       id: "ent_7",
       actor: "human",
-      createdAt: nowIso(-2.58),
+      createdAt: nowIso(-1.42),
       refs: [],
       kind: "message",
       role: "human",
-      text: "Quick check—did we cap trial extensions at 14 days?",
+      text: TOUR_BEAT1_PROMPTS.p3,
     },
     {
       seq: 8,
       id: "ent_8",
       actor: "main",
-      createdAt: nowIso(-2.55),
+      createdAt: nowIso(-1.4),
       refs: [{ target: "ent_7", relation: "replies_to" }],
       kind: "message",
       role: "assistant",
       provider: TOUR_PROVIDER,
       model: TOUR_MODEL,
-      text: "Yes—14 days max, set in your Billing rules.",
+      text: "Forked **Stripe webhook retry audit**—all 3 agents are now running in parallel.",
     },
     {
       seq: 9,
       id: "ent_9",
       actor: "main",
-      createdAt: nowIso(-1.2),
+      createdAt: nowIso(-1.38),
       refs: [],
-      kind: "thread_land",
-      threadId: "thr_tour_promo",
-      summary: "Fixed annual promo proration before tax. All 14 checkout tests pass.",
-      landedBy: "main",
+      kind: "thread_fork",
+      threadId: TOUR_WORKER_IDS.webhook,
+      title: "Stripe webhook retry audit",
+      goal: threads[TOUR_WORKER_IDS.webhook]!.goal,
+      role: "worker",
+      provider: TOUR_PROVIDER,
+      model: TOUR_MODEL,
+      host: TOUR_HOST,
+      cwd: TOUR_CWD,
     },
     {
       seq: 10,
       id: "ent_10",
-      actor: "main",
+      actor: "human",
       createdAt: nowIso(-0.8),
       refs: [],
-      kind: "thread_land",
-      threadId: "thr_tour_copy",
-      summary: "Drafted Team tier headline, annual savings line, and FAQ summary.",
-      landedBy: "main",
+      kind: "message",
+      role: "human",
+      text: TOUR_BEAT1_PROMPTS.p4,
     },
     {
       seq: 11,
       id: "ent_11",
       actor: "main",
-      createdAt: nowIso(-0.7),
-      refs: [],
+      createdAt: nowIso(-0.78),
+      refs: [{ target: "ent_10", relation: "replies_to" }],
       kind: "message",
       role: "assistant",
       provider: TOUR_PROVIDER,
       model: TOUR_MODEL,
-      text: "Both workers merged: promo codes prorate before tax (14 tests pass) and Team pricing copy is ready.",
+      text: "Yes—14 days max, set in your Billing rules.",
     },
   ];
 
@@ -493,8 +574,8 @@ function buildForkBeat(nowIso: (offsetMinutes?: number) => string) {
 
 function buildWikiBeat(nowIso: (offsetMinutes?: number) => string) {
   const threads: Record<string, ThreadRecord> = {
-    thr_tour_promo: {
-      id: "thr_tour_promo",
+    [TOUR_WORKER_IDS.promo]: {
+      id: TOUR_WORKER_IDS.promo,
       parentId: "main",
       rootAncestorId: "main",
       depth: 1,
@@ -526,7 +607,7 @@ function buildWikiBeat(nowIso: (offsetMinutes?: number) => string) {
       refs: [],
       kind: "message",
       role: "human",
-      text: "Fix the checkout promo code bug on annual plans.",
+      text: TOUR_BEAT1_PROMPTS.p1,
     },
     {
       seq: 2,
@@ -577,10 +658,45 @@ function buildWikiBeat(nowIso: (offsetMinutes?: number) => string) {
   return { threads, threadEvents, ledger, attention: [] as AttentionItem[] };
 }
 
+export function buildTourMonologueAttention(
+  nowIso: (offsetMinutes?: number) => string,
+): AttentionItem {
+  return {
+    id: TOUR_ATTENTION_DECISION_ID,
+    kind: "decision",
+    source: "ask_human",
+    threadKey: "main",
+    threadId: null,
+    segmentId: null,
+    topicId: "top_northstar",
+    anchorEntryId: "ent_305",
+    anchorEntrySeq: 5,
+    title: "Ship the webhook test fix to production now, or hold for Monday's release?",
+    body: "The fix only updates the Stripe webhook retry test and passes 10/10 runs.",
+    options: [
+      { id: "ship", label: "Ship now" },
+      { id: "hold", label: "Hold for Monday" },
+    ],
+    action: null,
+    secretMeta: null,
+    blocking: true,
+    urgent: false,
+    dedupeKey: null,
+    cooldownUntil: null,
+    occurrenceCount: 1,
+    status: "open",
+    resolution: null,
+    legacyRef: null,
+    createdAt: nowIso(-15),
+    updatedAt: nowIso(-15),
+    resolvedAt: null,
+  };
+}
+
 function buildMonologueBeat(nowIso: (offsetMinutes?: number) => string) {
   const threads: Record<string, ThreadRecord> = {
-    thr_tour_webhook: {
-      id: "thr_tour_webhook",
+    [TOUR_WORKER_IDS.webhook]: {
+      id: TOUR_WORKER_IDS.webhook,
       parentId: "main",
       rootAncestorId: "main",
       depth: 1,
@@ -602,7 +718,7 @@ function buildMonologueBeat(nowIso: (offsetMinutes?: number) => string) {
   };
 
   const threadEvents: Record<string, ThreadEvent[]> = {
-    thr_tour_webhook: [
+    [TOUR_WORKER_IDS.webhook]: [
       {
         seq: 1,
         ts: nowIso(-420),
@@ -638,38 +754,7 @@ function buildMonologueBeat(nowIso: (offsetMinutes?: number) => string) {
     ],
   };
 
-  const attention: AttentionItem[] = [
-    {
-      id: TOUR_ATTENTION_DECISION_ID,
-      kind: "decision",
-      source: "ask_human",
-      threadKey: "main",
-      threadId: null,
-      segmentId: null,
-      topicId: "top_northstar",
-      anchorEntryId: "ent_305",
-      anchorEntrySeq: 5,
-      title: "Ship the webhook test fix to production now, or hold for Monday's release?",
-      body: "The fix only updates the Stripe webhook retry test and passes 10/10 runs.",
-      options: [
-        { id: "ship", label: "Ship now" },
-        { id: "hold", label: "Hold for Monday" },
-      ],
-      action: null,
-      secretMeta: null,
-      blocking: true,
-      urgent: false,
-      dedupeKey: null,
-      cooldownUntil: null,
-      occurrenceCount: 1,
-      status: "open",
-      resolution: null,
-      legacyRef: null,
-      createdAt: nowIso(-15),
-      updatedAt: nowIso(-15),
-      resolvedAt: null,
-    },
-  ];
+  const attention: AttentionItem[] = [buildTourMonologueAttention(nowIso)];
 
   const ledger: LedgerEntry[] = [
     {
@@ -691,7 +776,7 @@ function buildMonologueBeat(nowIso: (offsetMinutes?: number) => string) {
       createdAt: localOvernightIso(3, 13),
       refs: [],
       kind: "thread_fork",
-      threadId: "thr_tour_webhook",
+      threadId: TOUR_WORKER_IDS.webhook,
       title: "Stripe webhook test fix",
       goal: "Repair the flaky Stripe webhook retry test after the overnight dependency bump.",
       role: "worker",
@@ -707,7 +792,7 @@ function buildMonologueBeat(nowIso: (offsetMinutes?: number) => string) {
       createdAt: localOvernightIso(3, 21),
       refs: [],
       kind: "thread_land",
-      threadId: "thr_tour_webhook",
+      threadId: TOUR_WORKER_IDS.webhook,
       summary: "Updated mock timestamp clock in webhook retry test. Suite passes 10/10 runs.",
       landedBy: "main",
     },
@@ -719,7 +804,7 @@ function buildMonologueBeat(nowIso: (offsetMinutes?: number) => string) {
       refs: [],
       kind: "wiki_commit",
       gitCommit: TOUR_WIKI_COMMIT,
-      paths: ["/projects/northstar/onboarding.md"],
+      paths: [TOUR_WIKI_ONBOARDING_PATH],
     },
     {
       seq: 5,
@@ -750,7 +835,6 @@ export function buildTourDataset(
         : buildForkBeat(nowIso);
 
   const ledgerTags: Record<number, LedgerTag> = {};
-
   const latestSeq = part.ledger.reduce((max, entry) => Math.max(max, entry.seq), 0);
 
   return {
@@ -771,7 +855,7 @@ export function buildTourDataset(
     monologueLastRun: {
       id: "mrun_tour_01",
       trigger: "schedule",
-      threadId: "thr_tour_webhook",
+      threadId: TOUR_WORKER_IDS.webhook,
       status: "completed",
       fromSeq: 301,
       toSeq: 305,

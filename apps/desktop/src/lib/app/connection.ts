@@ -1,4 +1,5 @@
 import { FkdClient, FkdError, isMissingRoute } from "../api";
+import type { TourBackendControls } from "../demo";
 import { isEmbedRequest, type TourScenario, wantsDemoMode } from "../embed";
 import {
   addRecentHost,
@@ -20,11 +21,13 @@ import {
   validateServerUrl,
 } from "../servers";
 import { deriveStatusBoard } from "../status-board";
+import { createTourPlayer, type TourPlayer, type TourPlayerState } from "../tour-player";
 import { createAutoTransport } from "../transport";
 import type { ServerEvent, StatusBoardResponse } from "../types";
 import { syncDesktopBundleFromServer } from "../ui-bundle";
 import { setCachedDesigns, setCachedPages } from "./caches";
-import { loadBranch } from "./mutations";
+import { loadBranch, setMainSurface, setMainViewMode } from "./mutations";
+import { openArtifact } from "./nav";
 import {
   api,
   clearAttentionDiscuss,
@@ -49,8 +52,52 @@ import {
 } from "./turns-deltas";
 
 const prefs = getPrefsRef();
-let activeTourBackend: { setTourBeat: (beat: TourScenario) => void } | null = null;
+let activeTourBackend: TourBackendControls | null = null;
+let activeTourPlayer: TourPlayer | null = null;
+let tourStateListener: ((state: TourPlayerState) => void) | null = null;
+let tourBenchPctHandler: ((pct: number | null) => void) | null = null;
 let tourBeatReqGen = 0;
+
+export function setTourStateListener(
+  listener: ((state: TourPlayerState) => void) | null,
+  onBenchPct?: (pct: number | null) => void,
+): void {
+  tourStateListener = listener;
+  tourBenchPctHandler = onBenchPct ?? null;
+  if (listener && activeTourPlayer) listener(activeTourPlayer.getState());
+}
+
+export function playTour(beat?: TourScenario): void {
+  if (!activeTourPlayer) return;
+  activeTourPlayer.play(beat);
+}
+
+export function pauseTour(): void {
+  activeTourPlayer?.pause();
+}
+
+export function replayTour(beat?: TourScenario): void {
+  activeTourPlayer?.replay(beat);
+}
+
+export function selectTourBeat(beat: TourScenario, opts?: { autoplay?: boolean }): void {
+  if (!activeTourPlayer) return;
+  activeTourPlayer.selectBeat(beat, opts);
+}
+
+export function destroyTourPlayer(): void {
+  activeTourPlayer?.destroy();
+  activeTourPlayer = null;
+  tourStateListener = null;
+  tourBenchPctHandler = null;
+}
+
+export function notifyTourDecisionResolved(id: string, optionId?: string): void {
+  if (!activeTourPlayer || id !== "att_tour_ship_webhook") return;
+  const label =
+    optionId === "ship" ? "Ship now" : optionId === "hold" ? "Hold for Monday" : undefined;
+  activeTourPlayer.markDecisionResolved(label);
+}
 
 function wantsDemo(): boolean {
   try {
@@ -73,6 +120,7 @@ export function stopConnection() {
   connRef.statusBoardTimer = null;
   connRef.extensionsAbort?.abort();
   connRef.extensionsAbort = null;
+  activeTourPlayer?.pause();
   clearPendingDeltas();
   resetAttentionState();
 }
@@ -99,6 +147,8 @@ export function resetServerScopedState(nextBaseUrl: string): void {
   connRef.branchReqGen += 1;
   connRef.extensionsReqGen += 1;
   tourBeatReqGen += 1;
+  activeTourPlayer?.destroy();
+  activeTourPlayer = null;
   activeTourBackend = null;
   stopConnection();
   // Immediately swap out the previous server's client so no request issued before
@@ -285,7 +335,71 @@ async function startDemo(auto: boolean, reason: string) {
   const demo = await import("../demo");
   if (generation !== connRef.connectGeneration) return;
   const backend = demo.createDemoBackend();
-  activeTourBackend = backend.setTourBeat ? { setTourBeat: backend.setTourBeat } : null;
+  activeTourPlayer?.destroy();
+  activeTourPlayer = null;
+  activeTourBackend = backend.tourControls ?? null;
+  if (backend.tourControls) {
+    const controls = backend.tourControls;
+    activeTourPlayer = createTourPlayer({
+      backend: {
+        resetTourState(beat, empty = false) {
+          controls.resetTourState(beat, empty);
+          clearPendingDeltas();
+          turnsStore.set({ turns: {} });
+          ui.set({
+            jump: null,
+            replyTo: null,
+            attentionDiscuss: null,
+            drafts: [],
+            findOpen: false,
+          });
+          if (empty) {
+            data.set({
+              ledger: [],
+              ledgerTags: {},
+              threads: {},
+              approvals: [],
+              proposals: [],
+              attention: [],
+              lastSeenSeq: 0,
+              latestSeq: 0,
+            });
+          } else {
+            void switchTourBeat(beat, { skipPlayerCancel: true });
+          }
+        },
+        pushLedgerEntry: (entry) => controls.pushLedgerEntry(entry),
+        upsertThread: (thread, events) => controls.upsertThread(thread, events),
+        appendThreadEvent: (threadId, event) => controls.appendThreadEvent(threadId, event),
+        setAttention: (items) => {
+          controls.setAttention(items);
+          data.set({ attention: items.filter((i) => i.status === "open") });
+        },
+        setTopics: (nextTopics) => {
+          controls.setTopics(nextTopics);
+          data.set({ topics: [...nextTopics] });
+        },
+        getLatestSeq: () => controls.getLatestSeq(),
+      },
+      ui: {
+        openWiki(path, title) {
+          openArtifact("wiki", path, title);
+          tourBenchPctHandler?.(60);
+        },
+        closeBench() {
+          ui.set({ bench: "closed" });
+          tourBenchPctHandler?.(null);
+        },
+        showMainChat() {
+          setMainSurface("main");
+          setMainViewMode("chat");
+        },
+        onStateChange(next) {
+          tourStateListener?.(next);
+        },
+      },
+    });
+  }
   setClient(new FkdClient({ baseUrl: "http://demo.fkd", transport: backend.transport }));
   // Subscribe before initial async hydration so an overlapping switchTourBeat()
   // cannot abort connection setup before live demo events are wired.
@@ -310,8 +424,12 @@ async function startDemo(auto: boolean, reason: string) {
 }
 
 /** Switches the isolated `?embed=1&tour=1` walkthrough backend to a clean beat snapshot. */
-export async function switchTourBeat(beat: TourScenario): Promise<boolean> {
+export async function switchTourBeat(
+  beat: TourScenario,
+  opts?: { skipPlayerCancel?: boolean },
+): Promise<boolean> {
   if (!activeTourBackend) return false;
+  if (!opts?.skipPlayerCancel) activeTourPlayer?.pause();
   const reqGen = ++tourBeatReqGen;
   const generation = ++connRef.connectGeneration;
   connRef.attentionMutationEpoch += 1;

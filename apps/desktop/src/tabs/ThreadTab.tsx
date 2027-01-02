@@ -43,6 +43,7 @@ import {
   turnsStore,
 } from "../lib/app";
 import { formatReflectionMarkdown } from "../lib/core";
+import { wantsTourMode } from "../lib/embed";
 import {
   clockTime,
   computeWorkerStats,
@@ -1220,8 +1221,8 @@ export function ThreadTab({ threadId, onJumpToFork, active = true }: ThreadTabPr
         )}
       </div>
 
-      {/* Interactive Branch composer only — Workers/Supervisors stay full-height read-only */}
-      {isBranch && !sealed ? (
+      {/* Interactive Branch composer only — Workers/Supervisors and tour mode stay read-only */}
+      {isBranch && !sealed && !wantsTourMode() ? (
         <div className="shrink-0 border-t border-border-seam bg-background px-3 py-2.5">
           <div className="mx-auto flex max-w-2xl items-end gap-2 rounded-lg border border-border bg-surface-recessed p-1.5 transition-colors focus-within:border-input">
             <textarea

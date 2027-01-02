@@ -28,6 +28,7 @@ import {
   connect,
   data,
   designsCacheStore,
+  destroyTourPlayer,
   findCachedDesignById,
   findCachedPageById,
   focusProject,
@@ -45,11 +46,15 @@ import {
   openThreadTab,
   openWiki,
   pagesCacheStore,
+  pauseTour,
+  playTour,
+  replayTour,
+  selectTourBeat,
   setFindOpen,
   setMainSurface,
   setMainViewMode,
+  setTourStateListener,
   swapBenchSide,
-  switchTourBeat,
   type Tab,
   type TabKind,
   type TabProps,
@@ -89,7 +94,6 @@ import {
 } from "./lib/presence";
 import { useStore } from "./lib/store";
 import { applyTheme, themeInfo } from "./lib/themes";
-import { TOUR_WIKI_CHECKOUT_PATH } from "./lib/tour-fixture";
 import { isTauri } from "./lib/transport";
 import {
   canAutoReloadBundle,
@@ -341,7 +345,7 @@ export function App() {
   useEffect(() => {
     if (!isEmbedRequest()) return;
 
-    const runScenario = async (scenario: EmbedScenario) => {
+    const runScenario = async (scenario: EmbedScenario, opts?: { autoplay?: boolean }) => {
       if (!canRunEmbedScenario(scenario, wantsTourMode())) return;
       switch (scenario) {
         case "main":
@@ -386,25 +390,13 @@ export function App() {
           }
           break;
         case "tour-fork":
-          if (!(await switchTourBeat("tour-fork"))) return;
-          setMainSurface("main");
-          setMainViewMode("chat");
-          ui.set({ bench: "closed" });
-          setBenchPct(null);
+          selectTourBeat("tour-fork", { autoplay: opts?.autoplay ?? false });
           break;
         case "tour-wiki":
-          if (!(await switchTourBeat("tour-wiki"))) return;
-          setMainSurface("main");
-          setMainViewMode("chat");
-          openArtifact("wiki", TOUR_WIKI_CHECKOUT_PATH, "Checkout Pricing Doctrine");
-          setBenchPct(60);
+          selectTourBeat("tour-wiki", { autoplay: opts?.autoplay ?? false });
           break;
         case "tour-monologue":
-          if (!(await switchTourBeat("tour-monologue"))) return;
-          setMainSurface("main");
-          setMainViewMode("chat");
-          ui.set({ bench: "closed" });
-          setBenchPct(null);
+          selectTourBeat("tour-monologue", { autoplay: opts?.autoplay ?? false });
           break;
       }
     };
@@ -421,7 +413,32 @@ export function App() {
         }));
       },
       onScenario: runScenario,
+      onTourPlay: (beat) => {
+        if (!wantsTourMode()) return;
+        playTour(beat);
+      },
+      onTourPause: () => {
+        if (!wantsTourMode()) return;
+        pauseTour();
+      },
+      onTourReplay: (beat) => {
+        if (!wantsTourMode()) return;
+        replayTour(beat);
+      },
     });
+    if (wantsTourMode()) {
+      setTourStateListener(
+        (next) => {
+          bridge.notifyTourState({
+            beat: next.beat,
+            status: next.status,
+            activeWorkers: next.activeWorkers,
+            stepLabel: next.stepLabel,
+          });
+        },
+        (pct) => setBenchPct(pct),
+      );
+    }
     let unsubData = () => {};
     const onData = () => {
       if (!data.get().status) return;
@@ -431,6 +448,10 @@ export function App() {
     unsubData = data.subscribe(onData);
     onData();
     return () => {
+      if (wantsTourMode()) {
+        setTourStateListener(null);
+        destroyTourPlayer();
+      }
       unsubData();
       bridge.destroy();
     };

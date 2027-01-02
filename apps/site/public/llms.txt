@@ -1,0 +1,58 @@
+# Pitchfork
+
+> One permanent, non-blocking agent trunk across all your projects. Pitchfork runs the coding harnesses you already trust underneath (Claude Code, Codex, Antigravity, OpenCode, Pi, and local models), forks heavy work into background workers so chat never stalls, captures durable rules in an inherited Wiki, and runs a proactive Background Monologue across every open project.
+
+- Site: https://pitchfork.work/
+- Docs: https://pitchfork.work/docs/
+- macOS app download (.dmg): https://pitchfork.work/download/macos
+- Releases: https://github.com/patleeman/pitchfork/releases/latest
+- Repository: https://github.com/patleeman/pitchfork
+
+## Agent Install Instructions (macOS or Linux)
+
+Follow these steps in order to install and verify Pitchfork on the user's machine.
+
+1. Check platform and prerequisites:
+   - Supported platforms: macOS and Linux.
+   - Verify Node.js is installed and major version is `>= 24`:
+     `node -v`
+   - If Node.js is missing or older than 24, ask the user before upgrading their Node toolchain.
+
+2. Preview and run the installer:
+   - Optional dry run first (prints the install plan without downloading):
+     `curl -fsSL https://pitchfork.work/install.sh | sh -s -- --dry-run`
+   - Run the installer (downloads release archives, verifies `SHA256SUMS.txt` before extracting, and installs `fk`, `fkd`, and `fk-rex` into `$HOME/.local/bin`):
+     `curl -fsSL https://pitchfork.work/install.sh | sh`
+   - Ensure `$HOME/.local/bin` is on `PATH`.
+
+3. Auto-detect installed harnesses and configure Pitchfork:
+   - Run:
+     `fk setup --auto`
+   - This detects installed coding harnesses (`claude-code`, `codex`, `antigravity`, `opencode`, `pi`) without reading secret values.
+   - Report which harnesses were detected and configured.
+
+4. Start the daemon and verify health:
+   - Start Pitchfork's daemon:
+     `fk daemon start`
+   - (Optional persistent background service: `fk daemon install`)
+   - Verify the installation and running daemon:
+     `fk status`
+
+5. Optional clients:
+   - macOS Desktop app (direct `.dmg` download): https://pitchfork.work/download/macos
+   - Terminal UI (installed automatically unless `--skip-tui` was passed): `fk-rex`
+
+## Safety Guardrails
+
+- Never print, echo, log, or paste API keys, bearer tokens, or secret file contents.
+- Inspect existing user configs before overwriting them, and confirm destructive changes with the user first.
+- Stop and report clearly if `SHA256SUMS.txt` verification fails or if Node `>= 24` is unavailable.
+
+## Documentation
+
+- [Documentation home](https://pitchfork.work/docs/): Full user manual and architecture overview.
+- [Install guide](https://pitchfork.work/docs/install/): Installer flags, macOS Desktop app, Linux, and source builds.
+- [Fork and Merge](https://pitchfork.work/docs/fork-and-merge/): How Main stays responsive while parallel workers run.
+- [Providers](https://pitchfork.work/docs/providers/): Supported coding harnesses and runner configuration.
+- [Wiki and Monologue](https://pitchfork.work/docs/wiki-and-monologue/): Inherited project rules and overnight background upkeep.
+- [CLI Reference](https://pitchfork.work/docs/cli-reference/): Complete `fk` and `fkd` command reference.

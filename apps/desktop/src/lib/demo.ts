@@ -32,10 +32,22 @@ function json(body: unknown, status = 200): RawResponse {
   return { status, contentType: "application/json", body: JSON.stringify(body) };
 }
 
+export interface TourBackendControls {
+  setTourBeat: (beat: TourScenario) => void;
+  resetTourState: (beat: TourScenario, empty?: boolean) => void;
+  pushLedgerEntry: (entry: LedgerEntry) => void;
+  upsertThread: (thread: ThreadRecord, events?: ThreadEvent[]) => void;
+  appendThreadEvent: (threadId: string, event: ThreadEvent) => void;
+  setAttention: (items: AttentionItem[]) => void;
+  setTopics: (nextTopics: Topic[]) => void;
+  getLatestSeq: () => number;
+}
+
 export interface DemoBackend {
   transport: Transport;
   subscribe(listener: (event: ServerEvent) => void): { close(): void };
   setTourBeat?: (beat: TourScenario) => void;
+  tourControls?: TourBackendControls;
 }
 
 import { DEMO_DESIGN_HTML } from "./demo-screens";
@@ -1895,7 +1907,7 @@ Select any sentence in this document to trigger the **floating selection bubble 
     Object.assign(target, next);
   }
 
-  function applyTourBeat(beat: TourScenario) {
+  function applyTourBeat(beat: TourScenario, empty = false) {
     for (const timer of simulationTimers) clearTimeout(timer);
     simulationTimers.clear();
     threadTimers.clear();
@@ -1906,16 +1918,16 @@ Select any sentence in this document to trigger the **floating selection bubble 
     demoBlobs.clear();
 
     const tour = buildTourDataset(nowIso, beat);
-    latestSeq = tour.latestSeq;
+    latestSeq = empty ? 0 : tour.latestSeq;
     wikiCommit = tour.wikiCommit;
-    replaceRecord(threads, tour.threads);
-    replaceRecord(threadEvents, tour.threadEvents);
-    ledger = [...tour.ledger];
+    replaceRecord(threads, empty ? {} : tour.threads);
+    replaceRecord(threadEvents, empty ? {} : tour.threadEvents);
+    ledger = empty ? [] : [...tour.ledger];
     for (const key of Object.keys(ledgerTags)) delete ledgerTags[Number(key)];
-    Object.assign(ledgerTags, tour.ledgerTags);
-    approvals = [...tour.approvals];
-    demoAttention = [...tour.attention];
-    proposals = [...tour.proposals];
+    if (!empty) Object.assign(ledgerTags, tour.ledgerTags);
+    approvals = empty ? [] : [...tour.approvals];
+    demoAttention = empty ? [] : [...tour.attention];
+    proposals = empty ? [] : [...tour.proposals];
     demoCullBatches = [];
     topics.splice(0, topics.length, ...tour.topics);
     replaceRecord(pages, tour.pages);
@@ -1927,6 +1939,53 @@ Select any sentence in this document to trigger the **floating selection bubble 
     demoResumedNoticeIds.clear();
     demoProactivePill = null;
   }
+
+  const tourControls: TourBackendControls = {
+    setTourBeat: (beat) => applyTourBeat(beat, false),
+    resetTourState: (beat, empty = false) => applyTourBeat(beat, empty),
+    pushLedgerEntry(entry) {
+      if (entry.seq > latestSeq) latestSeq = entry.seq;
+      ledger = [...ledger, entry];
+      emit({ type: "ledger_entry", entry });
+    },
+    upsertThread(thread, events) {
+      threads[thread.id] = thread;
+      if (events !== undefined) threadEvents[thread.id] = [...events];
+      emit({ type: "thread_updated", thread });
+    },
+    appendThreadEvent(threadId, event) {
+      const existing = threadEvents[threadId] ?? [];
+      threadEvents[threadId] = [...existing, event];
+      emit({ type: "thread_event", threadId, event });
+    },
+    setAttention(items) {
+      const prevById = new Map(demoAttention.map((i) => [i.id, i]));
+      demoAttention = [...items];
+      const openItems = demoAttention.filter((i) => i.status === "open");
+      const perTopic: Record<string, number> = {};
+      for (const item of openItems) {
+        if (item.topicId) perTopic[item.topicId] = (perTopic[item.topicId] ?? 0) + 1;
+      }
+      const counts = { total: openItems.length, perTopic };
+      for (const item of items) {
+        if (prevById.has(item.id)) emit({ type: "attention_updated", item, counts });
+        else emit({ type: "attention_created", item, counts });
+      }
+      for (const [prevId, prevItem] of prevById) {
+        if (!items.some((i) => i.id === prevId)) {
+          emit({
+            type: "attention_resolved",
+            item: { ...prevItem, status: "acknowledged", resolvedAt: nowIso(0) },
+            counts,
+          });
+        }
+      }
+    },
+    setTopics(nextTopics) {
+      topics.splice(0, topics.length, ...nextTopics);
+    },
+    getLatestSeq: () => latestSeq,
+  };
 
   if (fixture === "tour") {
     applyTourBeat(options?.tourBeat ?? "tour-fork");
@@ -3156,6 +3215,12 @@ Select any sentence in this document to trigger the **floating selection bubble 
       }
 
       if (p === "/api/v1/main/message") {
+        if (fixture === "tour") {
+          return json(
+            { error: "Guided walkthrough is read-only. Click Play to run the simulation." },
+            403,
+          );
+        }
         const text = String(body.text ?? "").trim();
         const replyToEntryId =
           typeof body.replyToEntryId === "string" && body.replyToEntryId.trim()
@@ -3344,6 +3409,12 @@ Select any sentence in this document to trigger the **floating selection bubble 
       if (p === "/api/v1/threads") return json({ threads: Object.values(threads) });
 
       if (p === "/api/v1/threads/fork") {
+        if (fixture === "tour") {
+          return json(
+            { error: "Guided walkthrough is read-only. Click Play to run the simulation." },
+            403,
+          );
+        }
         const id = `thr_br_${Date.now().toString(36)}`;
         const title = String(body.title || body.prompt || "New branch").slice(0, 44);
         const goal = String(body.goal || body.prompt || "Explore from Main");
@@ -3414,6 +3485,12 @@ Select any sentence in this document to trigger the **floating selection bubble 
           });
         }
         if (action === "message") {
+          if (fixture === "tour") {
+            return json(
+              { error: "Guided walkthrough is read-only. Click Play to run the simulation." },
+              403,
+            );
+          }
           const text = String(body.text ?? "").trim();
           if (demoActiveTurns.has(id) || (demoQueues[id]?.length ?? 0) > 0) {
             const item = enqueueDemoMessage(id, text);
@@ -3430,6 +3507,12 @@ Select any sentence in this document to trigger the **floating selection bubble 
           });
         }
         if (action === "steer") {
+          if (fixture === "tour") {
+            return json(
+              { error: "Guided walkthrough is read-only. Click Play to run the simulation." },
+              403,
+            );
+          }
           return json({ ok: true });
         }
         if (action === "land") {
@@ -3729,6 +3812,12 @@ Select any sentence in this document to trigger the **floating selection bubble 
       }
 
       if (p === "/api/v1/reviews/send") {
+        if (fixture === "tour") {
+          return json(
+            { error: "Guided walkthrough is read-only. Click Play to run the simulation." },
+            403,
+          );
+        }
         // Mirrors fkd: items[] of { artifactKind, artifactId, commentIds } → mark sent.
         const items = Array.isArray(body.items)
           ? (body.items as Array<Record<string, unknown>>)
@@ -4104,7 +4193,7 @@ Select any sentence in this document to trigger the **floating selection bubble 
 
   return {
     transport,
-    ...(fixture === "tour" ? { setTourBeat: applyTourBeat } : {}),
+    ...(fixture === "tour" ? { setTourBeat: applyTourBeat, tourControls } : {}),
     subscribe(listener) {
       simulationDisposed = false;
       listeners.add(listener);

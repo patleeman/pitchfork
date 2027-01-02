@@ -26,6 +26,8 @@ export interface AttentionDockCallbacks {
 
 export interface AttentionDockProps extends AttentionDockCallbacks {
   items: readonly AttentionItem[];
+  /** Hides the Discuss button when no free-text composer is available (e.g. read-only tour mode). */
+  hideDiscuss?: boolean;
 }
 
 const PRIMARY_BTN =
@@ -40,6 +42,7 @@ const QUIET_BTN =
 /** One calm above-composer queue. Hidden at zero; never clears on scroll. */
 export const AttentionDock = memo(function AttentionDock({
   items: rawItems,
+  hideDiscuss = false,
   ...cb
 }: AttentionDockProps) {
   const items = sortAttentionItems(rawItems);
@@ -290,9 +293,11 @@ export const AttentionDock = memo(function AttentionDock({
               {current.action.label}
             </button>
           )}
-          <button type="button" onClick={() => cb.onDiscuss(current)} className={MUTED_BTN}>
-            <MessageSquare className="size-3.5" /> Discuss
-          </button>
+          {!hideDiscuss && (
+            <button type="button" onClick={() => cb.onDiscuss(current)} className={MUTED_BTN}>
+              <MessageSquare className="size-3.5" /> Discuss
+            </button>
+          )}
           {canAck(current) && (
             <button
               type="button"

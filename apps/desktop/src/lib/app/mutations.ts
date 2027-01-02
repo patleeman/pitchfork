@@ -10,6 +10,7 @@ import {
   type ThreadRecord,
 } from "../types";
 import {
+  notifyTourDecisionResolved,
   refreshAttention,
   refreshStatusBoard,
   refreshTasks,
@@ -438,7 +439,10 @@ function settleAttention(res: { item: import("../types").AttentionItem }, gen: n
 export async function answerAttention(id: string, body: { optionId?: string; text?: string }) {
   const gen = connRef.connectGeneration;
   const res = await attempt("Could not answer", () => api().attentionAnswer(id, body));
-  if (res) settleAttention(res, gen);
+  if (res) {
+    settleAttention(res, gen);
+    if (gen === connRef.connectGeneration) notifyTourDecisionResolved(id, body.optionId);
+  }
   return res !== undefined && gen === connRef.connectGeneration;
 }
 export async function approveAttention(

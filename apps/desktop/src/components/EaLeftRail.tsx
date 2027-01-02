@@ -17,12 +17,15 @@ import {
   effectiveTopicFilters,
   focusProject,
   openSettings,
+  openThreadTab,
   setMainSurface,
   ui,
 } from "../lib/app";
-import { isEmbedRequest } from "../lib/embed";
+import { isEmbedRequest, wantsTourMode } from "../lib/embed";
 import { relativeTime } from "../lib/format";
 import { useStore } from "../lib/store";
+import { TOUR_WORKER_IDS } from "../lib/tour-fixture";
+import { tourState } from "../lib/tour-player";
 import { ACTIVE_STATUSES, type ThreadRecord, type Topic } from "../lib/types";
 import { handleNestedFormEscape, nextDrawerTrapTarget } from "../lib/viewport";
 import { ActionButton, Row, Text } from "../ui";
@@ -268,6 +271,13 @@ export function EaLeftRail({ overlay = false, onNavigate, onClose }: EaLeftRailP
 
   const topics = useStore(data, (s) => s.topics);
   const threads = useStore(data, (s) => s.threads);
+  const tourMode = wantsTourMode();
+  const tourReducedMotion = useStore(tourState, (s) => s.reducedMotion);
+  const tourAgents = useMemo(() => {
+    if (!tourMode) return [];
+    const orderedIds = [TOUR_WORKER_IDS.promo, TOUR_WORKER_IDS.copy, TOUR_WORKER_IDS.webhook];
+    return orderedIds.map((id) => threads[id]).filter((t): t is ThreadRecord => Boolean(t));
+  }, [tourMode, threads]);
 
   const [sortMode, setSortMode] = useState<ProjectSortMode>("priority");
   const [creatingProject, setCreatingProject] = useState(false);
@@ -483,6 +493,69 @@ export function EaLeftRail({ overlay = false, onNavigate, onClose }: EaLeftRailP
       </nav>
 
       <div className="mx-3 border-t border-border-seam" />
+
+      {/* Live simulated agents list (strictly visible in ?embed=1&tour=1) */}
+      {tourMode && tourAgents.length > 0 && (
+        <>
+          <div className="shrink-0 px-2 pt-2 pb-1" data-tour-agents-section="">
+            <div className="flex items-center justify-between px-1 pb-0.5">
+              <span className="text-[10px] font-semibold uppercase tracking-[0.06em] text-subtle-foreground">
+                Agents
+              </span>
+              <span className="text-[10px] text-subtle-foreground tabular-nums">
+                {tourAgents.filter((a) => a.status === "active").length} active
+              </span>
+            </div>
+            <div className="flex flex-col gap-px">
+              {tourAgents.map((agent) => {
+                const isActive = agent.status === "active";
+                const statusLabel = isActive
+                  ? "Working…"
+                  : agent.status === "landed"
+                    ? "Merged"
+                    : agent.status.replace(/_/g, " ");
+                return (
+                  <button
+                    key={agent.id}
+                    type="button"
+                    data-tour-agent-row={agent.id}
+                    data-tour-agent-status={agent.status}
+                    onClick={() => {
+                      openThreadTab(agent.id);
+                      onNavigate?.();
+                    }}
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-[6px] px-2 py-1 text-left transition-colors hover:bg-state-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  >
+                    <span
+                      className={cn(
+                        "size-1.5 shrink-0 rounded-full",
+                        isActive
+                          ? cn("bg-[var(--pf-green)]", !tourReducedMotion && "pf-live-dot")
+                          : "bg-subtle-foreground/45",
+                      )}
+                      aria-hidden="true"
+                    />
+                    <span className="min-w-0 flex-1 leading-tight">
+                      <span className="block truncate text-[12px] font-medium text-foreground">
+                        {agent.title}
+                      </span>
+                      <span
+                        className={cn(
+                          "block truncate text-[10.5px]",
+                          isActive ? "text-[var(--pf-green)]" : "text-subtle-foreground",
+                        )}
+                      >
+                        {statusLabel}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <div className="mx-3 border-t border-border-seam" />
+        </>
+      )}
 
       {/* Curated Projects list */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">

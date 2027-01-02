@@ -681,10 +681,13 @@ describe("Northstar 3-beat tour fixture", () => {
 
     expect(typeof backend.setTourBeat).toBe("function");
 
-    // Beat 1: back-to-back requests forking two parallel workers + instant inline answer.
+    // Beat 1: peak snapshot showing 3 simultaneous active agents + instant inline answer.
     const forkSnap = await client.snapshot();
-    expect(forkSnap.ledger.entries.filter((e) => e.kind === "thread_fork")).toHaveLength(2);
-    expect(forkSnap.ledger.entries.filter((e) => e.kind === "thread_land")).toHaveLength(2);
+    expect(forkSnap.ledger.entries.filter((e) => e.kind === "thread_fork")).toHaveLength(3);
+    expect(forkSnap.ledger.entries.filter((e) => e.kind === "thread_land")).toHaveLength(0);
+    expect(
+      forkSnap.threads.filter((t) => t.role === "worker" && t.status === "active"),
+    ).toHaveLength(3);
     expect(
       forkSnap.ledger.entries.some(
         (e) => e.kind === "message" && e.text.includes("14 days max, set in your Billing rules."),
