@@ -497,8 +497,13 @@ process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreT
     expect(rootStat.isSymbolicLink()).toBe(false);
     expect(rootStat.mode & 0o077).toBe(0);
     const poisonedOwner = `poison_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const poisonSegmentId = newSegmentId();
     const uidTag = typeof process.getuid === "function" ? String(process.getuid()) : "user";
-    const poisonPath = path.join(os.tmpdir(), `pitchfork-agy-${uidTag}`, `plugin-${poisonedOwner}`);
+    const poisonPath = path.join(
+      os.tmpdir(),
+      `pitchfork-agy-${uidTag}`,
+      `plugin-${poisonedOwner}-${poisonSegmentId}`,
+    );
     const poisonTarget = makeTempDir("pf-agy-poison-target-");
     fs.mkdirSync(path.dirname(poisonPath), { recursive: true, mode: 0o700 });
     fs.symlinkSync(poisonTarget, poisonPath);
@@ -507,6 +512,7 @@ process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreT
         prepareAgyMcpPluginDir(
           makeConfig({
             ownerId: poisonedOwner as OwnerId,
+            segmentId: poisonSegmentId,
             options: {
               permissionMode: "full",
               envVars: {
@@ -842,11 +848,16 @@ rl.once("line", (line) => {
     );
     expect(turn2!.frame).toEqual({ event: "user", message: { content: "Continue turn 2" } });
 
-    // Stopping both segments cleans up the temp plugin directory.
+    // Each segment owns an isolated plugin directory; stopping seg1 leaves seg2 intact.
+    const addDir2Idx = turn2Args.indexOf("--add-dir");
+    expect(addDir2Idx).toBeGreaterThan(-1);
+    const pluginRoot2 = turn2Args[addDir2Idx + 1]!;
+    expect(pluginRoot2).not.toBe(pluginRoot1);
     await adapter.stopSegment(seg1, "release");
-    expect(fs.existsSync(pluginRoot1)).toBe(true); // still used by seg2 (same owner)
-    await adapter.stopSegment(seg2, "release");
     expect(fs.existsSync(pluginRoot1)).toBe(false);
+    expect(fs.existsSync(pluginRoot2)).toBe(true);
+    await adapter.stopSegment(seg2, "release");
+    expect(fs.existsSync(pluginRoot2)).toBe(false);
   });
 
   it("pipes stdin so resolveInteraction delivers approval and user_question replies live", async () => {
@@ -1625,5 +1636,131 @@ setInterval(() => {}, 1000);
       }
     }
     expect(alive).toBe(false);
+  });
+
+  it("isolates plugin directories across concurrent main segments and removes each on stopSegment", async () => {
+    const fakeAgy = makeFakeAgyExecutable(`
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+let seen = false;
+rl.on("line", (line) => {
+  if (seen) return;
+  seen = true;
+  const parsed = JSON.parse(line);
+  const reply = parsed.message?.content ?? "ok";
+  process.stdout.write(JSON.stringify({
+    event: "result",
+    result: { conversation_id: "conv_" + process.pid, status: "SUCCESS", response: reply.slice(0, 20) }
+  }) + "\\n");
+});
+`);
+
+    const adapter = new AntigravityProviderAdapter({ executable: fakeAgy });
+    const cfgA = makeConfig({
+      ownerId: "main",
+      role: "supervisor",
+      mcpServer: {
+        name: "pitchfork",
+        url: "http://127.0.0.1:4770/mcp",
+        bearerToken: "fk_main_primary",
+        eagerTools: ["thread_fork"],
+      },
+    });
+    const cfgB = makeConfig({
+      ownerId: "main",
+      role: "supervisor",
+      mcpServer: {
+        name: "pitchfork",
+        url: "http://127.0.0.1:4770/mcp",
+        bearerToken: "fk_main_fork",
+        eagerTools: ["thread_steer"],
+      },
+    });
+    expect(cfgA.segmentId).not.toBe(cfgB.segmentId);
+
+    const rootA = prepareAgyMcpPluginDir(cfgA)!;
+    const rootB = prepareAgyMcpPluginDir(cfgB)!;
+    expect(rootA).not.toBe(rootB);
+    expect(rootA).toContain(cfgA.segmentId);
+    expect(rootB).toContain(cfgB.segmentId);
+
+    const mcpA = JSON.parse(
+      fs.readFileSync(
+        path.join(rootA, ".agents", "plugins", "pitchfork", "mcp_config.json"),
+        "utf8",
+      ),
+    ) as { mcpServers: { pitchfork: { headers: { Authorization: string } } } };
+    const mcpB = JSON.parse(
+      fs.readFileSync(
+        path.join(rootB, ".agents", "plugins", "pitchfork", "mcp_config.json"),
+        "utf8",
+      ),
+    ) as { mcpServers: { pitchfork: { headers: { Authorization: string } } } };
+    expect(mcpA.mcpServers.pitchfork.headers.Authorization).toBe("Bearer fk_main_primary");
+    expect(mcpB.mcpServers.pitchfork.headers.Authorization).toBe("Bearer fk_main_fork");
+
+    const segA = await adapter.startSegment(cfgA);
+    const segB = await adapter.startSegment(cfgB);
+    await Promise.all([
+      collectEvents(adapter.sendTurn(segA, { clientRequestId: "iso_a", text: "turn a" })),
+      collectEvents(adapter.sendTurn(segB, { clientRequestId: "iso_b", text: "turn b" })),
+    ]);
+
+    // Stopping fork B removes only rootB; rootA stays intact while Primary Main runs.
+    await adapter.stopSegment(segB, "release");
+    expect(fs.existsSync(rootB)).toBe(false);
+    expect(fs.existsSync(rootA)).toBe(true);
+
+    // Stopping A cleans up rootA as well.
+    await adapter.stopSegment(segA, "release");
+    expect(fs.existsSync(rootA)).toBe(false);
+  });
+
+  it("refuses a pre-existing symlinked mcp_config.json or rules dir on resume without touching targets", async () => {
+    const victimDir = makeTempDir("agy-symlink-victim-");
+    const victimFile = path.join(victimDir, "victim.json");
+    fs.writeFileSync(victimFile, '{"sentinel":"do-not-overwrite"}', { mode: 0o600 });
+
+    const cfg = makeConfig({
+      ownerId: "main",
+      role: "supervisor",
+      mcpServer: {
+        name: "pitchfork",
+        url: "http://127.0.0.1:4770/mcp",
+        bearerToken: "fk_should_never_leak",
+        eagerTools: ["thread_read"],
+      },
+    });
+    const rootDir = prepareAgyMcpPluginDir(cfg)!;
+    tempDirs.push(rootDir);
+    const pluginDir = path.join(rootDir, ".agents", "plugins", "pitchfork");
+    const mcpConfigPath = path.join(pluginDir, "mcp_config.json");
+    fs.rmSync(mcpConfigPath, { force: true });
+    fs.symlinkSync(victimFile, mcpConfigPath);
+
+    const adapter = new AntigravityProviderAdapter({ executable: "agy" });
+    const record: SegmentRecord = {
+      id: cfg.segmentId,
+      ownerId: "main",
+      provider: "antigravity",
+      nativeSessionId: "conv_resume_symlink",
+      status: "active",
+      startedAt: new Date().toISOString(),
+    };
+    await expect(adapter.resumeSegment(record, cfg)).rejects.toThrow(
+      /Refusing unsafe non-regular file or symlink path/,
+    );
+    expect(fs.readFileSync(victimFile, "utf8")).toBe('{"sentinel":"do-not-overwrite"}');
+    expect(fs.readdirSync(pluginDir).some((name) => name.endsWith(".tmp"))).toBe(false);
+
+    // Replace mcp_config.json cleanly, then poison rules/ with a symlink.
+    fs.rmSync(mcpConfigPath, { force: true });
+    const rulesDir = path.join(pluginDir, "rules");
+    fs.rmSync(rulesDir, { recursive: true, force: true });
+    fs.symlinkSync(victimDir, rulesDir);
+    await expect(adapter.resumeSegment(record, cfg)).rejects.toThrow(
+      /Refusing unsafe non-directory or symlink path/,
+    );
+    expect(fs.readFileSync(victimFile, "utf8")).toBe('{"sentinel":"do-not-overwrite"}');
   });
 });

@@ -219,7 +219,16 @@ describe("verbatim user-message hydration on thread_fork", () => {
     const concurrentText = "CONCURRENT_MESSAGE_BETA: fix theme toggle";
 
     const adapter = createMockAdapter(async function* (_seg, input, config) {
-      if (config.ownerId === "main" && input.text.includes(primaryText)) {
+      if (config.ownerId === "main" && input.text.includes(concurrentText)) {
+        const res = await callMcpFork(mcp, config.mcpServer.bearerToken, {
+          title: "Concurrent worker",
+          goal: "Fix theme toggle",
+          role: "worker",
+          prompt: "Fix theme toggle.",
+          wiki_paths: ["/root.md"],
+        });
+        concurrentWorkerId = res.thread.id;
+      } else if (config.ownerId === "main" && input.text.includes(primaryText)) {
         primaryStarted.resolve();
         await releasePrimary.promise;
         const res = await callMcpFork(mcp, config.mcpServer.bearerToken, {
@@ -230,15 +239,6 @@ describe("verbatim user-message hydration on thread_fork", () => {
           wiki_paths: ["/root.md"],
         });
         primaryWorkerId = res.thread.id;
-      } else if (config.ownerId === "main" && input.text.includes(concurrentText)) {
-        const res = await callMcpFork(mcp, config.mcpServer.bearerToken, {
-          title: "Concurrent worker",
-          goal: "Fix theme toggle",
-          role: "worker",
-          prompt: "Fix theme toggle.",
-          wiki_paths: ["/root.md"],
-        });
-        concurrentWorkerId = res.thread.id;
       }
       yield { kind: "turn_completed", status: "completed", finalText: "ok" };
     });
@@ -904,5 +904,115 @@ mounts:
     const maintenanceLint = lintWikiNode("/skills/wiki-maintenance.md", maintenanceFile.content);
     expect(maintenanceLint.errors).toEqual([]);
     expect(maintenanceLint.warnings).toEqual([]);
+  });
+
+  it("produces byte-identical cached system-prompt prefixes across sibling threads and unrelated wiki commits, and compacts tree map for leaf roles", () => {
+    const dir = makeTempDir();
+    const wiki = new GitWikiStore(path.join(dir, "wiki"));
+    wiki.applyCommit(
+      "upsert",
+      "/projects/alpha/index.md",
+      "---\ntitle: Alpha\nsummary: Alpha project rules.\n---\n\n## Rules\n- Keep Alpha fast.\n",
+      { reason: "Add alpha project", sourceEntries: ["system:test"] },
+    );
+    wiki.applyCommit(
+      "upsert",
+      "/projects/alpha/ui.md",
+      "---\ntitle: Alpha UI\nsummary: Alpha UI guidelines.\n---\n\n## Rules\n- Keep Alpha crisp.\n",
+      { reason: "Add alpha ui doc", sourceEntries: ["system:test"] },
+    );
+    wiki.applyCommit(
+      "upsert",
+      "/projects/unrelated/index.md",
+      "---\ntitle: Unrelated\nsummary: Unrelated project summary.\n---\n\n## Rules\n- Ignore.\n",
+      { reason: "Add unrelated project", sourceEntries: ["system:test"] },
+    );
+
+    const workerA = buildSystemInstructions(wiki, {
+      ownerId: "thr_01WRKA00000000000000000000" as ThreadId,
+      role: "worker",
+      wikiPaths: ["/projects/alpha/index.md"],
+      hasWorktree: true,
+    });
+    const workerB = buildSystemInstructions(wiki, {
+      ownerId: "thr_01WRKB00000000000000000000" as ThreadId,
+      role: "worker",
+      wikiPaths: ["/projects/alpha/index.md"],
+      hasWorktree: true,
+    });
+
+    // Volatile Thread ID and Wiki commit sit strictly inside trailing # Session Metadata.
+    const metaMarker = "\n\n# Session Metadata\n";
+    const [prefixA, metaA] = workerA.instructions.split(metaMarker);
+    const [prefixB, metaB] = workerB.instructions.split(metaMarker);
+    expect(prefixA).toBe(prefixB);
+    expect(metaA).toContain("thr_01WRKA00000000000000000000");
+    expect(metaB).toContain("thr_01WRKB00000000000000000000");
+    expect(prefixA).not.toContain("thr_01WRKA00000000000000000000");
+    expect(prefixA).not.toContain(workerA.bundle.wikiCommit.slice(0, 12));
+
+    // Leaf worker tree map keeps mounted subtree siblings and omits unrelated projects.
+    expect(prefixA).toContain("/projects/alpha/ui.md");
+    expect(prefixA).not.toContain("/projects/unrelated/index.md");
+    expect(prefixA).toContain("wiki_tree");
+
+    // Supervisor still gets the full tree map.
+    const supervisor = buildSystemInstructions(wiki, {
+      ownerId: "thr_01SUPA00000000000000000000" as ThreadId,
+      role: "supervisor",
+      wikiPaths: ["/projects/alpha/index.md"],
+    });
+    expect(supervisor.instructions).toContain("/projects/unrelated/index.md");
+
+    // Commit to an unrelated wiki node changes wikiCommit, but the mounted-wiki prefix stays byte-identical.
+    wiki.applyCommit(
+      "upsert",
+      "/projects/unrelated/notes.md",
+      "---\ntitle: Unrelated Notes\nsummary: Newly added unrelated note.\n---\n\n## Context\n- Noise.\n",
+      { reason: "Add unrelated note", sourceEntries: ["system:test"] },
+    );
+    const workerAfter = buildSystemInstructions(wiki, {
+      ownerId: "thr_01WRKC00000000000000000000" as ThreadId,
+      role: "worker",
+      wikiPaths: ["/projects/alpha/index.md"],
+      hasWorktree: true,
+    });
+    expect(workerAfter.bundle.wikiCommit).not.toBe(workerA.bundle.wikiCommit);
+    const [prefixAfter, metaAfter] = workerAfter.instructions.split(metaMarker);
+    expect(prefixAfter).toBe(prefixA);
+    expect(metaAfter).toContain(workerAfter.bundle.wikiCommit.slice(0, 12));
+    expect(metaAfter).toContain("thr_01WRKC00000000000000000000");
+
+    // Read-only reflection omits the Wiki Tree Map header completely.
+    const reflection = buildSystemInstructions(wiki, {
+      ownerId: "thr_01REFL00000000000000000000" as ThreadId,
+      role: "worker",
+      wikiPaths: ["/projects/alpha/index.md"],
+      readOnlyReflection: true,
+    });
+    expect(reflection.instructions).not.toContain("# Wiki Tree Map");
+
+    // Exact-path matching works for annotated top-level entries ("- /domains/doctrine.md [hands-off]: ...").
+    wiki.applyCommit(
+      "upsert",
+      "/domains/doctrine.md",
+      "---\ntitle: Doctrine\nsummary: Core doctrine rules.\n---\n\n## Rules\n- Keep it simple.\n",
+      { reason: "Add doctrine", sourceEntries: ["system:test"] },
+    );
+    wiki.applyCommit(
+      "upsert",
+      "/domains/other.md",
+      "---\ntitle: Other Domain\nsummary: Unmounted domain.\n---\n\n## Rules\n- Unrelated.\n",
+      { reason: "Add other domain", sourceEntries: ["system:test"] },
+    );
+    const leafWithTopLevel = buildSystemInstructions(wiki, {
+      ownerId: "thr_01TOPL00000000000000000000" as ThreadId,
+      role: "worker",
+      wikiPaths: ["/domains/doctrine.md"],
+    });
+    const treeSection = leafWithTopLevel.instructions.split("# Wiki Tree Map")[1]!;
+    expect(treeSection).toContain("- /domains/doctrine.md [");
+    expect(treeSection).not.toContain("/domains/other.md");
+    expect(treeSection).not.toContain("/projects/unrelated/index.md");
   });
 });

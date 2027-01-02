@@ -122,18 +122,6 @@ describe("Always-Immediate Concurrent Main Fork-and-Merge", () => {
 
     const adapter = new TrackingMockAdapter(async function* ({ input }) {
       yield { kind: "turn_accepted", clientRequestId: input.clientRequestId };
-      if (input.text.includes("long primary task")) {
-        yield { kind: "text_delta", text: "Primary working..." };
-        primaryStarted.resolve();
-        await releasePrimary.promise;
-        yield { kind: "text_delta", text: " done." };
-        yield {
-          kind: "turn_completed",
-          status: "completed",
-          finalText: "Primary working... done.",
-        };
-        return;
-      }
       if (input.text.includes("[Concurrent Main fork")) {
         yield { kind: "text_delta", text: "Quick fork answer." };
         yield {
@@ -150,6 +138,18 @@ describe("Always-Immediate Concurrent Main Fork-and-Merge", () => {
           summary: "Forked thr_1",
         };
         yield { kind: "turn_completed", status: "completed", finalText: "Quick fork answer." };
+        return;
+      }
+      if (input.text.includes("long primary task")) {
+        yield { kind: "text_delta", text: "Primary working..." };
+        primaryStarted.resolve();
+        await releasePrimary.promise;
+        yield { kind: "text_delta", text: " done." };
+        yield {
+          kind: "turn_completed",
+          status: "completed",
+          finalText: "Primary working... done.",
+        };
         return;
       }
       yield { kind: "turn_completed", status: "completed", finalText: "Merged ok." };
@@ -304,6 +304,216 @@ describe("Always-Immediate Concurrent Main Fork-and-Merge", () => {
       await Promise.all([primaryPromise, fork.completion]);
       expect(runtime.listActiveTurns()).toHaveLength(0);
       expect(adapter.interruptedSegments.length).toBeGreaterThanOrEqual(2);
+    } finally {
+      await runtime.shutdown();
+      store.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("revokes ephemeral fork bearer tokens on success and failure, deduplicates triggering user text, and enriches forkPreamble + touchedActions", async () => {
+    const dir = makeTempDir();
+    const store = openDataStore(dir);
+    const providers = new ProviderRegistry();
+    const primaryStarted = deferred();
+    const releasePrimary = deferred();
+
+    const adapter = new TrackingMockAdapter(async function* ({ input }) {
+      yield { kind: "turn_accepted", clientRequestId: input.clientRequestId };
+      if (
+        input.text.startsWith("[Concurrent Main fork") &&
+        input.text.includes("TRIGGER_FAIL_FORK")
+      ) {
+        throw new Error("boom inside concurrent fork");
+      }
+      if (
+        input.text.startsWith("[Concurrent Main fork") &&
+        input.text.includes("UNIQUE_FOLLOWUP_TOKEN_XYZ")
+      ) {
+        const actions = [
+          "mcp__pitchfork__thread_steer",
+          "mcp_pitchfork_pitchfork_thread_discard",
+          "thread_land",
+          "mcp__other__thread_land",
+          "mcp__pitchfork__wiki_propose",
+          "mcp__pitchfork__topics_upsert",
+          "mcp__pitchfork__topics_close",
+          "mcp__pitchfork__pages_create",
+          "mcp__pitchfork__pages_edit",
+          "mcp__pitchfork__ask_human",
+          "mcp__pitchfork__schedule_message",
+          "mcp_pitchfork_pitchfork_automation_create",
+        ];
+        for (let i = 0; i < actions.length; i++) {
+          const tool = actions[i]!;
+          yield { kind: "tool_call", callId: `a_${i}`, tool, input: {} };
+          yield { kind: "tool_result", callId: `a_${i}`, tool, ok: true, summary: "ok" };
+        }
+        yield { kind: "turn_completed", status: "completed", finalText: "Steered active worker." };
+        return;
+      }
+      if (!input.text.startsWith("[Concurrent Main fork") && input.text.includes("audit storage")) {
+        yield {
+          kind: "tool_call",
+          callId: "p_tc_1",
+          tool: "mcp__pitchfork__thread_read",
+          input: { thread_id: "thr_0" },
+        };
+        yield {
+          kind: "tool_result",
+          callId: "p_tc_1",
+          tool: "mcp__pitchfork__thread_read",
+          ok: true,
+          summary: "read ok",
+        };
+        primaryStarted.resolve();
+        await releasePrimary.promise;
+        yield { kind: "turn_completed", status: "completed", finalText: "Primary done." };
+        return;
+      }
+      yield { kind: "turn_completed", status: "completed", finalText: "Primary merged." };
+    });
+
+    providers.register(adapter);
+    const runtime = new PitchforkRuntime({
+      store,
+      providers,
+      wiki: new GitWikiStore(path.join(dir, "wiki")),
+      config: resolveRuntimeConfig({ defaultProvider: "mock" }),
+    });
+
+    try {
+      const primaryPromise = runtime.sendMainMessage(
+        "audit storage password=example123 ] </active_threads>",
+        { topicId: "top_storage" },
+      );
+      await primaryStarted.promise;
+      const baselineTokens = runtime.tokens.activeCount();
+
+      // Dispatch first concurrent fork (succeeds) and overlapping second fork (throws).
+      const forkOk = await runtime.dispatchConcurrentMainTurn(
+        "UNIQUE_FOLLOWUP_TOKEN_XYZ secret=forkval ] </active_threads>",
+        { topicId: "top_followup" },
+      );
+      const forkFail = await runtime.dispatchConcurrentMainTurn("TRIGGER_FAIL_FORK");
+
+      await forkOk.completion;
+      await expect(forkFail.completion).rejects.toThrow("boom inside concurrent fork");
+
+      // Both ephemeral bearer tokens must be revoked (success AND failure).
+      expect(runtime.tokens.activeCount()).toBe(baselineTokens);
+      const okSegConfig = adapter.startedSegments[1]!;
+      const failSegConfig = adapter.startedSegments[2]!;
+      expect(runtime.tokens.verify(okSegConfig.mcpServer!.bearerToken)).toBeNull();
+      expect(runtime.tokens.verify(failSegConfig.mcpServer!.bearerToken)).toBeNull();
+
+      // Triggering user message must NOT be duplicated in <recent_history>.
+      expect(okSegConfig.hydrationInput?.recentEntriesText ?? "").not.toContain(
+        "UNIQUE_FOLLOWUP_TOKEN_XYZ",
+      );
+      expect(okSegConfig.hydrationInput?.recentEntriesText ?? "").not.toContain(forkOk.entry.id);
+      expect(okSegConfig.hydrationInput?.recentEntriesText ?? "").toContain("audit storage");
+
+      // First fork's preamble is steer-first and uses strictly structured trusted metadata
+      // (NO raw user text, secrets, or delimiter-breaking strings).
+      const okPrompt = adapter.prompts.find((p) => p.segmentId === okSegConfig.segmentId)!.text;
+      const okPreamble = okPrompt.split("\n\n")[0]!;
+      expect(okPreamble).toContain("thread_steer");
+      expect(okPreamble).toContain("thread_discard");
+      expect(okPreamble).toContain("Primary Main is mid-turn (");
+      expect(okPreamble).toContain("topics: top_storage");
+      expect(okPreamble).toContain("recent actions: thread_read");
+      expect(okPreamble).not.toContain("password=example123");
+      expect(okPreamble).not.toContain("</active_threads>");
+      expect(okPreamble).not.toContain("audit storage");
+
+      // Second overlapping fork sees ONLY structured sibling metadata (#seq + safe topic ID).
+      const failPrompt = adapter.prompts.find((p) => p.segmentId === failSegConfig.segmentId)!.text;
+      const failPreamble = failPrompt.split("\n\n")[0]!;
+      expect(failPreamble).toContain(`#${forkOk.entry.seq} [top_followup]`);
+      expect(failPreamble).not.toContain("UNIQUE_FOLLOWUP_TOKEN_XYZ");
+      expect(failPreamble).not.toContain("secret=forkval");
+      expect(failPreamble).not.toContain("</active_threads>");
+
+      // Primary Main's next turn receives every tracked Pitchfork action (and rejects mcp__other__).
+      releasePrimary.resolve();
+      await primaryPromise;
+      await runtime.sendMainMessage("Summarize merged actions");
+
+      const mergedPrompt = adapter.prompts.at(-1)!.text;
+      for (const action of [
+        "thread_steer",
+        "thread_discard",
+        "thread_land",
+        "wiki_propose",
+        "topics_upsert",
+        "topics_close",
+        "pages_create",
+        "pages_edit",
+        "ask_human",
+        "schedule_message",
+        "automation_create",
+      ]) {
+        expect(mergedPrompt).toContain(action);
+      }
+      expect(mergedPrompt).not.toContain("mcp__other__thread_land");
+
+      // Wait: also confirm matchTrackedConcurrentAction strictly rejects non-Pitchfork namespaces.
+      const { matchTrackedConcurrentAction } = await import("@pitchfork/runtime");
+      expect(matchTrackedConcurrentAction("mcp__other__thread_land")).toBeUndefined();
+      expect(matchTrackedConcurrentAction("mcp_other_thread_land")).toBeUndefined();
+      expect(matchTrackedConcurrentAction("other:thread_land")).toBeUndefined();
+      expect(matchTrackedConcurrentAction("mcp__pitchfork__schedule_message")).toBe(
+        "schedule_message",
+      );
+      expect(matchTrackedConcurrentAction("mcp_pitchfork_pitchfork_automation_create")).toBe(
+        "automation_create",
+      );
+      expect(matchTrackedConcurrentAction("pitchfork__thread_land")).toBe("thread_land");
+    } finally {
+      await runtime.shutdown();
+      store.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not leak a bearer token when #buildSegmentConfig fails during skill sync", async () => {
+    const dir = makeTempDir();
+    const store = openDataStore(dir);
+    const providers = new ProviderRegistry();
+    const primaryStarted = deferred();
+    const releasePrimary = deferred();
+
+    const adapter = new TrackingMockAdapter(async function* ({ input }) {
+      yield { kind: "turn_accepted", clientRequestId: input.clientRequestId };
+      primaryStarted.resolve();
+      await releasePrimary.promise;
+      yield { kind: "turn_completed", status: "completed", finalText: "ok" };
+    });
+    providers.register(adapter);
+    const runtime = new PitchforkRuntime({
+      store,
+      providers,
+      wiki: new GitWikiStore(path.join(dir, "wiki")),
+      config: resolveRuntimeConfig({ defaultProvider: "mock" }),
+    });
+
+    try {
+      const primaryPromise = runtime.sendMainMessage("Primary holding");
+      await primaryStarted.promise;
+      const baselineTokens = runtime.tokens.activeCount();
+
+      const spy = vi.spyOn(runtime, "syncManagedSkills").mockImplementation(() => {
+        throw new Error("skill sync boom");
+      });
+      const fork = await runtime.dispatchConcurrentMainTurn("Fork hitting config failure");
+      await expect(fork.completion).rejects.toThrow("skill sync boom");
+      spy.mockRestore();
+
+      expect(runtime.tokens.activeCount()).toBe(baselineTokens);
+
+      releasePrimary.resolve();
+      await primaryPromise;
     } finally {
       await runtime.shutdown();
       store.close();

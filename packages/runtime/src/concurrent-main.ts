@@ -2,9 +2,49 @@ import type { ActiveSegment, LedgerEntry, LedgerStore } from "@pitchfork/core";
 
 export const MAX_PENDING_CONCURRENT_MERGES = 20;
 
+export const TRACKED_CONCURRENT_MAIN_ACTIONS = [
+  "thread_fork",
+  "thread_steer",
+  "thread_discard",
+  "thread_land",
+  "wiki_propose",
+  "topics_upsert",
+  "topics_close",
+  "pages_create",
+  "pages_edit",
+  "ask_human",
+  "schedule_message",
+  "automation_create",
+] as const;
+
+const TRACKED_CONCURRENT_ACTION_SET: ReadonlySet<string> = new Set(TRACKED_CONCURRENT_MAIN_ACTIONS);
+
+const PITCHFORK_TOOL_PREFIXES = [
+  "mcp_pitchfork_pitchfork_",
+  "mcp__pitchfork__",
+  "pitchfork__",
+] as const;
+
+const BARE_PITCHFORK_TOOL_RE = /^[a-z][a-z0-9_]*$/;
+
+const ALLOWED_PREAMBLE_TOOL_NAMES: ReadonlySet<string> = new Set([
+  ...TRACKED_CONCURRENT_MAIN_ACTIONS,
+  "thread_read",
+  "thread_list",
+  "wiki_read",
+  "wiki_tree",
+  "pages_read",
+  "ledger_read",
+  "ledger_search",
+]);
+
+const SAFE_TOPIC_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+
 export interface ConcurrentMainForkState {
   readonly turnId: string;
   readonly providerId: string;
+  readonly userSeq?: number;
+  readonly topicIds?: readonly string[];
   active?: ActiveSegment;
   interrupted: boolean;
 }
@@ -20,6 +60,59 @@ export interface PendingConcurrentMerge {
 export function trimConcurrentLine(raw: string, max: number): string {
   const compact = raw.replace(/\s+/g, " ").trim();
   return compact.length > max ? `${compact.slice(0, max - 1)}…` : compact;
+}
+
+/**
+ * Normalizes a tool name only when it is a bare Pitchfork tool name or uses a
+ * recognized Pitchfork MCP prefix. Rejects third-party namespaced tools such as
+ * `mcp__other__thread_land`.
+ */
+export function normalizePitchforkToolName(toolName: string): string | undefined {
+  const trimmed = toolName.trim();
+  for (const prefix of PITCHFORK_TOOL_PREFIXES) {
+    if (trimmed.startsWith(prefix)) {
+      const bare = trimmed.slice(prefix.length);
+      return BARE_PITCHFORK_TOOL_RE.test(bare) ? bare : undefined;
+    }
+  }
+  if (trimmed.includes("__") || trimmed.startsWith("mcp_") || trimmed.includes(":")) {
+    return undefined;
+  }
+  return BARE_PITCHFORK_TOOL_RE.test(trimmed) ? trimmed : undefined;
+}
+
+/**
+ * Matches only recognized Pitchfork mutating actions for concurrent merge summaries.
+ */
+export function matchTrackedConcurrentAction(toolName: string): string | undefined {
+  const bare = normalizePitchforkToolName(toolName);
+  if (!bare) return undefined;
+  return TRACKED_CONCURRENT_ACTION_SET.has(bare) ? bare : undefined;
+}
+
+/**
+ * Allowlists trusted Pitchfork tool names safe to surface in concurrent fork preambles.
+ */
+export function matchPreamblePitchforkTool(toolName: string): string | undefined {
+  const bare = normalizePitchforkToolName(toolName);
+  if (!bare) return undefined;
+  return ALLOWED_PREAMBLE_TOOL_NAMES.has(bare) ? bare : undefined;
+}
+
+/**
+ * Filters topic IDs to safe identifier tokens suitable for structured fork preambles.
+ */
+export function sanitizePreambleTopicIds(topicIds?: readonly string[]): string[] {
+  if (!topicIds || topicIds.length === 0) return [];
+  const safe: string[] = [];
+  for (const raw of topicIds) {
+    const trimmed = raw.trim();
+    if (SAFE_TOPIC_ID_RE.test(trimmed) && !safe.includes(trimmed)) {
+      safe.push(trimmed);
+    }
+    if (safe.length >= 4) break;
+  }
+  return safe;
 }
 
 /**

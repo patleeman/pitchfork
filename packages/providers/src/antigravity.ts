@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -430,6 +431,7 @@ export function resolveAntigravityPactHookConfig(
  */
 export function buildAntigravityPactHookScript(): string {
   return `import { spawnSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -721,6 +723,89 @@ export function assertAntigravityPactEnforceConfig(config: SegmentConfig): void 
   }
 }
 
+function assertAbsentOrPrivateDirectory(dirPath: string): boolean {
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(dirPath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw err;
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error(`Refusing unsafe non-directory or symlink path: ${dirPath}`);
+  }
+  const currentUid = typeof process.getuid === "function" ? process.getuid() : undefined;
+  if (currentUid !== undefined && stat.uid !== currentUid) {
+    throw new Error(
+      `Refusing directory owned by uid ${stat.uid} (expected ${currentUid}): ${dirPath}`,
+    );
+  }
+  return true;
+}
+
+function assertNotSymlinkFile(filePath: string): void {
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(filePath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw err;
+  }
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new Error(`Refusing unsafe non-regular file or symlink path: ${filePath}`);
+  }
+  const currentUid = typeof process.getuid === "function" ? process.getuid() : undefined;
+  if (currentUid !== undefined && stat.uid !== currentUid) {
+    throw new Error(`Refusing file owned by uid ${stat.uid} (expected ${currentUid}): ${filePath}`);
+  }
+}
+
+function removePrivateFileIfPresent(filePath: string): void {
+  assertNotSymlinkFile(filePath);
+  fs.rmSync(filePath, { force: true });
+}
+
+function writePrivateFileAtomic(filePath: string, content: string): void {
+  assertNotSymlinkFile(filePath);
+  const dir = path.dirname(filePath);
+  ensurePrivateDirectory(dir);
+  const tmpName = `.${path.basename(filePath)}.${process.pid}.${crypto.randomBytes(8).toString("hex")}.tmp`;
+  const tmpPath = path.join(dir, tmpName);
+  const flags =
+    fs.constants.O_WRONLY |
+    fs.constants.O_CREAT |
+    fs.constants.O_EXCL |
+    (typeof fs.constants.O_NOFOLLOW === "number" ? fs.constants.O_NOFOLLOW : 0);
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(tmpPath, flags, 0o600);
+    fs.writeFileSync(fd, content, "utf8");
+    fs.closeSync(fd);
+    fd = undefined;
+    // Recheck target immediately before rename so a symlink swapped in mid-write is refused.
+    assertNotSymlinkFile(filePath);
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch (closeErr) {
+        process.emitWarning(
+          `Failed to close temp Antigravity file descriptor (${tmpPath}): ${closeErr instanceof Error ? closeErr.message : String(closeErr)}`,
+        );
+      }
+    }
+    try {
+      fs.rmSync(tmpPath, { force: true });
+    } catch (rmErr) {
+      process.emitWarning(
+        `Failed to remove temp Antigravity file (${tmpPath}): ${rmErr instanceof Error ? rmErr.message : String(rmErr)}`,
+      );
+    }
+    throw err;
+  }
+}
+
 export function prepareAgyMcpPluginDir(config: SegmentConfig): string | undefined {
   const restricted = config.readOnlyReflection === true;
   assertAntigravityPactEnforceConfig(config);
@@ -736,74 +821,97 @@ export function prepareAgyMcpPluginDir(config: SegmentConfig): string | undefine
   }
 
   const safeOwner = config.ownerId.replace(/[^a-zA-Z0-9_-]/g, "_");
+  const safeSegment = config.segmentId.replace(/[^a-zA-Z0-9_-]/g, "_");
   const uidTag = typeof process.getuid === "function" ? String(process.getuid()) : "user";
   const privateBase = path.join(os.tmpdir(), `pitchfork-agy-${uidTag}`);
-  const rootDir = path.join(privateBase, `plugin-${safeOwner}`);
+  const rootDir = path.join(
+    privateBase,
+    safeSegment ? `plugin-${safeOwner}-${safeSegment}` : `plugin-${safeOwner}`,
+  );
   const pluginDir = path.join(rootDir, ".agents", "plugins", "pitchfork");
+  let createdRootDir = false;
   try {
     ensurePrivateDirectory(privateBase);
+    createdRootDir = !assertAbsentOrPrivateDirectory(rootDir);
     ensurePrivateDirectory(rootDir);
     ensurePrivateDirectory(path.join(rootDir, ".agents"));
     ensurePrivateDirectory(path.join(rootDir, ".agents", "plugins"));
     ensurePrivateDirectory(pluginDir);
-    fs.writeFileSync(
+    writePrivateFileAtomic(
       path.join(pluginDir, "plugin.json"),
       JSON.stringify({ name: "pitchfork" }, null, 2),
-      { mode: 0o600 },
     );
 
     const pactHookScriptPath = path.join(pluginDir, "pact-hook.mjs");
     const pactHookConfigPath = path.join(pluginDir, "pact-hook-config.json");
     if (pactHook) {
-      fs.writeFileSync(pactHookConfigPath, JSON.stringify(pactHook, null, 2), { mode: 0o600 });
-      fs.writeFileSync(pactHookScriptPath, buildAntigravityPactHookScript(), { mode: 0o600 });
+      writePrivateFileAtomic(pactHookConfigPath, JSON.stringify(pactHook, null, 2));
+      writePrivateFileAtomic(pactHookScriptPath, buildAntigravityPactHookScript());
     } else {
-      fs.rmSync(pactHookConfigPath, { force: true });
-      fs.rmSync(pactHookScriptPath, { force: true });
+      removePrivateFileIfPresent(pactHookConfigPath);
+      removePrivateFileIfPresent(pactHookScriptPath);
     }
 
-    fs.writeFileSync(
+    writePrivateFileAtomic(
       path.join(pluginDir, "hooks.json"),
       JSON.stringify(
         buildAntigravityHooksConfig(pactHook ? { pactHookScriptPath } : undefined),
         null,
         2,
       ),
-      { mode: 0o600 },
     );
 
     const mcpConfigPath = path.join(pluginDir, "mcp_config.json");
     if (hasMcp) {
-      fs.writeFileSync(
+      writePrivateFileAtomic(
         mcpConfigPath,
         JSON.stringify(buildAntigravityMcpConfig(config.mcpServer), null, 2),
-        { mode: 0o600 },
       );
     } else {
-      fs.rmSync(mcpConfigPath, { force: true });
+      removePrivateFileIfPresent(mcpConfigPath);
     }
 
     const rulesDir = path.join(pluginDir, "rules");
-    fs.rmSync(rulesDir, { recursive: true, force: true });
+    if (assertAbsentOrPrivateDirectory(rulesDir)) {
+      fs.rmSync(rulesDir, { recursive: true, force: true });
+    }
     if (ruleFiles.length > 0) {
-      fs.mkdirSync(rulesDir, { recursive: true, mode: 0o700 });
+      ensurePrivateDirectory(rulesDir);
       for (const file of ruleFiles) {
-        fs.writeFileSync(path.join(rulesDir, file.filename), file.content, { mode: 0o600 });
+        writePrivateFileAtomic(path.join(rulesDir, file.filename), file.content);
       }
     }
 
     if (restricted) {
-      fs.rmSync(path.join(pluginDir, "skills"), { recursive: true, force: true });
+      const skillsDir = path.join(pluginDir, "skills");
+      if (assertAbsentOrPrivateDirectory(skillsDir)) {
+        fs.rmSync(skillsDir, { recursive: true, force: true });
+      }
     } else {
+      const skillsDir = path.join(pluginDir, "skills");
+      assertAbsentOrPrivateDirectory(skillsDir);
       populateAgyPluginSkills(pluginDir, config.skillDirs, config.skills);
     }
 
     return rootDir;
   } catch (err) {
+    if (createdRootDir) {
+      try {
+        fs.rmSync(rootDir, { recursive: true, force: true });
+      } catch (cleanupErr) {
+        process.emitWarning(
+          `Failed to clean up partial Antigravity plugin directory (${rootDir}): ${cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr)}`,
+        );
+      }
+    }
+    const msg = err instanceof Error ? err.message : String(err);
     if (requireEnforce) {
       throw new Error(
-        `Failed to prepare Antigravity blood-pact enforce plugin directory (${pluginDir}): ${err instanceof Error ? err.message : String(err)}`,
+        `Failed to prepare Antigravity blood-pact enforce plugin directory (${pluginDir}): ${msg}`,
       );
+    }
+    if (msg.startsWith("Refusing ")) {
+      throw new Error(`Failed to prepare Antigravity plugin directory (${pluginDir}): ${msg}`);
     }
     return undefined;
   }
@@ -2031,36 +2139,41 @@ export class AntigravityProviderAdapter implements ProviderAdapter {
     const state = this.#segments.get(segment.segmentId);
     if (!state) return;
     state.stopped = true;
-    if (state.activeTurn) {
-      state.activeTurn.interruptPending = true;
-      state.activeTurn.superseded = true;
-      state.activeTurn = null;
-    }
-    const signal = intent === "interrupt" ? "SIGINT" : "SIGTERM";
-    for (const retiring of state.retiringManaged) {
-      retiring.endStdin();
-      retiring.kill(signal);
-    }
-    state.retiringManaged.clear();
-    const managedToReap = state.activeManaged ?? state.lastManaged;
-    if (managedToReap) {
-      managedToReap.endStdin();
-      managedToReap.kill(signal);
-      state.activeManaged = null;
-      state.lastManaged = null;
-    }
-    state.activeQueue?.close();
-    state.activeQueue = null;
-    this.#segments.delete(segment.segmentId);
-    if (state.pluginRoot) {
-      const stillInUse = [...this.#segments.values()].some(
-        (other) => other.pluginRoot === state.pluginRoot,
-      );
-      if (!stillInUse) {
-        try {
-          fs.rmSync(state.pluginRoot, { recursive: true, force: true });
-        } catch {
-          // ignore cleanup errors
+    try {
+      if (state.activeTurn) {
+        state.activeTurn.interruptPending = true;
+        state.activeTurn.superseded = true;
+        state.activeTurn = null;
+      }
+      const signal = intent === "interrupt" ? "SIGINT" : "SIGTERM";
+      for (const retiring of state.retiringManaged) {
+        retiring.endStdin();
+        retiring.kill(signal);
+      }
+      state.retiringManaged.clear();
+      const managedToReap = state.activeManaged ?? state.lastManaged;
+      if (managedToReap) {
+        managedToReap.endStdin();
+        managedToReap.kill(signal);
+        state.activeManaged = null;
+        state.lastManaged = null;
+      }
+      state.activeQueue?.close();
+      state.activeQueue = null;
+    } finally {
+      this.#segments.delete(segment.segmentId);
+      if (state.pluginRoot) {
+        const stillInUse = [...this.#segments.values()].some(
+          (other) => other.pluginRoot === state.pluginRoot,
+        );
+        if (!stillInUse) {
+          try {
+            fs.rmSync(state.pluginRoot, { recursive: true, force: true });
+          } catch (cleanupErr) {
+            process.emitWarning(
+              `Failed to remove Antigravity plugin directory (${state.pluginRoot}): ${cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr)}`,
+            );
+          }
         }
       }
     }

@@ -217,9 +217,10 @@ describe("Runtime active-turn topicIds attribution", () => {
       yield { kind: "turn_accepted", clientRequestId: input.clientRequestId };
       yield { kind: "text_delta", text: "Streaming..." };
       await new Promise<void>((resolve) => {
-        if (input.text.includes("PRIMARY_A")) gatesByText.set("PRIMARY_A", resolve);
-        else if (input.text.includes("FORK_B")) gatesByText.set("FORK_B", resolve);
-        else if (input.text.includes("FORK_C")) gatesByText.set("FORK_C", resolve);
+        const trimmed = input.text.trimEnd();
+        if (trimmed.endsWith("FORK_B")) gatesByText.set("FORK_B", resolve);
+        else if (trimmed.endsWith("FORK_C")) gatesByText.set("FORK_C", resolve);
+        else if (trimmed.endsWith("PRIMARY_A")) gatesByText.set("PRIMARY_A", resolve);
         else resolve();
       });
       yield { kind: "turn_completed", status: "completed", finalText: "Done." };
@@ -337,9 +338,9 @@ describe("Runtime active-turn topicIds attribution", () => {
       yield { kind: "turn_accepted", clientRequestId: input.clientRequestId };
       yield { kind: "text_delta", text: "Streaming..." };
       await new Promise<void>((resolve) => {
-        if (input.text.includes("OLD_PRIMARY")) gatesByText.set("OLD_PRIMARY", resolve);
-        else if (input.text.includes("FORK_SLOW")) gatesByText.set("FORK_SLOW", resolve);
+        if (input.text.includes("FORK_SLOW")) gatesByText.set("FORK_SLOW", resolve);
         else if (input.text.includes("NEW_HIDDEN")) gatesByText.set("NEW_HIDDEN", resolve);
+        else if (input.text.includes("OLD_PRIMARY")) gatesByText.set("OLD_PRIMARY", resolve);
         else resolve();
       });
       yield { kind: "turn_completed", status: "completed", finalText: "Done." };

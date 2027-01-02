@@ -88,6 +88,9 @@ import { isValidWikiPath, normalizeWikiPath } from "@pitchfork/wiki";
 import {
   type ConcurrentMainForkState,
   ConcurrentMainTracker,
+  matchPreamblePitchforkTool,
+  matchTrackedConcurrentAction,
+  sanitizePreambleTopicIds,
   trimConcurrentLine,
 } from "./concurrent-main.js";
 import type { PitchforkRuntimeConfig } from "./config.js";
@@ -2213,14 +2216,65 @@ export class PitchforkRuntime {
       ...(forkTopicIds !== undefined ? { topicIds: forkTopicIds } : {}),
     });
     const turnMeta = this.#turnEventMeta(activeTurn);
+    const primaryTurn = Array.from(this.#activeTurns.values()).find(
+      (t) => t.ownerId === "main" && !t.concurrentFork,
+    );
+    let primaryLine: string | undefined;
+    if (primaryTurn) {
+      const details: string[] = [];
+      if (primaryTurn.replyToEntryId && isEntryId(primaryTurn.replyToEntryId)) {
+        const triggerEntry = this.store.ledger.getEntryById(primaryTurn.replyToEntryId);
+        if (triggerEntry) {
+          details.push(`ledger #${triggerEntry.seq}`);
+        }
+      }
+      const primaryTopics = sanitizePreambleTopicIds(primaryTurn.topicIds);
+      if (primaryTopics.length > 0) {
+        details.push(`topics: ${primaryTopics.join(", ")}`);
+      }
+      const recentActions: string[] = [];
+      for (const toolEntry of Array.from(primaryTurn.tools.values()).reverse()) {
+        const safeTool = matchPreamblePitchforkTool(toolEntry.tool);
+        if (safeTool && !recentActions.includes(safeTool)) {
+          recentActions.push(safeTool);
+        }
+        if (recentActions.length >= 4) break;
+      }
+      recentActions.reverse();
+      if (recentActions.length > 0) {
+        details.push(`recent actions: ${recentActions.join(", ")}`);
+      }
+      primaryLine =
+        details.length > 0
+          ? `Primary Main is mid-turn (${details.join("; ")}).`
+          : "Primary Main is mid-turn on an earlier message.";
+    }
+    const siblingForks = this.#concurrentMain
+      .getActiveForks()
+      .filter((f) => f.turnId !== activeTurn.turnId);
+    const siblingLine =
+      siblingForks.length > 0
+        ? ` Other active concurrent fork(s): ${siblingForks
+            .slice(0, 3)
+            .map((f) => {
+              const label = f.userSeq !== undefined ? `#${f.userSeq}` : f.turnId;
+              const safeTopics = sanitizePreambleTopicIds(f.topicIds);
+              return safeTopics.length > 0 ? `${label} [${safeTopics.join(", ")}]` : label;
+            })
+            .join("; ")}.`
+        : "";
+    const statusClause = `${primaryLine ?? "Primary Main is currently mid-turn on an earlier message."}${siblingLine}`;
+
     const forkState: ConcurrentMainForkState = {
       turnId: activeTurn.turnId,
       providerId,
+      userSeq: humanEntry.seq,
+      ...(forkTopicIds !== undefined ? { topicIds: sanitizePreambleTopicIds(forkTopicIds) } : {}),
       interrupted: false,
     };
     this.#concurrentMain.registerFork(activeTurn.turnId, forkState);
 
-    const forkPreamble = `[Concurrent Main fork at ledger #${humanEntry.seq}: Primary Main is currently mid-turn on an earlier message. Respond directly to the user right now, clarify if needed, or fork workers via thread_fork. Your reply and actions are recorded on Main's ledger and will automatically merge back into Primary Main's next turn.]`;
+    const forkPreamble = `[Concurrent Main fork at ledger #${humanEntry.seq}: ${statusClause} Check <active_threads> first: if this follow-up modifies or redirects in-flight work, prefer thread_steer or thread_discard instead of spawning duplicate workers with thread_fork. Respond directly, clarify if needed, or fork only for independent new work. Your reply and actions are recorded on Main's ledger and will automatically merge back into Primary Main's next turn.]`;
     const quotePrefix =
       quotedText !== undefined
         ? replyToEntryId !== undefined
@@ -2301,6 +2355,7 @@ export class PitchforkRuntime {
     let traceLogPath: string | undefined;
     let adapter: ReturnType<ProviderRegistry["get"]> | undefined;
     let activeSegment: ActiveSegment | undefined;
+    let ephemeralBearerToken: string | undefined;
     const toolCollector = new CompactToolCallCollector();
     const touchedActions = new Set<string>();
     const pendingToolNames = new Map<string, string>();
@@ -2335,11 +2390,14 @@ export class PitchforkRuntime {
       adapter = this.providers.get(providerId);
       const config = await this.#buildSegmentConfig("main", ephemeralSegmentId, {
         providerId,
-        upToSeq: humanEntry.seq,
+        upToSeq: humanEntry.seq - 1,
         triggerEntryId: humanEntry.id,
         ...(model !== undefined ? { model } : {}),
         ...(options !== undefined ? { options } : {}),
       });
+      if (config.mcpServer?.bearerToken) {
+        ephemeralBearerToken = config.mcpServer.bearerToken;
+      }
       if (forkState.interrupted || this.#shuttingDown) {
         terminalStatus = "interrupted";
       } else {
@@ -2429,8 +2487,11 @@ export class PitchforkRuntime {
               case "tool_result": {
                 toolCollector.recordResult(event.callId, event.tool, event.ok, event.summary);
                 const toolName = pendingToolNames.get(event.callId) ?? event.tool;
-                if (event.ok && toolName.endsWith("thread_fork")) {
-                  touchedActions.add("thread_fork");
+                if (event.ok) {
+                  const trackedAction = matchTrackedConcurrentAction(toolName);
+                  if (trackedAction) {
+                    touchedActions.add(trackedAction);
+                  }
                 }
                 this.#recordActiveTurnToolResult(
                   activeTurn,
@@ -2593,18 +2654,27 @@ export class PitchforkRuntime {
       throw err;
     } finally {
       this.#concurrentMain.unregisterFork(activeTurn.turnId);
-      if (adapter && activeSegment) {
-        try {
-          await this.#stopSegmentBounded(
-            forkState.providerId,
-            activeSegment,
-            forkState.interrupted ? "interrupt" : "release",
-          );
-        } catch {
-          // best-effort cleanup of ephemeral fork segment
+      try {
+        if (adapter && activeSegment) {
+          try {
+            await this.#stopSegmentBounded(
+              forkState.providerId,
+              activeSegment,
+              forkState.interrupted ? "interrupt" : "release",
+            );
+          } catch (stopErr) {
+            console.warn(
+              `[runtime] Failed to stop ephemeral concurrent fork segment (${ephemeralSegmentId}):`,
+              stopErr instanceof Error ? stopErr.message : String(stopErr),
+            );
+          }
         }
+      } finally {
+        if (ephemeralBearerToken) {
+          this.tokens.revokeToken(ephemeralBearerToken);
+        }
+        this.#endActiveTurn(activeTurn, terminalStatus, terminalError);
       }
-      this.#endActiveTurn(activeTurn, terminalStatus, terminalError);
     }
   }
 
@@ -8670,14 +8740,6 @@ export class PitchforkRuntime {
       ...(thread ? { parentId: thread.parentId, origin: thread.origin } : {}),
     });
     if (restricted) this.#requireToolFreeProvider(opts.providerId);
-    const bearerToken = restricted
-      ? ""
-      : this.tokens.issue({
-          ownerId,
-          role,
-          ownedWikiScopes,
-          ...(opts.triggerEntryId ? { triggerEntryId: opts.triggerEntryId } : {}),
-        });
     const hydrationInput = buildSegmentHydrationInput({
       ledger: this.store.ledger,
       threadLogs: this.store.threadLogs,
@@ -8703,6 +8765,17 @@ export class PitchforkRuntime {
       ...(opts.model !== undefined ? { model: opts.model } : {}),
       ...(Object.keys(combinedEnv).length > 0 ? { envVars: combinedEnv } : {}),
     };
+
+    // Issue bearer tokens only after all fallible hydration and skill-sync steps succeed
+    // so a failure in #buildSegmentConfig never leaks an unrevoked token in memory.
+    const bearerToken = restricted
+      ? ""
+      : this.tokens.issue({
+          ownerId,
+          role,
+          ownedWikiScopes,
+          ...(opts.triggerEntryId ? { triggerEntryId: opts.triggerEntryId } : {}),
+        });
 
     return {
       ownerId,

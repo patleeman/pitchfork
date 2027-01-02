@@ -275,7 +275,10 @@ describe("EA Desktop 1-line seams & state helpers", () => {
     expect(leftRailSource).toContain(">Library</span>");
     expect(leftRailSource).toContain(">Wiki</span>");
     expect(leftRailSource).toContain(">Settings</span>");
-    expect(leftRailSource).toContain("openSettings()");
+    expect(leftRailSource).toContain(
+      'openSettings(providerUpdateCount > 0 ? "providers" : undefined)',
+    );
+    expect(leftRailSource).toContain("data-provider-update-dot");
     expect(leftRailSource).not.toContain('data-nav-item="inbox"');
     expect(leftRailSource).not.toContain('data-nav-item="delegated"');
     expect(leftRailSource).not.toMatch(/\bborder-l-\[?\d/);
@@ -325,10 +328,13 @@ describe("EA Desktop 1-line seams & state helpers", () => {
     const footerIdx = leftRailSource.indexOf("data-rail-footer");
     const footerSlice = leftRailSource.slice(footerIdx);
     const switcherIdx = footerSlice.indexOf("<ServerSwitcherPopover />");
-    const settingsIdx = footerSlice.indexOf("openSettings()");
+    const settingsIdx = footerSlice.indexOf(
+      'openSettings(providerUpdateCount > 0 ? "providers" : undefined)',
+    );
     const themeIdx = footerSlice.indexOf("<ThemePopoverTrigger />");
     expect(footerIdx).toBeGreaterThan(-1);
     expect(switcherIdx).toBeGreaterThan(-1);
+    expect(settingsIdx).toBeGreaterThan(-1);
     expect(switcherIdx).toBeLessThan(settingsIdx);
     expect(settingsIdx).toBeLessThan(themeIdx);
     expect(footerSlice.match(/border-t border-border-seam/g)).toHaveLength(1);
