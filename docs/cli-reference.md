@@ -4,13 +4,13 @@ This page lists every command `fk` accepts. Run `fk --help` to see
 the same list in your terminal. The daemon runs in the background
 as `fkd`, and remote hosts run `fk-runner`. See
 [Configuration](configuration.md) for settings and
-[CLI and `fk-rex` Terminal Client](cli-and-tui.md) for the
+[Terminal UI (`fk`) and CLI](cli-and-tui.md) for the
 interactive client.
 
 ## Launch the terminal client
 
-With no subcommand, `fk` launches the Rust `fk-rex` client and
-auto-starts `fkd` when needed.
+With no subcommand, `fk` launches the Terminal UI (backed by the Rust
+`fk-rex` binary) and auto-starts `fkd` when needed.
 
 ```sh
 fk [--data-dir <dir>] [--url <url>] [--token <tok>] [--theme <dark|light>] [--demo]
@@ -18,8 +18,8 @@ fk tui
 fk rex [doctor | bench ...]
 ```
 
-`fk tui` is an alias for launching `fk-rex`. `--demo` opens sample data. `--theme` sets dark or light mode.
-`fk rex doctor` checks the client setup. `fk rex bench` runs a
+`fk tui` is an alias for launching the Terminal UI. `--demo` opens sample data. `--theme` sets dark or light mode.
+`fk rex doctor` checks the terminal setup. `fk rex bench` runs a
 scale benchmark, for example
 `fk rex bench --entries 5000 --projects 200`.
 
@@ -48,7 +48,7 @@ fk --mode rpc [--data-dir <dir>] [--url <url>] [--embedded]
 ```
 
 `--embedded` is only supported with `--mode rpc` or `-p`. Omit it
-to connect `fk-rex` to a shared `fkd`.
+to connect the Terminal UI to a shared `fkd`.
 
 ## Manage the daemon
 

@@ -826,63 +826,115 @@ body.pf-shell {
   color: var(--pf-accent-text);
 }
 
-/* Framed 3-Beat Walkthrough Stage (obsidian charcoal rising over sunlit field) */
+/* Separated Walkthrough Guide Card (light paper) + Standalone App Window (obsidian) */
 .pf-tour {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
   scroll-margin-top: 78px;
-  overflow: hidden;
-  border: 1px solid rgba(20, 21, 24, 0.26);
-  border-radius: 14px;
-  background: var(--pf-obsidian);
-  color: var(--pf-obsidian-ink);
-  box-shadow:
-    0 28px 64px -26px rgba(17, 18, 21, 0.52),
-    0 1px 0 rgba(255, 255, 255, 0.08) inset;
 }
 
-.pf-tour__topbar {
+.pf-tour__card {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid var(--pf-border-strong);
+  border-radius: 12px;
+  background: var(--pf-paper);
+  color: var(--pf-ink);
+  box-shadow: 0 12px 32px -18px rgba(17, 18, 21, 0.24);
+}
+
+/* Unified light control bar: 3 chapter tabs left + Play demo & Open full screen right */
+.pf-tour__bar {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: stretch;
   justify-content: space-between;
-  gap: 0.6rem 1rem;
-  padding: 0.5rem 1rem;
-  border-bottom: 1px solid var(--pf-obsidian-border);
-  background: var(--pf-obsidian-surface);
+  gap: 0 0.75rem;
+  min-height: 50px;
+  padding: 0 0.75rem 0 0;
+  border-bottom: 1px solid var(--pf-border);
+  background: var(--pf-stone);
 }
 
-.pf-tour__status {
+.pf-tour__chapters {
   display: flex;
-  align-items: center;
-  gap: 0.65rem;
-  font-family: var(--pf-font-mono);
-  font-size: 0.76rem;
-  font-variant-numeric: tabular-nums;
-  color: var(--pf-obsidian-body);
-  white-space: nowrap;
+  align-items: stretch;
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
-.pf-tour__status strong {
-  color: var(--pf-obsidian-ink);
+.pf-tour__chapter {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  min-height: 50px;
+  padding: 0 0.95rem;
+  border: 0;
+  border-right: 1px solid var(--pf-border);
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--pf-muted);
+  font-family: inherit;
+  font-size: 0.85rem;
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color 140ms ease,
+    background-color 140ms ease,
+    border-color 140ms ease;
+}
+
+.pf-tour__chapter:hover {
+  color: var(--pf-ink);
+  background: rgba(17, 18, 21, 0.03);
+}
+
+.pf-tour__chapter[aria-selected="true"] {
+  border-bottom-color: var(--pf-accent);
+  background: var(--pf-paper);
+  color: var(--pf-ink);
   font-weight: 600;
 }
 
-.pf-tour__controls {
+.pf-tour__num {
+  flex-shrink: 0;
+  font-family: var(--pf-font-mono);
+  font-size: 0.74rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--pf-accent-text);
+}
+
+.pf-tour__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pf-tour__actions {
   display: flex;
   align-items: center;
   gap: 0.5rem;
+  flex-shrink: 0;
+  padding: 0.35rem 0;
 }
 
 .pf-tour__nav-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 0.35rem;
-  min-height: 44px;
-  padding: 0 0.9rem;
-  border: 1px solid var(--pf-obsidian-border-strong);
+  gap: 0.4rem;
+  min-height: 36px;
+  padding: 0 0.85rem;
+  border: 1px solid var(--pf-border-strong);
   border-radius: 6px;
-  background: var(--pf-obsidian-raised);
-  color: var(--pf-obsidian-ink);
+  background: var(--pf-paper);
+  color: var(--pf-ink);
   font-family: inherit;
   font-size: 0.82rem;
   font-weight: 500;
@@ -894,8 +946,8 @@ body.pf-shell {
 }
 
 .pf-tour__nav-btn:hover:not(:disabled) {
-  border-color: rgba(255, 255, 255, 0.34);
-  background: #2b2f38;
+  border-color: var(--pf-muted);
+  background: var(--pf-stone);
 }
 
 .pf-tour__nav-btn:disabled {
@@ -913,18 +965,6 @@ body.pf-shell {
 .pf-tour__nav-btn--play:hover:not(:disabled) {
   border-color: var(--pf-accent-hover);
   background: var(--pf-accent-hover);
-}
-
-.pf-tour__nav-btn--next {
-  border-color: var(--pf-obsidian-border-strong);
-  background: var(--pf-obsidian-raised);
-  color: var(--pf-obsidian-ink);
-  font-weight: 500;
-}
-
-.pf-tour__nav-btn--next:hover:not(:disabled) {
-  border-color: rgba(255, 255, 255, 0.34);
-  background: #2b2f38;
 }
 
 .pf-tour__play-icons {
@@ -950,144 +990,105 @@ body.pf-shell {
 }
 
 .pf-tour__nav-btn--play[data-state="playing"] {
-  border-color: var(--pf-accent-line-dark);
-  background: var(--pf-accent-tint-dark);
-  color: var(--pf-accent-text-dark);
+  border-color: var(--pf-accent);
+  background: var(--pf-accent-tint);
+  color: var(--pf-accent-text);
 }
 
 .pf-tour__nav-btn--play[data-state="playing"]:hover:not(:disabled) {
-  border-color: var(--pf-accent-text-dark);
-  background: rgba(242, 121, 85, 0.22);
-}
-
-/* 3 chapter buttons */
-.pf-tour__chapters {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  border-bottom: 1px solid var(--pf-obsidian-border);
-  background: #14161a;
-}
-
-.pf-tour__chapter {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-  min-width: 0;
-  min-height: 44px;
-  padding: 0.45rem 1rem;
-  border: 0;
-  border-right: 1px solid var(--pf-obsidian-border);
-  border-bottom: 2px solid transparent;
-  background: transparent;
-  color: var(--pf-obsidian-muted);
-  font-family: inherit;
-  font-size: 0.86rem;
-  font-weight: 500;
-  text-align: left;
-  cursor: pointer;
-  transition:
-    color 140ms ease,
-    background-color 140ms ease,
-    border-color 140ms ease;
-}
-
-.pf-tour__chapter:last-child {
-  border-right: 0;
-}
-
-.pf-tour__chapter:hover {
-  color: var(--pf-obsidian-ink);
-  background: rgba(255, 255, 255, 0.03);
-}
-
-.pf-tour__chapter[aria-selected="true"] {
-  border-bottom-color: var(--pf-accent-text-dark);
-  background: rgba(242, 121, 85, 0.07);
-  color: var(--pf-obsidian-ink);
-  font-weight: 600;
-}
-
-.pf-tour__num {
-  flex-shrink: 0;
-  font-family: var(--pf-font-mono);
-  font-size: 0.75rem;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  color: var(--pf-accent-text-dark);
-}
-
-.pf-tour__label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* Highlighted "Watch this" teaching strip */
-.pf-tour__watch {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem 1.25rem;
-  padding: 0.65rem 1rem;
-  border-bottom: 1px solid var(--pf-obsidian-border);
-  background: #1c1f25;
-}
-
-.pf-tour__watch-copy {
-  min-width: 0;
-  flex: 1 1 24rem;
-}
-
-.pf-tour__watch-kicker {
-  display: inline-block;
-  margin-bottom: 0.15rem;
-  color: var(--pf-accent-text-dark);
-  font-family: var(--pf-font-mono);
-  font-size: 0.72rem;
-  font-weight: 600;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
-}
-
-.pf-tour__watch-title {
-  color: var(--pf-obsidian-ink);
-  font-size: 0.96rem;
-  font-weight: 600;
-  margin-bottom: 0.18rem;
-}
-
-.pf-tour__watch-desc {
-  color: var(--pf-obsidian-body);
-  font-size: 0.88rem;
-  line-height: 1.46;
-  max-width: 72ch;
+  border-color: var(--pf-accent-hover);
+  background: rgba(180, 59, 25, 0.14);
 }
 
 .pf-tour__full-link {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
-  align-self: center;
-  min-height: 44px;
-  padding: 0 0.85rem;
-  border: 1px solid var(--pf-obsidian-border-strong);
+  gap: 0.3rem;
+  min-height: 36px;
+  padding: 0 0.65rem;
+  border: 1px solid transparent;
   border-radius: 6px;
-  background: var(--pf-obsidian-surface);
-  color: var(--pf-obsidian-body);
-  font-size: 0.82rem;
+  background: transparent;
+  color: var(--pf-muted);
+  font-size: 0.8rem;
   font-weight: 500;
   text-decoration: none;
   white-space: nowrap;
   transition:
     color 140ms ease,
-    border-color 140ms ease;
+    border-color 140ms ease,
+    background-color 140ms ease;
 }
 
 .pf-tour__full-link:hover {
-  border-color: var(--pf-accent-line-dark);
-  color: var(--pf-obsidian-ink);
+  border-color: var(--pf-border-strong);
+  background: var(--pf-paper);
+  color: var(--pf-ink);
+}
+
+/* Comfortable plain-English narration band inside the light website guide card */
+.pf-tour__guide {
+  padding: 0.65rem 1.05rem;
+  background: var(--pf-paper);
+}
+
+.pf-tour__guide-lead {
+  margin: 0 0 0.14rem;
+  max-width: 900px;
+  color: var(--pf-ink);
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.pf-tour__guide-text {
+  margin: 0;
+  max-width: 900px;
+  color: var(--pf-body);
+  font-size: 0.855rem;
+  line-height: 1.48;
+}
+
+.pf-tour__guide-text strong {
+  color: var(--pf-ink);
+  font-weight: 600;
+}
+
+.pf-tour__mobile-cue {
+  display: none;
+}
+
+/* Subtle 2px vermilion hairline progress cue along bottom edge of the light guide card */
+.pf-tour__progress {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 2px;
+  pointer-events: none;
+}
+
+.pf-tour__progress-fill {
+  width: 100%;
+  height: 100%;
+  background: var(--pf-accent);
+  opacity: 0;
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition:
+    transform 180ms linear,
+    opacity 160ms ease;
+}
+
+/* Standalone dark Pitchfork Desktop app window */
+.pf-tour__window {
+  overflow: hidden;
+  border: 1px solid rgba(20, 21, 24, 0.28);
+  border-radius: 12px;
+  background: var(--pf-obsidian);
+  box-shadow:
+    0 28px 64px -26px rgba(17, 18, 21, 0.56),
+    0 1px 0 rgba(255, 255, 255, 0.08) inset;
 }
 
 /* Desktop live iframe vs. Mobile screenshot viewport */
@@ -1098,7 +1099,7 @@ body.pf-shell {
 .pf-tour__iframe-wrap iframe {
   display: block;
   width: 100%;
-  height: clamp(520px, 66vh, 636px);
+  height: clamp(600px, 70vh, 670px);
   border: 0;
   background: var(--pf-obsidian);
 }
@@ -1580,30 +1581,6 @@ body.pf-shell {
  * Section 5: 6-Way Comparison (Desktop Table + Mobile Stacked Cards)
  * ========================================================================= */
 
-.pf-compare-legend {
-  margin: -1.6rem auto 1rem;
-  color: var(--pf-muted);
-  font-size: 0.84rem;
-  font-weight: 500;
-  text-align: center;
-}
-
-.pf-compare-legend > span {
-  white-space: nowrap;
-}
-
-.pf-status__mark--yes {
-  color: var(--pf-accent-text);
-}
-
-.pf-status__mark--partial {
-  color: #595e66;
-}
-
-.pf-status__mark--no {
-  color: #70757e;
-}
-
 .pf-compare-table-wrap {
   overflow-x: auto;
   border: 1px solid var(--pf-border-strong);
@@ -1614,17 +1591,17 @@ body.pf-shell {
 .pf-compare-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.9rem;
+  font-size: 0.88rem;
   font-variant-numeric: tabular-nums;
 }
 
 .pf-compare-table th,
 .pf-compare-table td {
-  padding: 0.95rem 0.95rem;
+  padding: 0.9rem 0.78rem;
   border-bottom: 1px solid var(--pf-border);
   text-align: left;
-  vertical-align: top;
-  line-height: 1.4;
+  vertical-align: middle;
+  line-height: 1.35;
 }
 
 .pf-compare-table tbody tr:last-child th,
@@ -1635,7 +1612,7 @@ body.pf-shell {
 .pf-compare-table thead th {
   background: var(--pf-paper);
   color: var(--pf-ink);
-  font-size: 0.84rem;
+  font-size: 0.82rem;
   font-weight: 600;
   white-space: nowrap;
   border-bottom: 1px solid var(--pf-border-strong);
@@ -1647,15 +1624,10 @@ body.pf-shell {
   border-top: 2px solid var(--pf-accent);
 }
 
-.pf-compare-table thead th.is-symbol,
-.pf-compare-table td.is-symbol {
-  text-align: center;
-}
-
 .pf-compare-table tbody th {
   color: var(--pf-ink);
   font-weight: 600;
-  width: 24%;
+  width: 19%;
 }
 
 .pf-compare-table td.is-pitchfork {
@@ -1665,19 +1637,19 @@ body.pf-shell {
   white-space: nowrap;
 }
 
+.pf-compare-table td.is-competitor {
+  color: var(--pf-muted);
+  font-size: 0.84rem;
+}
+
+.pf-compare-table td.is-none {
+  color: #70757e;
+}
+
 .pf-status {
   display: inline-flex;
   align-items: baseline;
   gap: 0.35rem;
-}
-
-.pf-status--symbol {
-  justify-content: center;
-  min-width: 1.25rem;
-}
-
-.pf-status--symbol .pf-status__mark {
-  font-size: 1rem;
 }
 
 .pf-status__mark {
@@ -1691,15 +1663,13 @@ body.pf-shell {
   color: var(--pf-accent-text);
 }
 
-.pf-status--partial .pf-status__mark {
-  color: #595e66;
-}
-
-.pf-status--no {
+.pf-status--partial {
   color: var(--pf-muted);
+  font-weight: 400;
 }
 
-.pf-status--no .pf-status__mark {
+.pf-status--no .pf-status__mark,
+.pf-compare-table td.is-none .pf-status__mark {
   color: #70757e;
 }
 
@@ -1999,22 +1969,33 @@ body.pf-shell {
  * ========================================================================= */
 
 @media (max-width: 1023px), (pointer: coarse) {
+  .pf-tour__bar {
+    padding-right: 0;
+  }
+
+  .pf-tour__chapters {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    width: 100%;
+  }
+
+  .pf-tour__chapter {
+    min-height: 44px;
+    padding: 0.5rem 0.8rem;
+  }
+
+  .pf-tour__chapter:last-child {
+    border-right: 0;
+  }
+
   .pf-tour__iframe-wrap,
-  .pf-tour__full-link,
-  .pf-tour__nav-btn--play {
+  .pf-tour__actions,
+  .pf-tour__desktop-cue {
     display: none;
   }
 
-  .pf-tour__nav-btn--next {
-    border-color: var(--pf-accent);
-    background: var(--pf-accent);
-    color: var(--pf-accent-ink);
-    font-weight: 600;
-  }
-
-  .pf-tour__nav-btn--next:hover:not(:disabled) {
-    border-color: var(--pf-accent-hover);
-    background: var(--pf-accent-hover);
+  .pf-tour__mobile-cue {
+    display: block;
   }
 
   .pf-tour__mobile-shots {
@@ -2050,22 +2031,6 @@ body.pf-shell {
 
   .pf-compare-cards {
     display: flex;
-  }
-
-  .pf-compare-card__grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0 1rem;
-  }
-
-  .pf-compare-card__grid .pf-compare-card__row {
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 0.4rem;
-    font-size: 0.84rem;
-  }
-
-  .pf-compare-card__grid .pf-compare-card__row:nth-last-child(2):nth-child(odd) {
-    border-bottom: 0;
   }
 
   .pf-bento-top {
@@ -2127,12 +2092,21 @@ body.pf-shell {
   }
 
   .pf-tour__chapter {
+    min-height: 44px;
     border-right: 0;
-    border-bottom: 1px solid var(--pf-obsidian-border);
+    border-bottom: 1px solid var(--pf-border);
+  }
+
+  .pf-tour__chapter:last-child {
+    border-bottom: 0;
   }
 
   .pf-tour__chapter[aria-selected="true"] {
-    border-bottom-color: var(--pf-accent-text-dark);
+    border-bottom-color: var(--pf-accent);
+  }
+
+  .pf-tour__guide {
+    padding: 0.65rem 0.85rem;
   }
 
   .pf-pullout {
@@ -2188,36 +2162,14 @@ body.pf-shell {
 }
 
 @media (max-width: 560px) {
-  .pf-tour__topbar {
-    padding: 0.75rem 0.85rem;
-  }
-
-  .pf-tour__controls {
-    width: 100%;
-    justify-content: space-between;
-  }
-
-  .pf-tour__nav-btn {
-    flex: 1 1 0;
-  }
-
   .pf-compare-card__row {
-    grid-template-columns: 1fr;
-    gap: 0.15rem;
-  }
-
-  .pf-compare-card__grid .pf-compare-card__row {
     grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 0.35rem;
-  }
-
-  .pf-compare-card__grid dd {
-    text-align: right;
+    align-items: baseline;
+    gap: 0.75rem;
   }
 
   .pf-compare-card dd {
-    text-align: left;
+    text-align: right;
   }
 
   .pf-pullout__left {

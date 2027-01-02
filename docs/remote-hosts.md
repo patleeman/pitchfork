@@ -96,7 +96,7 @@ revision under review; a runner result alone is not merge proof. See
 
 - **Daemon host:** runs `fkd`, holds the Ledger, Wiki, and settings.
   Check with `fk daemon status` and `fk daemon logs`.
-- **Client:** Desktop, `fk-rex`, or Mobile. It holds no state of its
+- **Client:** Desktop, Terminal UI (`fk`), or Mobile. It holds no state of its
   own; reloading it preserves drafts because state stays on `fkd`.
 - **Runner host:** executes `fk host exec` and `fk host sync` work.
   List connected hosts with `fk host list`.

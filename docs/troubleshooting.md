@@ -16,7 +16,7 @@ fk ext doctor
 `fk daemon status` shows service state, data directory, log and
 socket paths, and the daemon record. `fk ext doctor` lists
 extensions and reports issues. `fk rex doctor` runs diagnostics
-for the Rex client. See [Operations](operations.md) for the daemon
+for the Terminal UI (`fk`). See [Operations](operations.md) for the daemon
 lifecycle and [CLI and TUI](cli-and-tui.md) for client commands.
 
 ## Common errors and fixes

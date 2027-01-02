@@ -71,7 +71,7 @@ export const INITIAL_TOUR_STATE: TourPlayerState = {
   beat: "tour-fork",
   status: "idle",
   stepIndex: 0,
-  stepLabel: "3 agents working in parallel · click Play to replay live",
+  stepLabel: "Three agents running in the sidebar — click one to see its work, or hit Play demo.",
   typingText: "",
   typingTarget: "",
   activeWorkers: 3,
@@ -127,9 +127,9 @@ function makeWorkerRecord(
 }
 
 export const BEAT_DURATION_MS: Record<TourScenario, number> = {
-  "tour-fork": 15200,
-  "tour-wiki": 6500,
-  "tour-monologue": 6500,
+  "tour-fork": 32500,
+  "tour-wiki": 14000,
+  "tour-monologue": 15000,
 };
 
 export function buildBeatSteps(beat: TourScenario): TourStep[] {
@@ -137,9 +137,9 @@ export function buildBeatSteps(beat: TourScenario): TourStep[] {
     return [
       {
         atMs: 0,
-        label: "Typing rule extraction prompt…",
+        label: "Asking Pitchfork to save the billing rules…",
         activeWorkers: 0,
-        typePrompt: { text: TOUR_BEAT2_PROMPT, durationMs: 950 },
+        typePrompt: { text: TOUR_BEAT2_PROMPT, durationMs: 1500 },
         run: (ctx) => {
           ctx.ui.closeBench();
           ctx.ui.showMainChat();
@@ -170,8 +170,8 @@ export function buildBeatSteps(beat: TourScenario): TourStep[] {
         },
       },
       {
-        atMs: 1100,
-        label: "Main extracts durable rule…",
+        atMs: 1750,
+        label: "Saving the rules to a Markdown page…",
         activeWorkers: 0,
         run: (ctx) => {
           ctx.backend.pushLedgerEntry({
@@ -194,13 +194,13 @@ export function buildBeatSteps(beat: TourScenario): TourStep[] {
             role: "assistant",
             provider: TOUR_PROVIDER,
             model: TOUR_MODEL,
-            text: "I'll update the Wiki with the new checkout doctrine.",
+            text: "Saved those billing rules to **Checkout Pricing Doctrine** so future agents follow them automatically.",
           });
         },
       },
       {
-        atMs: 2400,
-        label: "Committing rule to Wiki…",
+        atMs: 4300,
+        label: "Writing Checkout Pricing Doctrine…",
         activeWorkers: 0,
         run: (ctx) => {
           ctx.backend.pushLedgerEntry({
@@ -216,8 +216,8 @@ export function buildBeatSteps(beat: TourScenario): TourStep[] {
         },
       },
       {
-        atMs: 3400,
-        label: "Checkout Pricing Doctrine saved",
+        atMs: 6400,
+        label: "Opened Checkout Pricing Doctrine on the right",
         activeWorkers: 0,
         run: (ctx) => {
           ctx.ui.openWiki(TOUR_WIKI_CHECKOUT_PATH, "Checkout Pricing Doctrine");
@@ -225,7 +225,7 @@ export function buildBeatSteps(beat: TourScenario): TourStep[] {
       },
       {
         atMs: BEAT_DURATION_MS["tour-wiki"],
-        label: "Wiki updated",
+        label: "Rules saved to the Wiki",
         activeWorkers: 0,
         run: () => {},
       },
@@ -236,7 +236,7 @@ export function buildBeatSteps(beat: TourScenario): TourStep[] {
     return [
       {
         atMs: 0,
-        label: "3:12 AM · Background Monologue wakes",
+        label: "3:12 AM · Starting overnight check-in",
         activeWorkers: 0,
         run: (ctx) => {
           ctx.ui.closeBench();
@@ -246,8 +246,8 @@ export function buildBeatSteps(beat: TourScenario): TourStep[] {
         },
       },
       {
-        atMs: 900,
-        label: "Checking open projects overnight…",
+        atMs: 1800,
+        label: "Checking open projects while you are away…",
         activeWorkers: 0,
         run: (ctx) => {
           ctx.backend.pushLedgerEntry({
@@ -260,13 +260,13 @@ export function buildBeatSteps(beat: TourScenario): TourStep[] {
             role: "assistant",
             visibility: "quiet",
             quiet: true,
-            text: "Background Monologue — Checked open projects overnight",
+            text: "Overnight check-in · Checked open projects at 3:12 AM",
           });
         },
       },
       {
-        atMs: 1900,
-        label: "Overnight worker fixing flaky test",
+        atMs: 3900,
+        label: "Fixing a flaky Stripe webhook test…",
         activeWorkers: 1,
         run: (ctx) => {
           const forkSeq = ctx.nextSeq();
@@ -315,7 +315,7 @@ export function buildBeatSteps(beat: TourScenario): TourStep[] {
         },
       },
       {
-        atMs: 3400,
+        atMs: 6500,
         label: "Webhook retry test passes 10/10",
         activeWorkers: 0,
         run: (ctx) => {
@@ -358,8 +358,8 @@ export function buildBeatSteps(beat: TourScenario): TourStep[] {
         },
       },
       {
-        atMs: 4200,
-        label: "Updated onboarding notes in Wiki",
+        atMs: 8700,
+        label: "Updated two onboarding notes in the Wiki",
         activeWorkers: 0,
         run: (ctx) => {
           ctx.backend.pushLedgerEntry({
@@ -375,8 +375,8 @@ export function buildBeatSteps(beat: TourScenario): TourStep[] {
         },
       },
       {
-        atMs: 5000,
-        label: "Waiting on you · pick an option",
+        atMs: 10900,
+        label: "One decision left for morning — pick an option above",
         activeWorkers: 0,
         run: (ctx) => {
           const briefSeq = ctx.nextSeq();
@@ -390,7 +390,7 @@ export function buildBeatSteps(beat: TourScenario): TourStep[] {
             role: "assistant",
             provider: TOUR_PROVIDER,
             model: TOUR_MODEL,
-            text: "**Background Monologue · Overnight upkeep**\n\nWhile you were away, I checked your open projects and handled two items:\n\n- **Fixed a stale Stripe webhook test** that started failing after a dependency bump.\n- **Updated two onboarding notes** in the Wiki to match the 14-day trial cap.\n\nEverything else is healthy. Pick an option below for when to ship the test fix.",
+            text: "**Overnight check-in**\n\nWhile you were away, I checked your open projects and handled two things:\n\n- **Fixed a stale Stripe webhook test** that started failing after a dependency bump.\n- **Updated two onboarding notes** in the Wiki to match the 14-day trial cap.\n\nEverything else is healthy. Pick an option below for when to ship the test fix.",
           });
           ctx.backend.setAttention([
             {
@@ -402,20 +402,20 @@ export function buildBeatSteps(beat: TourScenario): TourStep[] {
       },
       {
         atMs: BEAT_DURATION_MS["tour-monologue"],
-        label: "Walkthrough complete · try Ship now or Replay",
+        label: "Done — try clicking Ship now or Hold for Monday above",
         activeWorkers: 0,
         run: () => {},
       },
     ];
   }
 
-  // Beat 1: Three simulated agents working simultaneously (~15.2s)
+  // Beat 1: Three simulated agents working simultaneously (~30s, readable pacing)
   return [
     {
       atMs: 0,
-      label: "Typing prompt 1…",
+      label: "Sending task 1…",
       activeWorkers: 0,
-      typePrompt: { text: TOUR_BEAT1_PROMPTS.p1, durationMs: 650 },
+      typePrompt: { text: TOUR_BEAT1_PROMPTS.p1, durationMs: 1350 },
       run: (ctx) => {
         ctx.ui.closeBench();
         ctx.ui.showMainChat();
@@ -424,8 +424,8 @@ export function buildBeatSteps(beat: TourScenario): TourStep[] {
       },
     },
     {
-      atMs: 700,
-      label: "Worker 1 running · Annual promo fix",
+      atMs: 1550,
+      label: "Task 1 running in the sidebar · Annual promo fix",
       activeWorkers: 1,
       run: (ctx) => {
         const msgSeq = ctx.nextSeq();
@@ -449,7 +449,7 @@ export function buildBeatSteps(beat: TourScenario): TourStep[] {
           role: "assistant",
           provider: TOUR_PROVIDER,
           model: TOUR_MODEL,
-          text: "Forked **Annual promo fix**—still right here if you need anything else.",
+          text: "Started **Annual promo fix** in the background—chat is still open if you need anything else.",
         });
         const forkSeq = ctx.nextSeq();
         const w1 = makeWorkerRecord(
@@ -497,15 +497,15 @@ export function buildBeatSteps(beat: TourScenario): TourStep[] {
       },
     },
     {
-      atMs: 1450,
-      label: "Worker 1 running · typing prompt 2…",
+      atMs: 3950,
+      label: "Sending task 2 while task 1 keeps running…",
       activeWorkers: 1,
-      typePrompt: { text: TOUR_BEAT1_PROMPTS.p2, durationMs: 900 },
+      typePrompt: { text: TOUR_BEAT1_PROMPTS.p2, durationMs: 1350 },
       run: () => {},
     },
     {
-      atMs: 2500,
-      label: "2 agents working simultaneously",
+      atMs: 5500,
+      label: "Two tasks running side by side",
       activeWorkers: 2,
       run: (ctx) => {
         ctx.backend.appendThreadEvent(TOUR_WORKER_IDS.promo, {
@@ -546,7 +546,7 @@ export function buildBeatSteps(beat: TourScenario): TourStep[] {
           role: "assistant",
           provider: TOUR_PROVIDER,
           model: TOUR_MODEL,
-          text: "Forked **Team tier pricing copy** while the promo fix runs.",
+          text: "Kicked off **Team tier pricing copy** in the background too.",
         });
         const forkSeq = ctx.nextSeq();
         const w2 = makeWorkerRecord(
@@ -594,15 +594,15 @@ export function buildBeatSteps(beat: TourScenario): TourStep[] {
       },
     },
     {
-      atMs: 3250,
-      label: "2 agents running · typing prompt 3…",
+      atMs: 7900,
+      label: "Sending task 3…",
       activeWorkers: 2,
-      typePrompt: { text: TOUR_BEAT1_PROMPTS.p3, durationMs: 900 },
+      typePrompt: { text: TOUR_BEAT1_PROMPTS.p3, durationMs: 1350 },
       run: () => {},
     },
     {
-      atMs: 4300,
-      label: "3 agents working simultaneously",
+      atMs: 9450,
+      label: "All three tasks running in the sidebar",
       activeWorkers: 3,
       run: (ctx) => {
         ctx.backend.pushLedgerEntry({
@@ -625,7 +625,7 @@ export function buildBeatSteps(beat: TourScenario): TourStep[] {
           role: "assistant",
           provider: TOUR_PROVIDER,
           model: TOUR_MODEL,
-          text: "Forked **Stripe webhook retry audit**—all 3 agents are now running in parallel.",
+          text: "Started **Stripe webhook retry audit** as well—all three are running in the sidebar now.",
         });
         const forkSeq = ctx.nextSeq();
         const w3 = makeWorkerRecord(
@@ -673,8 +673,8 @@ export function buildBeatSteps(beat: TourScenario): TourStep[] {
       },
     },
     {
-      atMs: 5300,
-      label: "3 agents working simultaneously · live tool calls",
+      atMs: 11850,
+      label: "All three agents working — you can click any of them",
       activeWorkers: 3,
       run: (ctx) => {
         ctx.backend.appendThreadEvent(TOUR_WORKER_IDS.copy, {
@@ -734,15 +734,15 @@ export function buildBeatSteps(beat: TourScenario): TourStep[] {
       },
     },
     {
-      atMs: 6150,
-      label: "3 agents working · asking Main a quick question…",
+      atMs: 14000,
+      label: "Asking a quick question while they run…",
       activeWorkers: 3,
-      typePrompt: { text: TOUR_BEAT1_PROMPTS.p4, durationMs: 1100 },
+      typePrompt: { text: TOUR_BEAT1_PROMPTS.p4, durationMs: 1500 },
       run: () => {},
     },
     {
-      atMs: 7400,
-      label: "Chat stays open · 3 agents still working",
+      atMs: 15750,
+      label: "Chat stays open while all three work",
       activeWorkers: 3,
       run: (ctx) => {
         ctx.backend.pushLedgerEntry({
@@ -758,8 +758,8 @@ export function buildBeatSteps(beat: TourScenario): TourStep[] {
       },
     },
     {
-      atMs: 7650,
-      label: "Instant answer · 3 agents still working",
+      atMs: 16350,
+      label: "Answered right away — all three still running",
       activeWorkers: 3,
       run: (ctx) => {
         ctx.backend.pushLedgerEntry({
@@ -777,8 +777,8 @@ export function buildBeatSteps(beat: TourScenario): TourStep[] {
       },
     },
     {
-      atMs: 8650,
-      label: "Checks passing across all 3 agents…",
+      atMs: 19100,
+      label: "Checks passing across all three agents…",
       activeWorkers: 3,
       run: (ctx) => {
         ctx.backend.appendThreadEvent(TOUR_WORKER_IDS.copy, {
@@ -814,8 +814,8 @@ export function buildBeatSteps(beat: TourScenario): TourStep[] {
       },
     },
     {
-      atMs: 9800,
-      label: "Team tier pricing copy merged · 2 running",
+      atMs: 21600,
+      label: "Team tier pricing copy finished · 2 still running",
       activeWorkers: 2,
       run: (ctx) => {
         ctx.backend.appendThreadEvent(TOUR_WORKER_IDS.copy, {
@@ -846,8 +846,8 @@ export function buildBeatSteps(beat: TourScenario): TourStep[] {
       },
     },
     {
-      atMs: 11300,
-      label: "Annual promo fix merged · 1 running",
+      atMs: 24100,
+      label: "Annual promo fix finished · 1 still running",
       activeWorkers: 1,
       run: (ctx) => {
         ctx.backend.appendThreadEvent(TOUR_WORKER_IDS.promo, {
@@ -878,8 +878,8 @@ export function buildBeatSteps(beat: TourScenario): TourStep[] {
       },
     },
     {
-      atMs: 12800,
-      label: "All 3 agents merged",
+      atMs: 26600,
+      label: "All three tasks finished",
       activeWorkers: 0,
       run: (ctx) => {
         ctx.backend.appendThreadEvent(TOUR_WORKER_IDS.webhook, {
@@ -910,8 +910,8 @@ export function buildBeatSteps(beat: TourScenario): TourStep[] {
       },
     },
     {
-      atMs: 13500,
-      label: "All 3 agents merged · combined summary",
+      atMs: 27800,
+      label: "All three finished — summary posted in chat",
       activeWorkers: 0,
       run: (ctx) => {
         ctx.backend.pushLedgerEntry({
@@ -930,7 +930,7 @@ export function buildBeatSteps(beat: TourScenario): TourStep[] {
     },
     {
       atMs: BEAT_DURATION_MS["tour-fork"],
-      label: "Beat 1 complete",
+      label: "Part 1 complete",
       activeWorkers: 0,
       run: () => {},
     },
@@ -1073,9 +1073,9 @@ export function createTourPlayer(options: TourPlayerOptions): TourPlayer {
   const monologueEndedLabel = () =>
     decisionResolved
       ? decisionLabel
-        ? `Walkthrough complete · saved "${decisionLabel}"`
-        : "Walkthrough complete · decision saved"
-      : "Walkthrough complete · try Ship now or Replay";
+        ? `Done — saved "${decisionLabel}"`
+        : "Done — decision saved"
+      : "Done — try clicking Ship now or Hold for Monday above";
 
   const scheduleNext = () => {
     if (disposed) return;
@@ -1096,7 +1096,7 @@ export function createTourPlayer(options: TourPlayerOptions): TourPlayer {
         stepLabel:
           currentBeat === "tour-monologue"
             ? monologueEndedLabel()
-            : `Beat ${idx + 1} complete · click Replay or pick another beat`,
+            : `Part ${idx + 1} complete — click Replay or pick another step`,
       });
       return;
     }
@@ -1167,10 +1167,10 @@ export function createTourPlayer(options: TourPlayerOptions): TourPlayer {
       stepIndex: 0,
       stepLabel:
         beat === "tour-fork"
-          ? "Starting 3-agent walkthrough…"
+          ? "Starting the three-task demo…"
           : beat === "tour-wiki"
-            ? "Starting Wiki rule extraction…"
-            : "Starting Background Monologue…",
+            ? "Opening the Wiki demo…"
+            : "Starting the overnight check-in…",
       typingText: "",
       typingTarget: "",
       activeWorkers: 0,
@@ -1182,15 +1182,17 @@ export function createTourPlayer(options: TourPlayerOptions): TourPlayer {
   };
 
   const idleSnapshotLabel = (beat: TourScenario): string => {
-    if (beat === "tour-wiki") return "Wiki rule saved · click Play";
+    if (beat === "tour-wiki") {
+      return "Rule saved — hit Play demo to replay.";
+    }
     if (beat === "tour-monologue") {
       return decisionResolved
         ? decisionLabel
-          ? `Decision saved · ${decisionLabel}`
-          : "Decision saved · click Play to replay"
-        : "Overnight check ready · try Ship now";
+          ? `Decision saved — ${decisionLabel}`
+          : "Decision saved — click Play demo to replay"
+        : "Overnight check-in ready — try clicking Ship now or Hold for Monday above.";
     }
-    return "3 agents working in parallel · click Play to replay live";
+    return "Three agents running in the sidebar — click one to see its work, or hit Play demo.";
   };
 
   const selectBeat = (beat: TourScenario, opts?: { autoplay?: boolean }) => {

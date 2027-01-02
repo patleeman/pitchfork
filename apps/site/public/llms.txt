@@ -1,6 +1,6 @@
 # Pitchfork
 
-> One permanent, non-blocking agent trunk across all your projects. Pitchfork runs the coding harnesses you already trust underneath (Claude Code, Codex, Antigravity, OpenCode, Pi, and local models), forks heavy work into background workers so chat never stalls, captures durable rules in an inherited Wiki, and runs a proactive Background Monologue across every open project.
+> An extensible meta-harness that simplifies working with agents. Pitchfork owns your main conversation across projects, providers, and session resets—forking parallel agents to keep your chat open instead of stalling behind one request. It tags projects automatically so you never have to organize or manage them, keeps durable rules in an inherited Wiki, and offers an opt-in Background Monologue agent for housekeeping, Wiki upkeep, and things you ask it to watch or do. Providers, tools, views, hooks, and skills all plug into one extension system on top of Claude Code, Codex, Antigravity, OpenCode, Pi, ACP agents, and local models.
 
 - Site: https://pitchfork.work/
 - Docs: https://pitchfork.work/docs/
@@ -9,6 +9,15 @@
 - Privacy Policy: https://pitchfork.work/privacy/
 - Releases: https://github.com/patleeman/pitchfork/releases/latest
 - Repository: https://github.com/patleeman/pitchfork
+
+## What You Get
+
+- **One conversation, orchestrated for you:** Pitchfork owns your main conversation across projects, providers, and session resets, forking parallel agents so chat stays open instead of stalling behind one request.
+- **Automatic project tagging:** Ongoing work organizes into Projects on its own—you never have to manage your own projects or tabs.
+- **Built-in Pages and design tools:** Write docs and edit designs side by side with chat for clear communication.
+- **Rich inline chat via directives:** Show visualizations, interactive HTML embeds, visuals, and diffs right inside the conversation.
+- **Delegated Projects and Background Monologue (opt-in):** Starts disabled on fresh installs. Once enabled, mark any Project as `delegated` so the Background Monologue agent proactively handles housekeeping, maintains your Wiki, and takes care of things you ask it to watch or do.
+- **Extensible by design:** Customize Pitchfork with extensions, skills, custom tools, hooks, views, and providers on top of the coding harnesses you already trust.
 
 ## Agent Install Instructions (macOS or Linux)
 
@@ -23,7 +32,7 @@ Follow these steps in order to install and verify Pitchfork on the user's machin
 2. Preview and run the installer:
    - Optional dry run first (prints the install plan without downloading):
      `curl -fsSL https://pitchfork.work/install.sh | sh -s -- --dry-run`
-   - Run the installer (downloads release archives, verifies `SHA256SUMS.txt` before extracting, and installs `fk`, `fkd`, and `fk-rex` into `$HOME/.local/bin`):
+   - Run the installer (downloads release archives, verifies `SHA256SUMS.txt` before extracting, and installs the `fk` CLI, Terminal UI, and `fkd` daemon into `$HOME/.local/bin`):
      `curl -fsSL https://pitchfork.work/install.sh | sh`
    - Ensure `$HOME/.local/bin` is on `PATH`.
 
@@ -43,7 +52,7 @@ Follow these steps in order to install and verify Pitchfork on the user's machin
 5. Optional clients:
    - macOS Desktop app (direct `.dmg` download): https://pitchfork.work/download/macos
    - iOS Mobile beta (TestFlight): https://pitchfork.work/testflight
-   - Terminal UI (installed automatically unless `--skip-tui` was passed): `fk-rex`
+   - Terminal UI (installed automatically unless `--skip-tui` was passed): run `fk` or `fk tui`
 
 ## Safety Guardrails
 

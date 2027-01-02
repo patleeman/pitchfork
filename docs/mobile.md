@@ -5,7 +5,7 @@ It builds with XcodeGen and talks to `fkd` over HTTP and WebSocket.
 Join the public beta on [TestFlight](https://pitchfork.work/testflight)
 or read the [Privacy Policy](https://pitchfork.work/privacy/).
 Use it to approve, discuss, and steer work from anywhere. Pairing is
-the one setup step; everything else mirrors Desktop and `fk-rex`.
+the one setup step; everything else mirrors Desktop and the Terminal UI (`fk`).
 
 ## Posture ergonomics
 

@@ -2,7 +2,7 @@
 
 Desktop is a Tauri/macOS shell over `fkd`, built with React, TypeScript,
 and Tailwind CSS v4. It shares the same Main, Ledger, and Workers as
-`fk-rex` and Mobile. Use it when you want a mouse-first client with
+the Terminal UI (`fk`) and Mobile. Use it when you want a mouse-first client with
 Workbench tabs, a command palette, and full theme control. Use
 [`cli-and-tui.md`](cli-and-tui.md) when a terminal is faster, and
 [`mobile.md`](mobile.md) when you are away from the desk.

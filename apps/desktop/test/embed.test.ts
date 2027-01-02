@@ -705,7 +705,8 @@ describe("Northstar 3-beat tour fixture", () => {
       wikiSnap.ledger.entries.some(
         (e) =>
           e.kind === "message" &&
-          e.text === "I'll update the wiki with the new doctrine after working on this project.",
+          e.text ===
+            "Saved those billing rules to **Checkout Pricing Doctrine** so future agents follow them automatically.",
       ),
     ).toBe(true);
     const tree = await client.wikiTree();
@@ -816,7 +817,9 @@ describe("Northstar 3-beat tour fixture", () => {
       // Beat 3 state remains intact with zero Beat 2 overwrite.
       expect(data.get().attention.map((i) => i.id)).toEqual([TOUR_ATTENTION_DECISION_ID]);
       expect(
-        data.get().ledger.some((e) => e.kind === "message" && e.text.includes("Overnight upkeep")),
+        data
+          .get()
+          .ledger.some((e) => e.kind === "message" && e.text.includes("Overnight check-in")),
       ).toBe(true);
       expect(
         data
@@ -825,7 +828,7 @@ describe("Northstar 3-beat tour fixture", () => {
             (e) =>
               e.kind === "message" &&
               e.text ===
-                "I'll update the wiki with the new doctrine after working on this project.",
+                "Saved those billing rules to **Checkout Pricing Doctrine** so future agents follow them automatically.",
           ),
       ).toBe(false);
     } finally {
@@ -877,7 +880,9 @@ describe("Northstar 3-beat tour fixture", () => {
       expect(data.get().wsState).toBe("open");
       expect(data.get().attention.map((i) => i.id)).toEqual([TOUR_ATTENTION_DECISION_ID]);
       expect(
-        data.get().ledger.some((e) => e.kind === "message" && e.text.includes("Overnight upkeep")),
+        data
+          .get()
+          .ledger.some((e) => e.kind === "message" && e.text.includes("Overnight check-in")),
       ).toBe(true);
 
       // Verify backend.subscribe is live: answering resolves the dock and streams the reply.

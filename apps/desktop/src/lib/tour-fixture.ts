@@ -220,12 +220,12 @@ export function buildTourTopics(
             ? "moving"
             : "healthy",
       summary: isMonologue
-        ? "Overnight upkeep finished. One release choice waiting."
+        ? "Overnight check-in finished. One release choice waiting."
         : beat === "tour-wiki"
-          ? "Checkout doctrine updated in Wiki."
+          ? "Checkout rules saved to the Wiki."
           : activeCount > 0
             ? "Promo fix, pricing copy, and webhook audit running together."
-            : "All 3 parallel updates merged cleanly.",
+            : "All 3 updates merged cleanly.",
       nextAction: isMonologue
         ? "Waiting on you"
         : beat === "tour-wiki"
@@ -451,7 +451,7 @@ function buildForkBeat(nowIso: (offsetMinutes?: number) => string) {
       role: "assistant",
       provider: TOUR_PROVIDER,
       model: TOUR_MODEL,
-      text: "Forked **Annual promo fix**—still right here if you need anything else.",
+      text: "Started **Annual promo fix** in the background—chat is still open if you need anything else.",
     },
     {
       seq: 3,
@@ -489,7 +489,7 @@ function buildForkBeat(nowIso: (offsetMinutes?: number) => string) {
       role: "assistant",
       provider: TOUR_PROVIDER,
       model: TOUR_MODEL,
-      text: "Forked **Team tier pricing copy** while the promo fix runs.",
+      text: "Kicked off **Team tier pricing copy** in the background too.",
     },
     {
       seq: 6,
@@ -527,7 +527,7 @@ function buildForkBeat(nowIso: (offsetMinutes?: number) => string) {
       role: "assistant",
       provider: TOUR_PROVIDER,
       model: TOUR_MODEL,
-      text: "Forked **Stripe webhook retry audit**—all 3 agents are now running in parallel.",
+      text: "Started **Stripe webhook retry audit** as well—all three are running in the sidebar now.",
     },
     {
       seq: 9,
@@ -641,7 +641,7 @@ function buildWikiBeat(nowIso: (offsetMinutes?: number) => string) {
       role: "assistant",
       provider: TOUR_PROVIDER,
       model: TOUR_MODEL,
-      text: "I'll update the wiki with the new doctrine after working on this project.",
+      text: "Saved those billing rules to **Checkout Pricing Doctrine** so future agents follow them automatically.",
     },
     {
       seq: 5,
@@ -767,7 +767,7 @@ function buildMonologueBeat(nowIso: (offsetMinutes?: number) => string) {
       role: "assistant",
       visibility: "quiet",
       quiet: true,
-      text: "Background Monologue — Checked open projects overnight",
+      text: "Overnight check-in · Checked open projects at 3:12 AM",
     },
     {
       seq: 2,
@@ -816,7 +816,7 @@ function buildMonologueBeat(nowIso: (offsetMinutes?: number) => string) {
       role: "assistant",
       provider: TOUR_PROVIDER,
       model: TOUR_MODEL,
-      text: "**Background Monologue · Overnight upkeep**\n\nWhile you were away, I checked your open projects and handled two items:\n\n- **Fixed a stale Stripe webhook test** that started failing after a dependency bump.\n- **Updated two onboarding notes** in the Wiki to match the 14-day trial cap.\n\nEverything else is healthy. Pick an option below for when to ship the test fix.",
+      text: "**Overnight check-in**\n\nWhile you were away, I checked your open projects and handled two things:\n\n- **Fixed a stale Stripe webhook test** that started failing after a dependency bump.\n- **Updated two onboarding notes** in the Wiki to match the 14-day trial cap.\n\nEverything else is healthy. Pick an option below for when to ship the test fix.",
     },
   ];
 

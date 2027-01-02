@@ -432,6 +432,7 @@ export function App() {
             status: next.status,
             activeWorkers: next.activeWorkers,
             stepLabel: next.stepLabel,
+            beatProgress: next.beatProgress,
           });
         },
         (pct) => setBenchPct(pct),

@@ -2,14 +2,17 @@
 
 One Agent. The only one you need.
 
-Pitchfork keeps one continuous conversation on Main. You talk to one agent.
-That agent sends background work to autonomous Workers, checks their results,
-and brings finished work back to you. You stay free to keep talking while
-work runs.
+Pitchfork is an extensible meta-harness that simplifies working with
+agents. It owns your main conversation across projects, providers, and
+session resets. You talk to one agent, and it forks parallel Workers so
+your chat stays open instead of stalling behind one request, checks
+their results, and merges finished work back in.
 
-Pitchfork runs real provider harnesses underneath. This is the
-Meta-Harness idea: one workspace drives Claude Code, Codex, Antigravity,
-Pi, OpenCode, and ACP providers. Switch the engine. Keep the conversation,
+Automatic project tagging keeps ongoing work organized so you never have
+to manage your own projects or tabs. Providers, tools, views, hooks, and
+skills all plug into one extension system on top of the harnesses you
+already trust: Claude Code, Codex, Antigravity, Pi, OpenCode, ACP
+agents, and local models. Switch the engine. Keep the conversation,
 history, and rules.
 
 ## Quickstart
@@ -28,13 +31,16 @@ history, and rules.
 
 ## What you get
 
-- One Main conversation. No per-project reset. Your history stays with you.
-- Background Workers. They do scoped work and report back. Main stays free.
-- A supervisor checks work before it lands. Workers cannot land their own
-  work.
-- A Tree Wiki. Rules live with the project and pass down to Workers.
-- One place for decisions. Questions, approvals, and secrets wait in the
-  Attention Dock until you act.
+- One main conversation. It spans projects, providers, and session resets.
+- Automatic project tagging. Never organize or manage your own projects or tabs.
+- Fork-and-merge parallel Workers. Chat stays open instead of stalling behind one request.
+- A supervisor checks work before it lands. Workers cannot land their own work.
+- Built-in Pages and design tools. Write docs and edit designs right beside chat.
+- Rich inline chat via directives. Show visualizations, interactive HTML embeds, visuals, and diffs right in the thread.
+- An inherited Wiki. Rules you state once carry across every harness underneath.
+- Delegated Projects and Background Monologue (opt-in). Starts disabled on fresh installs; once enabled, mark a Project as `delegated` so the background monologue agent proactively maintains it, handles housekeeping, keeps your Wiki sharp, and takes care of things you ask it to watch or do.
+- Extensible architecture. Customize Pitchfork with extensions, skills, custom tools, hooks, views, and providers.
+- One place for decisions. Questions, approvals, and secrets wait in the Attention Dock until you act.
 
 See [FAQ](faq.md) if you want a short comparison with other tools.
 

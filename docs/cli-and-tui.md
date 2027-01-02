@@ -1,12 +1,13 @@
-# CLI and `fk-rex` Terminal Client
+# Terminal UI (`fk`) and CLI
 
-`fk` is the command-line entry point. With no subcommand it launches
-the native Rust `fk-rex` terminal client (`apps/rex/`), which attaches
-to `fkd` and auto-starts the daemon when needed. This page covers
-`fk-rex` in depth and gives a quick `fk` intro. For the full command
-list, see [`cli-reference.md`](cli-reference.md).
+`fk` is the command-line tool and terminal UI. Run `fk` (or `fk tui`)
+with no subcommand to open the interactive Terminal UI, which attaches
+to `fkd` and auto-starts the daemon when needed. Under the hood, `fk`
+launches the compiled Rust `fk-rex` binary (`apps/rex/`). This page
+covers the Terminal UI in depth and gives a quick `fk` CLI intro. For
+the full command list, see [`cli-reference.md`](cli-reference.md).
 
-## Launch `fk-rex`
+## Launch the Terminal UI
 
 ```sh
 cargo build --release --manifest-path apps/rex/Cargo.toml
@@ -16,11 +17,11 @@ fk rex doctor
 fk rex bench --entries 5000 --projects 200
 ```
 
-Binary lookup order: `PITCHFORK_REX_BIN`, then
+When launching the Terminal UI, `fk` checks `PITCHFORK_REX_BIN`, then
 `apps/rex/target/release/fk-rex`, then the debug build, then `fk-rex`
 on `PATH`.
 
-## `fk-rex` keys
+## Terminal UI keys
 
 Verified against `apps/rex/crates/pf-rex/src/ui/modals.rs`
 (`render_help_modal`, the in-app help modal) and the app key handler:
@@ -39,10 +40,10 @@ Verified against `apps/rex/crates/pf-rex/src/ui/modals.rs`
 | `Ctrl+S`                  | Server switcher and saved profiles (`servers.json`)                 |
 | `Alt+L`                   | Toggle Chat / Ledger                                                |
 | `z` / `Enter`             | Zoom visual Design / embed                                          |
-| `Ctrl+C` / `Ctrl+Q`       | Quit `fk-rex`                                                       |
+| `Ctrl+C` / `Ctrl+Q`       | Quit the Terminal UI                                                |
 
 Press `Esc` to close any modal. The help modal itself lists these keys;
-open it from `fk-rex` rather than trusting memory.
+open it inside the Terminal UI rather than trusting memory.
 
 ## Narrow layout
 
@@ -62,7 +63,7 @@ open and hides at zero. Press `Ctrl+A` to open the full drawer with
 
 Press `Ctrl+S` (or type `/servers`) to switch live between saved
 `servers.json` profiles, add a server, or remove one without restarting
-`fk-rex`. See [`remote-hosts.md`](remote-hosts.md) for saved profiles
+the Terminal UI. See [`remote-hosts.md`](remote-hosts.md) for saved profiles
 and [`notifications.md`](notifications.md) for alerts on other devices.
 
 ## Quick `fk` intro
@@ -73,7 +74,7 @@ flag.
 
 | Command                                                                                                  | Purpose                                                          |
 | -------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| `fk [--data-dir <dir>] [--url <url>] [--token <tok>] [--server <name>] [--theme <dark\|light>] [--demo]` | Launch `fk-rex`.                                                 |
+| `fk [--data-dir <dir>] [--url <url>] [--token <tok>] [--server <name>] [--theme <dark\|light>] [--demo]` | Launch the Terminal UI.                                          |
 | `fk rex [doctor \| bench ...]`                                                                           | Probe graphics and `tmux` passthrough, or run a scale benchmark. |
 | `fk -p <prompt> [--provider <p>] [--model <m>]`                                                          | Run one non-interactive turn.                                    |
 | `fk daemon status \| start \| stop \| restart`                                                           | Manage the background service.                                   |

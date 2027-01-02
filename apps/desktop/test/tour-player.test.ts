@@ -123,24 +123,24 @@ describe("tour simulation player choreography", () => {
     h.player.play("tour-fork");
     expect(h.player.getState().status).toBe("playing");
 
-    // t=0..750ms -> Worker 1 active
-    await vi.advanceTimersByTimeAsync(750);
+    // t=0..1600ms -> Worker 1 active
+    await vi.advanceTimersByTimeAsync(1600);
     activeSnapshots.push([...h.threads.values()].filter((t) => t.status === "active").length);
     expect(h.threads.get(TOUR_WORKER_IDS.promo)?.status).toBe("active");
 
-    // t=2550ms -> Workers 1 & 2 active simultaneously
-    await vi.advanceTimersByTimeAsync(1800);
+    // t=5550ms -> Workers 1 & 2 active simultaneously
+    await vi.advanceTimersByTimeAsync(3950);
     activeSnapshots.push([...h.threads.values()].filter((t) => t.status === "active").length);
     expect(h.threads.get(TOUR_WORKER_IDS.copy)?.status).toBe("active");
 
-    // t=4350ms -> ALL 3 workers active simultaneously
-    await vi.advanceTimersByTimeAsync(1800);
+    // t=9500ms -> ALL 3 workers active simultaneously
+    await vi.advanceTimersByTimeAsync(3950);
     activeSnapshots.push([...h.threads.values()].filter((t) => t.status === "active").length);
     expect(h.threads.get(TOUR_WORKER_IDS.webhook)?.status).toBe("active");
     expect(activeSnapshots).toEqual([1, 2, 3]);
 
-    // t=7750ms -> Main answers quick check INSTANTLY while all 3 workers remain active
-    await vi.advanceTimersByTimeAsync(3400);
+    // t=16450ms -> Main answers quick check INSTANTLY while all 3 workers remain active
+    await vi.advanceTimersByTimeAsync(6950);
     expect([...h.threads.values()].filter((t) => t.status === "active")).toHaveLength(3);
     expect(h.ledger.some((e) => e.kind === "message" && e.text.includes("14 days max"))).toBe(true);
     // Live tool calls streamed into all 3 workers
@@ -154,30 +154,30 @@ describe("tour simulation player choreography", () => {
       (h.threadEvents.get(TOUR_WORKER_IDS.webhook) ?? []).some((e) => e.kind === "tool_result"),
     ).toBe(true);
 
-    // t=9850ms -> Worker 2 (copy) lands first
-    await vi.advanceTimersByTimeAsync(2100);
+    // t=21650ms -> Worker 2 (copy) lands first
+    await vi.advanceTimersByTimeAsync(5200);
     expect(h.threads.get(TOUR_WORKER_IDS.copy)?.status).toBe("landed");
     expect(h.threads.get(TOUR_WORKER_IDS.promo)?.status).toBe("active");
     expect(h.threads.get(TOUR_WORKER_IDS.webhook)?.status).toBe("active");
 
-    // t=11350ms -> Worker 1 (promo) lands second
-    await vi.advanceTimersByTimeAsync(1500);
+    // t=24150ms -> Worker 1 (promo) lands second
+    await vi.advanceTimersByTimeAsync(2500);
     expect(h.threads.get(TOUR_WORKER_IDS.promo)?.status).toBe("landed");
     expect(h.threads.get(TOUR_WORKER_IDS.webhook)?.status).toBe("active");
 
-    // t=12850ms -> Worker 3 (webhook) lands last + summary posts at 13500ms
-    await vi.advanceTimersByTimeAsync(2300);
+    // t=27850ms -> Worker 3 (webhook) lands last + summary posts at 27800ms
+    await vi.advanceTimersByTimeAsync(3700);
     expect(h.threads.get(TOUR_WORKER_IDS.webhook)?.status).toBe("landed");
     expect(
       h.ledger.some((e) => e.kind === "message" && e.text.includes("All 3 agents merged:")),
     ).toBe(true);
 
     // Advance past Beat 1 end -> auto-advances to Beat 2 (Wiki)
-    await vi.advanceTimersByTimeAsync(BEAT_DURATION_MS["tour-fork"] - 13650 + 100);
+    await vi.advanceTimersByTimeAsync(BEAT_DURATION_MS["tour-fork"] - 27850 + 100);
     expect(h.player.getState().beat).toBe("tour-wiki");
 
-    // Advance into Beat 2 Wiki reveal
-    await vi.advanceTimersByTimeAsync(3600);
+    // Advance into Beat 2 Wiki reveal (at 6400ms)
+    await vi.advanceTimersByTimeAsync(6600);
     expect(h.getWikiOpened()).toEqual({
       path: TOUR_WIKI_CHECKOUT_PATH,
       title: "Checkout Pricing Doctrine",
@@ -201,7 +201,7 @@ describe("tour simulation player choreography", () => {
     const h = makeHarness({ autoAdvanceBeats: false });
 
     h.player.play("tour-fork");
-    await vi.advanceTimersByTimeAsync(2600);
+    await vi.advanceTimersByTimeAsync(5600);
     const countAtPause = h.ledger.length;
     h.player.pause();
     expect(h.player.getState().status).toBe("paused");
@@ -215,7 +215,7 @@ describe("tour simulation player choreography", () => {
     // Resume continues cleanly without duplicating earlier entries
     h.player.resume();
     expect(h.player.getState().status).toBe("playing");
-    await vi.advanceTimersByTimeAsync(2000);
+    await vi.advanceTimersByTimeAsync(4000);
     const ids = h.ledger.map((e) => e.id);
     expect(new Set(ids).size).toBe(ids.length);
     expect(h.threads.get(TOUR_WORKER_IDS.webhook)?.status).toBe("active");
@@ -249,7 +249,7 @@ describe("tour simulation player choreography", () => {
     vi.useFakeTimers();
     const h = makeHarness({ autoAdvanceBeats: false });
     h.player.play("tour-fork");
-    await vi.advanceTimersByTimeAsync(220);
+    await vi.advanceTimersByTimeAsync(500);
     const typedAtPause = h.player.getState().typingText;
     expect(typedAtPause.length).toBeGreaterThan(0);
     expect(typedAtPause.length).toBeLessThan(
@@ -262,7 +262,7 @@ describe("tour simulation player choreography", () => {
     expect(h.player.getState().typingText).toBe(typedAtPause);
 
     h.player.resume();
-    await vi.advanceTimersByTimeAsync(450);
+    await vi.advanceTimersByTimeAsync(950);
     expect(h.player.getState().typingText).toBe("Fix the checkout promo code bug on annual plans.");
     h.player.destroy();
   });
@@ -276,13 +276,13 @@ describe("tour simulation player choreography", () => {
     expect(h.player.getState().stepLabel).toContain("Ship now");
 
     h.player.markDecisionResolved("Hold for Monday");
-    expect(h.player.getState().stepLabel).not.toContain("try Ship now");
+    expect(h.player.getState().stepLabel).not.toContain("try clicking Ship now");
     expect(h.player.getState().stepLabel).toContain("Hold for Monday");
 
     h.player.selectBeat("tour-monologue");
-    expect(h.player.getState().stepLabel).toContain("try Ship now");
+    expect(h.player.getState().stepLabel).toContain("try clicking Ship now");
     h.player.markDecisionResolved("Ship now");
-    expect(h.player.getState().stepLabel).not.toContain("try Ship now");
+    expect(h.player.getState().stepLabel).not.toContain("try clicking Ship now");
     expect(h.player.getState().stepLabel).toContain("Ship now");
     h.player.destroy();
   });

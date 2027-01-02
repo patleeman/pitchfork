@@ -155,7 +155,7 @@ const SIDEBAR_LABELS = new Map([
   ["providers-opencode.md", "OpenCode"],
   ["providers-acp.md", "ACP providers"],
   ["desktop.md", "Desktop & Workbench"],
-  ["cli-and-tui.md", "Terminal (fk-rex TUI)"],
+  ["cli-and-tui.md", "Terminal (CLI & TUI)"],
   ["mobile.md", "iPhone / Mobile"],
   ["remote-hosts.md", "Remote hosts & Tailscale"],
   ["notifications.md", "Notifications"],

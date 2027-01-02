@@ -34,6 +34,7 @@ export interface TourStatePayload {
   status: TourPlaybackStatus;
   activeWorkers: number;
   stepLabel: string;
+  beatProgress?: number;
 }
 
 export interface EmbedBridgeHandlers {
@@ -252,6 +253,7 @@ export function mountEmbedBridge(handlers: EmbedBridgeHandlers): EmbedBridge {
         status: state.status,
         activeWorkers: state.activeWorkers,
         stepLabel: state.stepLabel,
+        ...(state.beatProgress !== undefined ? { beatProgress: state.beatProgress } : {}),
       };
       window.parent.postMessage(payload, origin);
     },

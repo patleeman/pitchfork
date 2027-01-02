@@ -2811,12 +2811,12 @@
   box-shadow: 0 0 0 1px var(--pf-doc-find-fallback-ring);
 }
 
-/* Compact vertical rhythm strictly for ?embed=1&tour=1 so all 3 Beat 1 exchanges fit above the fold.
+/* Compact vertical rhythm strictly for ?embed=1&tour=1 so all 4 Beat 1 exchanges fit unclipped above the fold.
  * Message action/meta rows stay permanently reserved in flow and fade strictly via opacity on hover
  * or keyboard focus-within so hovering messages causes zero layout shift. */
 [data-tour="1"] [data-pf-main] .overflow-y-auto:has(> .mx-auto.max-w-3xl) {
-  padding-top: 0.5rem;
-  padding-bottom: 0.25rem;
+  padding-top: 0.75rem;
+  padding-bottom: 0.5rem;
 }
 
 [data-tour="1"] [data-pf-main] .mx-auto.flex.w-full.max-w-3xl.flex-col.pb-20 {
@@ -2829,17 +2829,24 @@
 }
 
 [data-tour="1"] [data-pf-main] .v-row [class*="group/message"] {
-  margin-top: 0.1rem;
-  margin-bottom: 0.1rem;
+  margin-top: 0.0625rem;
+  margin-bottom: 0.0625rem;
 }
 
 [data-tour="1"] [data-pf-main] .v-row .my-4 {
-  margin-top: 0.2rem;
-  margin-bottom: 0.2rem;
+  margin-top: 0.125rem;
+  margin-bottom: 0.125rem;
 }
 
 [data-tour="1"] [data-pf-main] .pf-user-bubble {
-  padding: 0.3rem 0.75rem;
+  padding: 0.22rem 0.7rem;
+  font-size: 0.84rem;
+  line-height: 1.35;
+}
+
+[data-tour="1"] [data-pf-main] .v-row .pf-prose {
+  font-size: 0.84rem;
+  line-height: 1.38;
 }
 
 [data-tour="1"] [data-pf-main] .v-row [data-message-actions] {
@@ -2856,8 +2863,8 @@
 }
 
 [data-tour="1"] [data-pf-main] .pf-activity-strip {
-  margin-top: 0.1rem;
-  margin-bottom: 0.45rem;
+  margin-top: 0.05rem;
+  margin-bottom: 0.2rem;
 }
 
 /* Eliminate Beat 2 truncation on the single Workbench tab and Main chat Wiki strip. */

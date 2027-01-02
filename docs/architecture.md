@@ -6,7 +6,7 @@ owns history.
 
 ```mermaid
 flowchart TD
-  C[Desktop / fk-rex / Mobile] -->|HTTP + WebSocket / SSE| D[fkd daemon]
+  C[Desktop / fk TUI / Mobile] -->|HTTP + WebSocket / SSE| D[fkd daemon]
   D --> S[SQLite ledger + thread logs]
   D --> W[Git worktrees + FIFO merge lock]
   D --> E[Extensions & SDK host]

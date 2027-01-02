@@ -15,35 +15,47 @@ const TOUR_STEPS = [
   {
     id: "fork",
     num: "01",
-    label: "Three agents at once",
+    label: "Run 3 tasks at once",
     scenario: "tour-fork",
-    watchTitle: "Three agents working simultaneously",
-    watchDesc:
-      "Three requests fork into parallel background agents at once while Main stays open for instant follow-up questions.",
+    lead: "This is a live, clickable preview of the Pitchfork desktop app below.",
+    mobileLead: "Preview of the Pitchfork desktop app below.",
+    body: "In the chat on the right, you send three jobs in a row—they run as parallel agents in the left sidebar while chat stays free for quick questions.",
+    desktopActionBefore: " Click any agent on the left to watch it work, or hit ",
+    desktopActionStrong: "Play demo",
+    desktopActionAfter: " to see them start.",
+    mobileAction: " Pick a step above to browse each view.",
     screenshot: "/screenshots/tour-fork.png",
-    alt: "Pitchfork Desktop showing three active simulated agents running simultaneously in the left rail and main conversation while chat stays open",
+    alt: "Pitchfork desktop app showing three background agents running in the left sidebar while chat stays open for quick questions",
   },
   {
     id: "wiki",
     num: "02",
-    label: "Wiki learns a rule",
+    label: "Save rules to the Wiki",
     scenario: "tour-wiki",
-    watchTitle: "Self-improving structured Wiki",
-    watchDesc:
-      "After finishing a fix, your agent extracts the durable billing rule and commits it straight into the project Wiki.",
+    lead: "Now the built-in Wiki opens on the right.",
+    mobileLead: "Now the built-in Wiki opens on the right.",
+    body: "After fixing a bug in chat, you ask Pitchfork to remember the billing rules. It writes them to this plain Markdown page so future agents follow them automatically.",
+    desktopActionBefore: " Click around the tree to browse, or hit ",
+    desktopActionStrong: "Play demo",
+    desktopActionAfter: " to watch it happen.",
+    mobileAction: " Future agents read these rules before starting work.",
     screenshot: "/screenshots/tour-wiki.png",
-    alt: "Pitchfork Desktop Wiki view showing the organized page tree and the Checkout Pricing Doctrine rule saved from the session",
+    alt: "Pitchfork desktop app with the built-in Wiki open on the right showing the Checkout Pricing Doctrine Markdown page",
   },
   {
     id: "monologue",
     num: "03",
-    label: "Background Monologue",
+    label: "Background monologue",
     scenario: "tour-monologue",
-    watchTitle: "Proactive Background Monologue",
-    watchDesc:
-      "At 3:12 AM, one loop wakes to check open projects, fix a flaky test, update Wiki notes, and leave one clear decision waiting.",
+    lead: "This shows the background monologue agent at work.",
+    mobileLead: "This shows the background monologue agent at work.",
+    body: "In this 3:12 AM run, it handled housekeeping—fixing a flaky test, maintaining two Wiki notes, and checking things you asked it to watch. Routine work stays quiet, leaving only the decision card below",
+    desktopActionBefore: "—try clicking ",
+    desktopActionStrong: "Ship now",
+    desktopActionAfter: " or Hold for Monday.",
+    mobileAction: " waiting for your call.",
     screenshot: "/screenshots/tour-monologue.png",
-    alt: "Pitchfork Desktop main conversation with overnight Background Monologue summary and the interactive Attention Dock",
+    alt: "Pitchfork desktop app showing a background monologue agent summary and a single Ship now or Hold for Monday decision card",
   },
 ] as const;
 
@@ -51,24 +63,24 @@ const PROBLEM_BEATS = [
   {
     problem: "Single-chat bots queue your follow-up messages while working on an earlier request.",
     solution:
-      "Pitchfork forks heavy work into background agents and merges results back so chat stays open.",
+      "Pitchfork forks tasks into parallel agents and keeps your chat open instead of stalling behind one request.",
   },
   {
     problem:
       "Parallel coding sessions scatter your work and context across separate tabs and threads.",
     solution:
-      "Pitchfork keeps one permanent conversation across every project so you never juggle tabs.",
+      "Pitchfork owns your main conversation—carrying context across projects, providers, and session resets.",
   },
   {
     problem: "Memory stays stuck inside one tool or repo instead of compounding across your work.",
     solution:
-      "Pitchfork extracts durable rules into one inherited Wiki that every harness reads and updates.",
+      "Pitchfork saves lasting rules in one shared Wiki that every agent reads and updates.",
   },
   {
     problem:
-      "Isolated scheduled prompts miss how open projects and shared rules affect one another.",
+      "Reactive coding agents wait for your next prompt—leaving housekeeping, memory upkeep, and ongoing checks to you.",
     solution:
-      "Pitchfork runs one Background Monologue across every project to fix drift and brief you concisely.",
+      "Pitchfork runs a background monologue agent for housekeeping and proactivity—maintaining your Wiki and taking care of things you ask it to watch or do.",
   },
 ] as const;
 
@@ -85,7 +97,8 @@ type CellStatus = "yes" | "partial" | "no";
 
 interface CompareCell {
   status: CellStatus;
-  text: string;
+  label: string;
+  note?: string;
 }
 
 const COMPARE_TOOLS = [
@@ -104,79 +117,93 @@ const COMPARE_ROWS: {
   {
     label: "Always ready",
     values: {
-      pitchfork: { status: "yes", text: "Permanent trunk" },
-      claude: { status: "partial", text: "Partial · Subagents" },
-      codex: { status: "partial", text: "Partial · Subagents" },
-      t3: { status: "partial", text: "Partial · Delegation" },
-      hermes: { status: "partial", text: "Partial · Subagents" },
-      grok: { status: "no", text: "No · Often queues" },
+      pitchfork: { status: "yes", label: "Main conversation" },
+      claude: { status: "partial", label: "Subagents" },
+      codex: { status: "partial", label: "Subagents" },
+      t3: { status: "partial", label: "Delegation" },
+      hermes: { status: "partial", label: "Subagents" },
+      grok: { status: "no", label: "Often queues", note: "Often queues follow-up messages" },
     },
   },
   {
     label: "Zero tab juggling",
     values: {
-      pitchfork: { status: "yes", text: "One chat" },
+      pitchfork: { status: "yes", label: "One chat" },
       claude: {
         status: "partial",
-        text: "Partial · Subagents from chat, but work splits into sessions/tabs",
+        label: "Sessions & tabs",
+        note: "Supports subagents inside a session; broader work splits across sessions and tabs",
       },
       codex: {
         status: "partial",
-        text: "Partial · Subagents from chat, but work splits into separate tasks",
+        label: "Separate tasks",
+        note: "Supports subagents inside a session; broader work splits into separate tasks",
       },
-      t3: { status: "no", text: "No · Task sessions" },
-      hermes: { status: "partial", text: "Partial · Channels" },
-      grok: { status: "yes", text: "Yes · Single chat" },
+      t3: { status: "no", label: "Task sessions", note: "Work splits into task sessions" },
+      hermes: { status: "partial", label: "Channels" },
+      grok: { status: "yes", label: "Single chat" },
     },
   },
   {
     label: "Runs your harnesses",
     values: {
-      pitchfork: { status: "yes", text: "6+ harnesses" },
-      claude: { status: "no", text: "No · Own loop" },
-      codex: { status: "no", text: "No · Own loop" },
-      t3: { status: "partial", text: "Partial · Multi-UI" },
-      hermes: { status: "no", text: "No · Own harness" },
-      grok: { status: "no", text: "No · Closed bot" },
+      pitchfork: { status: "yes", label: "6+ harnesses" },
+      claude: { status: "no", label: "Own loop", note: "Runs only its own agent loop" },
+      codex: { status: "no", label: "Own loop", note: "Runs only its own agent loop" },
+      t3: {
+        status: "partial",
+        label: "Multi-harness",
+        note: "Unifies multiple CLIs in separate task threads",
+      },
+      hermes: { status: "no", label: "Own harness", note: "Runs only its own harness" },
+      grok: { status: "no", label: "Closed bot", note: "Closed single-model assistant" },
     },
   },
   {
     label: "Inherited Wiki",
     values: {
-      pitchfork: { status: "yes", text: "Auto-updated tree" },
-      claude: { status: "partial", text: "Partial · Auto-memory" },
-      codex: { status: "partial", text: "Partial · Project files" },
-      t3: { status: "no", text: "No · Not built in" },
-      hermes: { status: "partial", text: "Partial · Skill notes" },
-      grok: { status: "no", text: "No · Flat memory" },
+      pitchfork: { status: "yes", label: "Auto-updated tree" },
+      claude: { status: "partial", label: "Auto-memory" },
+      codex: { status: "partial", label: "Project files" },
+      t3: { status: "no", label: "Not built in", note: "No built-in inherited Wiki" },
+      hermes: { status: "partial", label: "Skill notes" },
+      grok: { status: "no", label: "Flat memory", note: "Flat memory without project inheritance" },
     },
   },
   {
     label: "Background Monologue",
     values: {
-      pitchfork: { status: "yes", text: "Always-on" },
-      claude: { status: "partial", text: "Partial · Scheduled tasks" },
-      codex: { status: "partial", text: "Partial · Automations" },
-      t3: { status: "no", text: "No · Per-task" },
-      hermes: { status: "partial", text: "Partial · Schedules" },
-      grok: { status: "no", text: "No · Reactive" },
+      pitchfork: {
+        status: "yes",
+        label: "Opt-in loop",
+        note: "Always-on background monologue agent (opt-in; starts disabled on fresh installs)",
+      },
+      claude: { status: "partial", label: "Scheduled tasks" },
+      codex: { status: "partial", label: "Automations" },
+      t3: { status: "no", label: "Per-task", note: "No cross-project background monologue agent" },
+      hermes: { status: "partial", label: "Schedules" },
+      grok: { status: "no", label: "Reactive", note: "Waits for your prompt" },
     },
   },
   {
     label: "Desktop, TUI & iOS",
     values: {
-      pitchfork: { status: "yes", text: "Mac, TUI, iOS" },
-      claude: { status: "partial", text: "Partial · CLI & extensions" },
-      codex: { status: "partial", text: "Partial · App & CLI" },
-      t3: { status: "partial", text: "Partial · UI & phone" },
-      hermes: { status: "partial", text: "Partial · Plugins" },
-      grok: { status: "no", text: "No · Closed app" },
+      pitchfork: { status: "yes", label: "Mac, TUI, iOS" },
+      claude: { status: "partial", label: "CLI & extensions" },
+      codex: { status: "partial", label: "App & CLI" },
+      t3: {
+        status: "partial",
+        label: "Desktop & web",
+        note: "Desktop, web, and phone clients (no native TUI)",
+      },
+      hermes: { status: "partial", label: "CLI & plugins" },
+      grok: { status: "no", label: "Closed app", note: "Closed app experience" },
     },
   },
 ];
 
-const glyphFor = (status: CellStatus) =>
-  status === "yes" ? "✓" : status === "partial" ? "◐" : "—";
+const cellTitle = (toolName: string, cell: CompareCell) =>
+  `${toolName}: ${cell.note ?? cell.label}`;
 ---
 
 <html lang="en" data-theme="light">
@@ -187,7 +214,7 @@ const glyphFor = (status: CellStatus) =>
     <meta name="theme-color" content="#F8F9FA" />
     <meta
       name="description"
-      content="A simple, dependable tool you just talk to. Pitchfork runs the coding harnesses you already trust underneath, forks work into the background so chat never stalls, and learns your rules as you work together."
+      content="Pitchfork is an extensible meta-harness that simplifies working with agents. It owns your main conversation, tags projects automatically so you never manage them, forks parallel work so chat stays open, and saves your rules in an inherited Wiki."
     />
     <title>Pitchfork — One Agent. The only one you need</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
@@ -248,10 +275,10 @@ const glyphFor = (status: CellStatus) =>
               The only one you need
             </h1>
             <p class="pf-hero-lede">
-              A simple, dependable tool you just talk to. Pitchfork runs the
-              coding harnesses you already trust underneath, forks work into the
-              background so chat never stalls, and learns your rules as you work
-              together.
+              An extensible meta-harness that simplifies working with agents.
+              Pitchfork owns your main conversation, tags projects automatically
+              so you never manage them, forks parallel tasks so chat never
+              blocks, and carries your rules across every coding tool underneath.
             </p>
 
             <div class="pf-hero-actions">
@@ -286,7 +313,7 @@ const glyphFor = (status: CellStatus) =>
             </div>
           </div>
 
-          <!-- Interactive 3-Beat Instructional Walkthrough -->
+          <!-- Interactive 3-Step Guided Walkthrough (separated site guide card + standalone dark app window) -->
           <div
             class="pf-tour"
             id="walkthrough"
@@ -294,129 +321,117 @@ const glyphFor = (status: CellStatus) =>
             role="region"
             aria-label="Interactive walkthrough"
           >
-            <div class="pf-tour__topbar">
-              <div class="pf-tour__status" aria-live="polite">
-                <strong>Guided walkthrough</strong>
-                <span aria-hidden="true">·</span>
-                <span data-tour-counter>Step 1 of 3</span>
+            <div class="pf-tour__card">
+              <div class="pf-tour__bar">
+                <div
+                  class="pf-tour__chapters"
+                  role="tablist"
+                  aria-label="Walkthrough chapters"
+                >
+                  {TOUR_STEPS.map((step, idx) => (
+                    <button
+                      type="button"
+                      role="tab"
+                      class="pf-tour__chapter"
+                      id={`tour-tab-${step.id}`}
+                      aria-controls={`tour-panel-${step.id}`}
+                      aria-selected={idx === 0 ? "true" : "false"}
+                      tabindex={idx === 0 ? 0 : -1}
+                      data-tour-step={idx}
+                      data-tour-scenario={step.scenario}
+                      data-guide-lead={step.lead}
+                      data-guide-mobile-lead={step.mobileLead}
+                      data-guide-body={step.body}
+                      data-guide-before={step.desktopActionBefore}
+                      data-guide-strong={step.desktopActionStrong}
+                      data-guide-after={step.desktopActionAfter}
+                      data-guide-mobile={step.mobileAction}
+                    >
+                      <span class="pf-tour__num">{step.num}</span>
+                      <span class="pf-tour__label">{step.label}</span>
+                    </button>
+                  ))}
+                </div>
+
+                <div class="pf-tour__actions">
+                  <button
+                    class="pf-tour__nav-btn pf-tour__nav-btn--play"
+                    type="button"
+                    data-tour-play
+                    data-state="idle"
+                    aria-pressed="false"
+                  >
+                    <span class="pf-tour__play-icons" aria-hidden="true">
+                      <svg class="pf-tour__icon pf-tour__icon--play" width="12" height="12" viewBox="0 0 12 12" fill="currentColor">
+                        <path d="M2.5 1.8L10 6L2.5 10.2V1.8Z" />
+                      </svg>
+                      <svg class="pf-tour__icon pf-tour__icon--pause" width="12" height="12" viewBox="0 0 12 12" fill="currentColor">
+                        <rect x="2.2" y="1.8" width="2.6" height="8.4" rx="0.6" />
+                        <rect x="7.2" y="1.8" width="2.6" height="8.4" rx="0.6" />
+                      </svg>
+                      <svg class="pf-tour__icon pf-tour__icon--replay" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M2.2 4.8A4.2 4.2 0 1 1 2.8 8.3" />
+                        <path d="M2.2 1.9V4.8H5.1" />
+                      </svg>
+                    </span>
+                    <span data-tour-play-label>Play demo</span>
+                  </button>
+                  <a class="pf-tour__full-link" href={DEMO_URL}>
+                    Open full screen
+                    <span aria-hidden="true">↗</span>
+                  </a>
+                </div>
               </div>
-              <div class="pf-tour__controls">
-                <button
-                  class="pf-tour__nav-btn pf-tour__nav-btn--play"
-                  type="button"
-                  data-tour-play
-                  data-state="idle"
-                  aria-pressed="false"
-                >
-                  <span class="pf-tour__play-icons" aria-hidden="true">
-                    <svg class="pf-tour__icon pf-tour__icon--play" width="12" height="12" viewBox="0 0 12 12" fill="currentColor">
-                      <path d="M2.5 1.8L10 6L2.5 10.2V1.8Z" />
-                    </svg>
-                    <svg class="pf-tour__icon pf-tour__icon--pause" width="12" height="12" viewBox="0 0 12 12" fill="currentColor">
-                      <rect x="2.2" y="1.8" width="2.6" height="8.4" rx="0.6" />
-                      <rect x="7.2" y="1.8" width="2.6" height="8.4" rx="0.6" />
-                    </svg>
-                    <svg class="pf-tour__icon pf-tour__icon--replay" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                      <path d="M2.2 4.8A4.2 4.2 0 1 1 2.8 8.3" />
-                      <path d="M2.2 1.9V4.8H5.1" />
-                    </svg>
-                  </span>
-                  <span data-tour-play-label>Play demo</span>
-                </button>
-                <button
-                  class="pf-tour__nav-btn"
-                  type="button"
-                  data-tour-prev
-                  disabled
-                >
-                  Previous
-                </button>
-                <button
-                  class="pf-tour__nav-btn pf-tour__nav-btn--next"
-                  type="button"
-                  data-tour-next
-                >
-                  Next step →
-                </button>
+
+              <div class="pf-tour__guide" aria-live="polite">
+                <p class="pf-tour__guide-lead pf-tour__desktop-cue" data-tour-guide-lead>{TOUR_STEPS[0].lead}</p>
+                <p class="pf-tour__guide-lead pf-tour__mobile-cue" data-tour-guide-mobile-lead>{TOUR_STEPS[0].mobileLead}</p>
+                <p class="pf-tour__guide-text pf-tour__desktop-cue" data-tour-guide-desktop>{`${TOUR_STEPS[0].body}${TOUR_STEPS[0].desktopActionBefore}${TOUR_STEPS[0].desktopActionStrong}${TOUR_STEPS[0].desktopActionAfter}`}</p>
+                <p class="pf-tour__guide-text pf-tour__mobile-cue" data-tour-guide-mobile>{`${TOUR_STEPS[0].body}${TOUR_STEPS[0].mobileAction}`}</p>
+              </div>
+
+              <div class="pf-tour__progress" aria-hidden="true">
+                <div class="pf-tour__progress-fill" data-tour-progress-fill></div>
               </div>
             </div>
 
-            <div
-              class="pf-tour__chapters"
-              role="tablist"
-              aria-label="Walkthrough chapters"
-            >
-              {TOUR_STEPS.map((step, idx) => (
-                <button
-                  type="button"
-                  role="tab"
-                  class="pf-tour__chapter"
-                  id={`tour-tab-${step.id}`}
-                  aria-controls={`tour-panel-${step.id}`}
-                  aria-selected={idx === 0 ? "true" : "false"}
-                  tabindex={idx === 0 ? 0 : -1}
-                  data-tour-step={idx}
-                  data-tour-scenario={step.scenario}
-                  data-watch-title={step.watchTitle}
-                  data-watch-desc={step.watchDesc}
-                >
-                  <span class="pf-tour__num">{step.num}</span>
-                  <span class="pf-tour__label">{step.label}</span>
-                </button>
-              ))}
-            </div>
-
-            <div class="pf-tour__watch">
-              <div class="pf-tour__watch-copy">
-                <span class="pf-tour__watch-kicker">Watch this</span>
-                <p class="pf-tour__watch-title" data-tour-watch-title>
-                  {TOUR_STEPS[0].watchTitle}
-                </p>
-                <p class="pf-tour__watch-desc" data-tour-watch-desc>
-                  {TOUR_STEPS[0].watchDesc}
-                </p>
+            <div class="pf-tour__window">
+              <div
+                class="pf-tour__iframe-wrap"
+                id="pf-tour-desktop-panel"
+                role="tabpanel"
+                aria-labelledby="tour-tab-fork"
+                data-tour-desktop-panel
+              >
+                <iframe
+                  data-embed-frame
+                  data-embed-base={DEMO_BASE}
+                  title="Interactive Pitchfork Desktop walkthrough"
+                  loading="eager"
+                  allow="clipboard-write"
+                ></iframe>
               </div>
-              <a class="pf-tour__full-link" href={DEMO_URL}>
-                Open full screen
-                <span aria-hidden="true">↗</span>
-              </a>
-            </div>
 
-            <div
-              class="pf-tour__iframe-wrap"
-              id="pf-tour-desktop-panel"
-              role="tabpanel"
-              aria-labelledby="tour-tab-fork"
-              data-tour-desktop-panel
-            >
-              <iframe
-                data-embed-frame
-                data-embed-base={DEMO_BASE}
-                title="Interactive Pitchfork Desktop walkthrough"
-                loading="eager"
-                allow="clipboard-write"
-              ></iframe>
-            </div>
-
-            <div class="pf-tour__mobile-shots">
-              {TOUR_STEPS.map((step, idx) => (
-                <figure
-                  id={`tour-panel-${step.id}`}
-                  role="tabpanel"
-                  aria-labelledby={`tour-tab-${step.id}`}
-                  data-tour-mobile-panel={idx}
-                  hidden={idx !== 0}
-                >
-                  <img
-                    src={step.screenshot}
-                    alt={step.alt}
-                    width="1120"
-                    height="700"
-                    loading={idx === 0 ? "eager" : "lazy"}
-                    decoding={idx === 0 ? "sync" : "async"}
-                  />
-                </figure>
-              ))}
+              <div class="pf-tour__mobile-shots">
+                {TOUR_STEPS.map((step, idx) => (
+                  <figure
+                    id={`tour-panel-${step.id}`}
+                    role="tabpanel"
+                    aria-labelledby={`tour-tab-${step.id}`}
+                    data-tour-mobile-panel={idx}
+                    hidden={idx !== 0}
+                  >
+                    <img
+                      src={step.screenshot}
+                      alt={step.alt}
+                      width="1120"
+                      height="700"
+                      loading={idx === 0 ? "eager" : "lazy"}
+                      decoding={idx === 0 ? "sync" : "async"}
+                    />
+                  </figure>
+                ))}
+              </div>
             </div>
           </div>
         </div>
@@ -461,9 +476,9 @@ const glyphFor = (status: CellStatus) =>
             <div class="pf-pullout__left">
               <TridentMark size={38} idSuffix="pullout" />
               <div>
-                <p class="pf-pullout__title">Just talk to it.</p>
+                <p class="pf-pullout__title">Just talk to it</p>
                 <p class="pf-pullout__sub">
-                  One dependable implement for your whole workflow.
+                  One chat that runs your agents and remembers your rules.
                 </p>
               </div>
             </div>
@@ -483,12 +498,11 @@ const glyphFor = (status: CellStatus) =>
           <div class="pf-section-head pf-section-head--dark">
             <span class="pf-eyebrow pf-eyebrow--dark">Meta-harness</span>
             <h2 id="meta-harness-heading">
-              Runs the harnesses you already trust underneath
+              Works with the coding tools you already use
             </h2>
             <p>
-              Keep the models and coding runners you prefer while Pitchfork
-              manages one conversation, shared memory, and calm approvals across
-              every screen.
+              Keep the models and coding tools you prefer. Pitchfork handles one
+              chat, shared notes, and approvals across every device.
             </p>
           </div>
 
@@ -512,16 +526,16 @@ const glyphFor = (status: CellStatus) =>
                 </div>
                 <ul class="pf-arch-hub__list">
                   <li>
-                    <strong>One Trunk</strong>
-                    <span>Single conversation that forks work without blocking</span>
+                    <strong>Main Conversation</strong>
+                    <span>Owns your chat, tags projects automatically, and forks parallel agents</span>
                   </li>
                   <li>
-                    <strong>Structured Wiki</strong>
-                    <span>Updated as you work; trimmed on scheduled maintenance</span>
+                    <strong>Shared Wiki</strong>
+                    <span>Saves your rules and cleans up old notes</span>
                   </li>
                   <li>
-                    <strong>Extension System</strong>
-                    <span>Custom tools, native views, and calm approvals</span>
+                    <strong>Extensions</strong>
+                    <span>Extensions, skills, custom tools, hooks, and views</span>
                   </li>
                 </ul>
               </div>
@@ -538,7 +552,7 @@ const glyphFor = (status: CellStatus) =>
                   <div class="pf-arch-client">
                     <strong>Terminal</strong>
                     <span>
-                      <code>fk-rex</code> over SSH
+                      <code>fk</code> TUI &amp; CLI over SSH
                     </span>
                   </div>
                   <div class="pf-arch-client">
@@ -563,18 +577,19 @@ const glyphFor = (status: CellStatus) =>
               </div>
               <div class="pf-arch-note">
                 <span class="pf-arch-note__num">02</span>
-                <h3>Shared memory that compounds</h3>
+                <h3>Shared memory that grows</h3>
                 <p>
-                  Corrections and project doctrines flow into one structured
-                  Wiki that every runner reads on future work.
+                  Corrections and project rules go into one shared Wiki that
+                  every agent reads before future work.
                 </p>
               </div>
               <div class="pf-arch-note">
                 <span class="pf-arch-note__num">03</span>
                 <h3>One live workspace on every device</h3>
                 <p>
-                  Start talking on Desktop, check progress over SSH, and answer
-                  a real decision from your iPhone.
+                  Start on Desktop, check progress over SSH, or answer from
+                  iPhone—with built-in Pages, designs, inline charts, HTML
+                  embeds, and diffs right inside chat.
                 </p>
               </div>
             </div>
@@ -597,8 +612,8 @@ const glyphFor = (status: CellStatus) =>
               <div class="pf-bento-sky__scrim">
                 <h3>Just talk to it</h3>
                 <p>
-                  Say what you need in plain language. No tab juggling, manual
-                  queues, or prompt rituals to remember between sessions.
+                  Say what you need in plain English. No tab juggling, manual
+                  queues, or extra setup between sessions.
                 </p>
               </div>
             </article>
@@ -633,10 +648,10 @@ const glyphFor = (status: CellStatus) =>
             <article class="pf-bento-card">
               <div>
                 <span class="pf-bento-index">02</span>
-                <h3>Extracts new doctrines automatically</h3>
+                <h3>Saves your rules as you work</h3>
                 <p>
-                  Your agent proposes Wiki updates as you work together, then
-                  trims and prunes stale entries during scheduled maintenance.
+                  When you correct a mistake, Pitchfork writes the rule to your
+                  Wiki and cleans out old entries on its own.
                 </p>
               </div>
             </article>
@@ -644,10 +659,11 @@ const glyphFor = (status: CellStatus) =>
             <article class="pf-bento-card">
               <div>
                 <span class="pf-bento-index">03</span>
-                <h3>Proactive Background Monologue</h3>
+                <h3>Background monologue</h3>
                 <p>
-                  Checks open projects in the background, handles routine wiki
-                  upkeep on its own, and tells you concisely what changed.
+                  Mark a Project as delegated and the background monologue agent
+                  proactively maintains it—handling housekeeping, Wiki upkeep,
+                  and watches you set.
                 </p>
               </div>
             </article>
@@ -655,10 +671,11 @@ const glyphFor = (status: CellStatus) =>
             <article class="pf-bento-card">
               <div>
                 <span class="pf-bento-index">04</span>
-                <h3>Extension system &amp; calm Attention Dock</h3>
+                <h3>Rich chat &amp; easy to extend</h3>
                 <p>
-                  Add custom tools, native views, and sandboxed panels. Routine
-                  updates stay quiet; only real decisions interrupt your day.
+                  Built-in Pages, design tools, and inline visuals, HTML embeds,
+                  and diffs right in chat. Customize Pitchfork with extensions,
+                  skills, and custom tools.
                 </p>
               </div>
             </article>
@@ -682,14 +699,6 @@ const glyphFor = (status: CellStatus) =>
             </p>
           </div>
 
-          <p class="pf-compare-legend" aria-label="Comparison key">
-            <span class="pf-status__mark pf-status__mark--yes" aria-hidden="true">✓</span> Built-in
-            &nbsp;·&nbsp;
-            <span class="pf-status__mark pf-status__mark--partial" aria-hidden="true">◐</span> Partial
-            &nbsp;·&nbsp;
-            <span class="pf-status__mark pf-status__mark--no" aria-hidden="true">—</span> None
-          </p>
-
           <!-- Desktop 6-way table -->
           <div class="pf-compare-table-wrap">
             <table class="pf-compare-table">
@@ -699,7 +708,7 @@ const glyphFor = (status: CellStatus) =>
                   {COMPARE_TOOLS.map((tool) => (
                     <th
                       scope="col"
-                      class={tool.featured ? "is-pitchfork" : "is-symbol"}
+                      class={tool.featured ? "is-pitchfork" : "is-competitor"}
                     >
                       {tool.name}
                     </th>
@@ -712,29 +721,37 @@ const glyphFor = (status: CellStatus) =>
                     <th scope="row">{row.label}</th>
                     {COMPARE_TOOLS.map((tool) => {
                       const cell = row.values[tool.key];
+                      const titleText = cellTitle(tool.name, cell);
                       if (tool.featured) {
                         return (
                           <td class="is-pitchfork">
-                            <span class={`pf-status pf-status--${cell.status}`}>
-                              <span class="pf-status__mark" aria-hidden="true">
-                                {glyphFor(cell.status)}
-                              </span>
-                              <span>{cell.text}</span>
+                            <span class="pf-status pf-status--yes">
+                              <span class="pf-status__mark" aria-hidden="true">✓</span>
+                              <span>{cell.label}</span>
                             </span>
                           </td>
                         );
                       }
-                      return (
-                        <td class="is-symbol">
-                          <span
-                            class={`pf-status pf-status--${cell.status} pf-status--symbol`}
-                            title={cell.text}
-                            aria-label={`${tool.name}: ${cell.text}`}
-                          >
-                            <span class="pf-status__mark" aria-hidden="true">
-                              {glyphFor(cell.status)}
+                      if (cell.status === "yes") {
+                        return (
+                          <td class="is-competitor" title={cell.note} aria-label={titleText}>
+                            <span class="pf-status pf-status--yes">
+                              <span class="pf-status__mark" aria-hidden="true">✓</span>
+                              <span>{cell.label}</span>
                             </span>
-                          </span>
+                          </td>
+                        );
+                      }
+                      if (cell.status === "partial") {
+                        return (
+                          <td class="is-competitor" title={cell.note} aria-label={titleText}>
+                            <span class="pf-status pf-status--partial">{cell.label}</span>
+                          </td>
+                        );
+                      }
+                      return (
+                        <td class="is-competitor is-none" title={cell.note ?? cell.label} aria-label={titleText}>
+                          <span class="pf-status__mark" aria-hidden="true">—</span>
                         </td>
                       );
                     })}
@@ -744,36 +761,31 @@ const glyphFor = (status: CellStatus) =>
             </table>
           </div>
 
-          <!-- Mobile / tablet stacked cards (0px horizontal overflow) -->
+          <!-- Mobile / tablet stacked cards (single-column rows, 0px horizontal overflow) -->
           <div class="pf-compare-cards" aria-label="Comparison cards">
             {COMPARE_TOOLS.map((tool) => (
               <article
                 class={`pf-compare-card${tool.featured ? " pf-compare-card--pitchfork" : ""}`}
               >
                 <div class="pf-compare-card__head">{tool.name}</div>
-                <dl class={tool.featured ? undefined : "pf-compare-card__grid"}>
+                <dl>
                   {COMPARE_ROWS.map((row) => {
                     const cell = row.values[tool.key];
+                    const titleText = cellTitle(tool.name, cell);
                     return (
                       <div class="pf-compare-card__row">
                         <dt>{row.label}</dt>
-                        <dd>
-                          {tool.featured ? (
-                            <span class={`pf-status pf-status--${cell.status}`}>
-                              <span class="pf-status__mark" aria-hidden="true">
-                                {glyphFor(cell.status)}
-                              </span>
-                              <span>{cell.text}</span>
+                        <dd title={cell.note} aria-label={titleText}>
+                          {cell.status === "yes" ? (
+                            <span class="pf-status pf-status--yes">
+                              <span class="pf-status__mark" aria-hidden="true">✓</span>
+                              <span>{cell.label}</span>
                             </span>
+                          ) : cell.status === "partial" ? (
+                            <span class="pf-status pf-status--partial">{cell.label}</span>
                           ) : (
-                            <span
-                              class={`pf-status pf-status--${cell.status} pf-status--symbol`}
-                              title={cell.text}
-                              aria-label={`${tool.name}: ${cell.text}`}
-                            >
-                              <span class="pf-status__mark" aria-hidden="true">
-                                {glyphFor(cell.status)}
-                              </span>
+                            <span class="pf-status pf-status--no">
+                              <span class="pf-status__mark" aria-hidden="true">—</span>
                             </span>
                           )}
                         </dd>
@@ -871,13 +883,20 @@ const glyphFor = (status: CellStatus) =>
       const tabs = [...document.querySelectorAll("[data-tour-step]")];
       const desktopPanel = document.querySelector("[data-tour-desktop-panel]");
       const mobilePanels = [...document.querySelectorAll("[data-tour-mobile-panel]")];
-      const counter = document.querySelector("[data-tour-counter]");
-      const watchTitle = document.querySelector("[data-tour-watch-title]");
-      const watchDesc = document.querySelector("[data-tour-watch-desc]");
+      const guideLead = document.querySelector("[data-tour-guide-lead]");
+      const guideMobileLead = document.querySelector("[data-tour-guide-mobile-lead]");
+      const guideDesktop = document.querySelector("[data-tour-guide-desktop]");
+      const guideMobile = document.querySelector("[data-tour-guide-mobile]");
       const playBtn = document.querySelector("[data-tour-play]");
       const playLabel = document.querySelector("[data-tour-play-label]");
-      const prevBtn = document.querySelector("[data-tour-prev]");
-      const nextBtn = document.querySelector("[data-tour-next]");
+      const progressFill = document.querySelector("[data-tour-progress-fill]");
+
+      const setProgress = (value, active) => {
+        if (!progressFill) return;
+        const clamped = Math.max(0, Math.min(1, Number(value) || 0));
+        progressFill.style.transform = `scaleX(${active ? clamped : 0})`;
+        progressFill.style.opacity = active ? "1" : "0";
+      };
 
       let currentIndex = 0;
       let playbackStatus = "idle";
@@ -907,6 +926,7 @@ const glyphFor = (status: CellStatus) =>
           playLabel.textContent = "Play demo";
           playBtn.setAttribute("aria-pressed", "false");
           playBtn.dataset.state = "idle";
+          setProgress(0, false);
         }
       };
 
@@ -1002,13 +1022,13 @@ const glyphFor = (status: CellStatus) =>
 
         syncTabPanelsAria();
 
-        if (counter) counter.textContent = `Step ${clamped + 1} of ${tabs.length}`;
-        if (watchTitle) watchTitle.textContent = tab.dataset.watchTitle || "";
-        if (watchDesc) watchDesc.textContent = tab.dataset.watchDesc || "";
-        if (prevBtn) prevBtn.disabled = clamped === 0;
-        if (nextBtn) {
-          nextBtn.disabled = clamped === tabs.length - 1;
-          nextBtn.textContent = clamped === tabs.length - 1 ? "Done" : "Next step →";
+        if (guideLead) guideLead.textContent = tab.dataset.guideLead || "";
+        if (guideMobileLead) guideMobileLead.textContent = tab.dataset.guideMobileLead || "";
+        if (guideDesktop) {
+          guideDesktop.textContent = `${tab.dataset.guideBody || ""}${tab.dataset.guideBefore || ""}${tab.dataset.guideStrong || ""}${tab.dataset.guideAfter || ""}`;
+        }
+        if (guideMobile) {
+          guideMobile.textContent = `${tab.dataset.guideBody || ""}${tab.dataset.guideMobile || ""}`;
         }
       };
 
@@ -1062,9 +1082,6 @@ const glyphFor = (status: CellStatus) =>
         });
       });
 
-      prevBtn?.addEventListener("click", () => setStep(currentIndex - 1));
-      nextBtn?.addEventListener("click", () => setStep(currentIndex + 1));
-
       window.addEventListener("message", (event) => {
         if (!booted || mobileOrTouch.matches) return;
         if (event.origin !== window.location.origin || event.source !== frame?.contentWindow) return;
@@ -1097,6 +1114,13 @@ const glyphFor = (status: CellStatus) =>
             payload.status === "ended"
           ) {
             renderPlayButton(payload.status);
+          }
+          if (typeof payload.beatProgress === "number") {
+            const active =
+              payload.status === "playing" ||
+              payload.status === "paused" ||
+              payload.status === "ended";
+            setProgress(payload.beatProgress, active);
           }
         }
       });
