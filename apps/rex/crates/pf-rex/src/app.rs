@@ -20,7 +20,7 @@ use crossterm::terminal::{
 use futures_util::StreamExt;
 use pf_client::{FkdClient, WsControl, WsNotification, spawn_ws_loop};
 use pf_core::demo::load_demo_state;
-use pf_core::format::now_unix_ms;
+use pf_core::format::{now_iso_utc, now_unix_ms};
 use pf_core::servers::{self, ServerProfile, ServerStore};
 use pf_core::state::{ConnectionMode, WsState};
 use pf_core::{
@@ -141,6 +141,13 @@ pub enum AsyncAction {
         local_id: String,
         error: String,
     },
+    PageCommentReplyFailed {
+        generation: u64,
+        page_id: String,
+        comment_id: String,
+        reply_id: String,
+        error: String,
+    },
     PageCommentResolveFailed {
         generation: u64,
         page_id: String,
@@ -170,6 +177,13 @@ pub enum AsyncAction {
         local_id: String,
         error: String,
     },
+    DesignCommentReplyFailed {
+        generation: u64,
+        design_id: String,
+        comment_id: String,
+        reply_id: String,
+        error: String,
+    },
     DesignCommentResolveFailed {
         generation: u64,
         design_id: String,
@@ -185,6 +199,9 @@ pub enum AsyncAction {
         generation: u64,
         restore_notes: Vec<DraftReviewNote>,
         error: String,
+    },
+    MainResetSucceeded {
+        generation: u64,
     },
     WikiNodeLoaded {
         generation: u64,
@@ -245,8 +262,6 @@ pub struct App {
     pub rail_open: bool,
     /// Narrow modal rail drawer (`width < 80`, closed by default on startup!).
     pub narrow_drawer_open: bool,
-    pub inbox_open: bool,
-    pub inbox_selected: usize,
     pub attention_open: bool,
     pub attention_selected: usize,
     pub discuss_attached: Option<String>,
@@ -257,9 +272,12 @@ pub struct App {
     pub goal_editing: bool,
     pub goal_draft: String,
     pub ledger_searching: bool,
+    pub ledger_manual_scroll: bool,
     pub settings_scroll: usize,
     pub help_open: bool,
     pub should_quit: bool,
+    last_ctrl_c_at: Option<std::time::Instant>,
+    local_reply_seq: u64,
     pub pending_tg_launch: Option<ZoomTarget>,
     pub last_layout: Option<FrameLayout>,
     pub client: Option<FkdClient>,
@@ -323,8 +341,6 @@ impl App {
             media_cap,
             rail_open: true,
             narrow_drawer_open: false,
-            inbox_open: false,
-            inbox_selected: 0,
             attention_open: false,
             attention_selected: 0,
             discuss_attached: None,
@@ -335,9 +351,12 @@ impl App {
             goal_editing: false,
             goal_draft: String::new(),
             ledger_searching: false,
+            ledger_manual_scroll: false,
             settings_scroll: 0,
             help_open: false,
             should_quit: false,
+            last_ctrl_c_at: None,
+            local_reply_seq: 0,
             pending_tg_launch: None,
             last_layout: None,
             client: None,
@@ -422,8 +441,6 @@ impl App {
             media_cap,
             rail_open: true,
             narrow_drawer_open: false,
-            inbox_open: false,
-            inbox_selected: 0,
             attention_open: false,
             attention_selected: 0,
             discuss_attached: None,
@@ -434,9 +451,12 @@ impl App {
             goal_editing: false,
             goal_draft: String::new(),
             ledger_searching: false,
+            ledger_manual_scroll: false,
             settings_scroll: 0,
             help_open: false,
             should_quit: false,
+            last_ctrl_c_at: None,
+            local_reply_seq: 0,
             pending_tg_launch: None,
             last_layout: None,
             client: Some(client.clone()),
@@ -525,7 +545,7 @@ impl App {
                 self.state.mode = Some(ConnectionMode::Offline);
                 self.state.notify(
                     format!(
-                        "Could not reach fkd at {}; use --demo for offline mode",
+                        "Could not reach fkd at {}; run `fk daemon start` (or use --demo)",
                         client.base_url()
                     ),
                     ToastLevel::Error,
@@ -703,8 +723,6 @@ impl App {
         self.pending_tg_launch = None;
         self.discuss_attached = None;
         self.secret_entry = None;
-        self.inbox_open = false;
-        self.inbox_selected = 0;
         self.attention_open = false;
         self.attention_selected = 0;
         self.new_project_open = false;
@@ -713,9 +731,11 @@ impl App {
         self.goal_editing = false;
         self.goal_draft.clear();
         self.ledger_searching = false;
+        self.ledger_manual_scroll = false;
         self.settings_scroll = 0;
         self.help_open = false;
         self.narrow_drawer_open = false;
+        self.last_ctrl_c_at = None;
         self.active_resync = None;
         self.library_req_seq = 0;
         self.page_req_seq = 0;
@@ -772,8 +792,6 @@ impl App {
                 media_cap: &self.media_cap,
                 rail_open: self.rail_open,
                 narrow_drawer_open: self.narrow_drawer_open,
-                inbox_open: self.inbox_open,
-                inbox_selected: self.inbox_selected,
                 attention_open: self.attention_open,
                 attention_selected: self.attention_selected,
                 secret_entry: self.secret_entry.clone(),
@@ -784,6 +802,7 @@ impl App {
                 goal_editing: self.goal_editing,
                 goal_draft: &self.goal_draft,
                 ledger_searching: self.ledger_searching,
+                ledger_manual_scroll: self.ledger_manual_scroll,
                 settings_scroll: self.settings_scroll,
                 help_open: self.help_open,
                 now_ms,
@@ -793,6 +812,13 @@ impl App {
             };
             captured = Some(render_app(frame, &view));
         })?;
+        if let Some(ref layout) = captured
+            && let Some(ref ml) = layout.main_layout
+            && self.state.main_surface == MainSurface::Main
+            && self.state.main_view_mode == MainViewMode::Ledger
+        {
+            self.state.ledger_scroll = ml.ledger_scroll_applied;
+        }
         self.last_layout = captured;
         Ok(())
     }
@@ -1428,6 +1454,21 @@ impl App {
                 self.state
                     .notify(format!("Add comment failed: {error}"), ToastLevel::Error);
             }
+            AsyncAction::PageCommentReplyFailed {
+                generation,
+                page_id,
+                comment_id,
+                reply_id,
+                error,
+            } if generation == active_gen => {
+                if let Some(page) = self.state.page_details.get_mut(&page_id)
+                    && let Some(c) = page.comments.iter_mut().find(|c| c.id == comment_id)
+                {
+                    c.replies.retain(|r| r.id != reply_id);
+                }
+                self.state
+                    .notify(format!("Reply failed: {error}"), ToastLevel::Error);
+            }
             AsyncAction::PageCommentResolveFailed {
                 generation,
                 page_id,
@@ -1511,6 +1552,21 @@ impl App {
                 self.state
                     .notify(format!("Add comment failed: {error}"), ToastLevel::Error);
             }
+            AsyncAction::DesignCommentReplyFailed {
+                generation,
+                design_id,
+                comment_id,
+                reply_id,
+                error,
+            } if generation == active_gen => {
+                if let Some(d) = self.state.design_details.get_mut(&design_id)
+                    && let Some(c) = d.comments.iter_mut().find(|c| c.id == comment_id)
+                {
+                    c.replies.retain(|r| r.id != reply_id);
+                }
+                self.state
+                    .notify(format!("Reply failed: {error}"), ToastLevel::Error);
+            }
             AsyncAction::DesignCommentResolveFailed {
                 generation,
                 design_id,
@@ -1547,6 +1603,12 @@ impl App {
                     format!("Review send failed (restored drafts): {error}"),
                     ToastLevel::Error,
                 );
+            }
+            AsyncAction::MainResetSucceeded { generation } if generation == active_gen => {
+                self.state.active_turns.remove("main");
+                self.state.chat_scroll = 0;
+                self.state
+                    .notify("Started a new Main segment", ToastLevel::Info);
             }
             AsyncAction::WikiNodeLoaded {
                 generation,
@@ -1750,10 +1812,21 @@ impl App {
                     }
                 }
                 MainViewMode::Ledger => {
+                    self.ledger_manual_scroll = true;
+                    let max_scroll = self
+                        .last_layout
+                        .as_ref()
+                        .and_then(|l| l.main_layout.as_ref())
+                        .map(|m| m.ledger_max_scroll);
                     if delta > 0 {
-                        self.state.ledger_selected = self.state.ledger_selected.saturating_sub(1);
+                        self.state.ledger_scroll =
+                            self.state.ledger_scroll.saturating_sub(delta as usize);
                     } else {
-                        self.state.ledger_selected = self.state.ledger_selected.saturating_add(1);
+                        let next = self.state.ledger_scroll.saturating_add((-delta) as usize);
+                        self.state.ledger_scroll = match max_scroll {
+                            Some(max) => next.min(max),
+                            None => next,
+                        };
                     }
                 }
             },
@@ -1818,8 +1891,8 @@ impl App {
             return;
         }
         if let Some(ml) = layout.main_layout.as_ref()
-            && row == ml.header_area.y
-            && col >= ml.header_area.x + ml.header_area.width.saturating_sub(24)
+            && let Some(toggle_rect) = ml.header_toggle_rect
+            && toggle_rect.contains(ratatui::layout::Position::new(col, row))
         {
             self.toggle_chat_ledger();
         }
@@ -1873,6 +1946,7 @@ impl App {
     pub fn toggle_chat_ledger(&mut self) {
         self.state.main_surface = MainSurface::Main;
         self.ledger_searching = false;
+        self.ledger_manual_scroll = false;
         self.state.main_view_mode = match self.state.main_view_mode {
             MainViewMode::Chat => MainViewMode::Ledger,
             MainViewMode::Ledger => MainViewMode::Chat,
@@ -1929,13 +2003,30 @@ impl App {
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) {
-        // Global quit always wins
-        if key.modifiers.contains(KeyModifiers::CONTROL)
-            && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('q'))
-        {
+        // Global quit: Ctrl+Q always quits immediately; Ctrl+C interrupts an
+        // active streaming turn first, then quits when idle or pressed twice.
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('q') {
             self.should_quit = true;
             return;
         }
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+            if self.has_active_main_turn() {
+                let now = std::time::Instant::now();
+                let second_press = self
+                    .last_ctrl_c_at
+                    .is_some_and(|prev| now.duration_since(prev) <= Duration::from_secs(2));
+                if second_press {
+                    self.should_quit = true;
+                } else {
+                    self.last_ctrl_c_at = Some(now);
+                    self.interrupt_active_turn(true);
+                }
+            } else {
+                self.should_quit = true;
+            }
+            return;
+        }
+        self.last_ctrl_c_at = None;
 
         // Server switcher toggle works from every surface except active Wiki editing
         // (where Ctrl+S saves the wiki page). Opening the switcher closes Help/Zoom
@@ -1948,7 +2039,6 @@ impl App {
             && !self.new_project_open
             && !self.goal_editing
             && !self.attention_open
-            && !self.inbox_open
             && !self.composer.model_picker_open
             && !self.composer.split_menu_open
             && !self.ledger_searching;
@@ -2008,10 +2098,6 @@ impl App {
             self.handle_attention_key(key);
             return;
         }
-        if self.inbox_open {
-            self.handle_inbox_key(key);
-            return;
-        }
 
         if self.composer.model_picker_open {
             self.handle_model_picker_key(key);
@@ -2066,21 +2152,20 @@ impl App {
                     let is_narrow = self
                         .last_layout
                         .as_ref()
-                        .and_then(|l| {
-                            l.composer_area
-                                .or(l.main_layout.as_ref().map(|m| m.body_area))
-                        })
-                        .is_some_and(|r| r.width < 80);
+                        .is_some_and(|l| l.workspace_width < 80);
                     if is_narrow {
                         self.narrow_drawer_open = !self.narrow_drawer_open;
                     } else {
                         self.rail_open = !self.rail_open;
-                        self.narrow_drawer_open = !self.narrow_drawer_open;
+                        self.narrow_drawer_open = false;
                     }
                     return;
                 }
                 KeyCode::Char('m') => {
                     self.composer.model_picker_open = !self.composer.model_picker_open;
+                    if self.composer.model_picker_open {
+                        self.sync_model_picker_selection();
+                    }
                     return;
                 }
                 KeyCode::Char('n') => {
@@ -2212,7 +2297,10 @@ impl App {
                 match key.code {
                     KeyCode::Esc => self.state.main_surface = MainSurface::Main,
                     KeyCode::Char('t') => self.theme = self.theme.toggle(),
-                    KeyCode::Char('m') => self.composer.model_picker_open = true,
+                    KeyCode::Char('m') => {
+                        self.composer.model_picker_open = true;
+                        self.sync_model_picker_selection();
+                    }
                     KeyCode::Down | KeyCode::PageDown => {
                         self.settings_scroll = self.settings_scroll.saturating_add(2);
                     }
@@ -2241,10 +2329,12 @@ impl App {
                 filter_main_ledger_tree(&base, self.state.ledger_filter, &self.state.ledger_query);
             match key.code {
                 KeyCode::Down if !filtered.is_empty() => {
+                    self.ledger_manual_scroll = false;
                     self.state.ledger_selected = (self.state.ledger_selected + 1) % filtered.len();
                     return;
                 }
                 KeyCode::Up if !filtered.is_empty() => {
+                    self.ledger_manual_scroll = false;
                     self.state.ledger_selected = if self.state.ledger_selected == 0 {
                         filtered.len() - 1
                     } else {
@@ -2253,6 +2343,7 @@ impl App {
                     return;
                 }
                 KeyCode::Enter if !filtered.is_empty() => {
+                    self.ledger_manual_scroll = false;
                     let sel = self
                         .state
                         .ledger_selected
@@ -2290,18 +2381,22 @@ impl App {
                         .slash_selected
                         .min(suggestions.len().saturating_sub(1));
                     let cmd = suggestions[sel].command.clone();
-                    if cmd == "/ledger" {
+                    if cmd == "/new" {
+                        self.composer.draft.clear();
+                        self.reset_main_segment();
+                    } else if cmd == "/ledger" {
                         self.composer.draft.clear();
                         self.toggle_chat_ledger();
                     } else if cmd == "/inbox" {
                         self.composer.draft.clear();
-                        self.inbox_open = true;
+                        self.attention_open = true;
                     } else if cmd == "/projects" {
                         self.composer.draft.clear();
                         self.state.focus_project(None);
                     } else if cmd == "/model" {
                         self.composer.draft.clear();
                         self.composer.model_picker_open = true;
+                        self.sync_model_picker_selection();
                     } else if cmd == "/help" {
                         self.composer.draft.clear();
                         self.help_open = true;
@@ -2348,10 +2443,18 @@ impl App {
             KeyCode::PageUp => self.scroll_active(6),
             KeyCode::PageDown => self.scroll_active(-6),
             KeyCode::Esc => {
-                self.composer.split_menu_open = false;
-                self.narrow_drawer_open = false;
-                self.state.toast = None;
-                self.discuss_attached = None;
+                if self.discuss_attached.is_none()
+                    && !self.composer.split_menu_open
+                    && !self.narrow_drawer_open
+                    && self.has_active_main_turn()
+                {
+                    self.interrupt_active_turn(false);
+                } else {
+                    self.composer.split_menu_open = false;
+                    self.narrow_drawer_open = false;
+                    self.state.toast = None;
+                    self.discuss_attached = None;
+                }
             }
             _ => {
                 if let Some(c) = is_plain_char(key) {
@@ -2630,8 +2733,8 @@ impl App {
                 kind: "note".to_string(),
                 status: "active".to_string(),
                 body: format!("# {title}\n\n"),
-                created_at: "2026-12-30T21:55:00Z".to_string(),
-                updated_at: "2026-12-30T21:55:00Z".to_string(),
+                created_at: now_iso_utc(),
+                updated_at: now_iso_utc(),
                 ..PageDetail::default()
             };
             self.apply_async_action(AsyncAction::PageCreated {
@@ -2644,7 +2747,7 @@ impl App {
                 id: id.clone(),
                 title,
                 status: "active".to_string(),
-                updated_at: "2026-12-30T21:55:00Z".to_string(),
+                updated_at: now_iso_utc(),
                 ..DesignDetail::default()
             };
             self.apply_async_action(AsyncAction::DesignCreated {
@@ -2888,14 +2991,16 @@ impl App {
         if mode == CommentInputMode::Reply
             && let Some(cid) = reply_target
         {
+            self.local_reply_seq = self.local_reply_seq.wrapping_add(1);
+            let reply_id = format!("rep_local_{}", self.local_reply_seq);
             if let Some(page) = self.state.page_details.get_mut(&page_id)
                 && let Some(c) = page.comments.iter_mut().find(|c| c.id == cid)
             {
                 c.replies.push(CommentReply {
-                    id: format!("rep_local_{}", c.replies.len() + 1),
+                    id: reply_id.clone(),
                     author: "human".to_string(),
                     body: body.clone(),
-                    created_at: "2026-12-30T21:55:00Z".to_string(),
+                    created_at: now_iso_utc(),
                 });
             }
             if let Some(client) = self.client.clone() {
@@ -2903,10 +3008,12 @@ impl App {
                 let tx = self.action_tx.clone();
                 tokio::spawn(async move {
                     if let Err(err) = client.page_comment_reply(&page_id, &cid, &body).await {
-                        let _ = tx.send(AsyncAction::Toast {
+                        let _ = tx.send(AsyncAction::PageCommentReplyFailed {
                             generation,
-                            message: format!("Reply failed: {err}"),
-                            level: ToastLevel::Error,
+                            page_id,
+                            comment_id: cid,
+                            reply_id,
+                            error: err.to_string(),
                         });
                     }
                 });
@@ -2932,7 +3039,7 @@ impl App {
                 author: "human".to_string(),
                 status: "open".to_string(),
                 state: Some("draft".to_string()),
-                created_at: "2026-12-30T21:55:00Z".to_string(),
+                created_at: now_iso_utc(),
                 ..PageComment::default()
             });
         }
@@ -3010,14 +3117,16 @@ impl App {
         if mode == CommentInputMode::Reply
             && let Some(cid) = reply_target
         {
+            self.local_reply_seq = self.local_reply_seq.wrapping_add(1);
+            let reply_id = format!("rep_local_{}", self.local_reply_seq);
             if let Some(d) = self.state.design_details.get_mut(&design_id)
                 && let Some(c) = d.comments.iter_mut().find(|c| c.id == cid)
             {
                 c.replies.push(CommentReply {
-                    id: format!("rep_local_{}", c.replies.len() + 1),
+                    id: reply_id.clone(),
                     author: "human".to_string(),
                     body: body.clone(),
-                    created_at: "2026-12-30T21:55:00Z".to_string(),
+                    created_at: now_iso_utc(),
                 });
             }
             if let Some(client) = self.client.clone() {
@@ -3025,10 +3134,12 @@ impl App {
                 let tx = self.action_tx.clone();
                 tokio::spawn(async move {
                     if let Err(err) = client.design_comment_reply(&design_id, &cid, &body).await {
-                        let _ = tx.send(AsyncAction::Toast {
+                        let _ = tx.send(AsyncAction::DesignCommentReplyFailed {
                             generation,
-                            message: format!("Reply failed: {err}"),
-                            level: ToastLevel::Error,
+                            design_id,
+                            comment_id: cid,
+                            reply_id,
+                            error: err.to_string(),
                         });
                     }
                 });
@@ -3063,7 +3174,7 @@ impl App {
                 pin,
                 state: "draft".to_string(),
                 author: "human".to_string(),
-                created_at: "2026-12-30T21:55:00Z".to_string(),
+                created_at: now_iso_utc(),
                 ..DesignComment::default()
             });
         }
@@ -3307,6 +3418,30 @@ impl App {
             KeyCode::PageDown => self.wiki_ui.scroll = self.wiki_ui.scroll.saturating_add(6),
             KeyCode::PageUp => self.wiki_ui.scroll = self.wiki_ui.scroll.saturating_sub(6),
             KeyCode::Char('p') => self.wiki_ui.cull_expanded = !self.wiki_ui.cull_expanded,
+            KeyCode::Char('[') => {
+                let n = self
+                    .state
+                    .wiki_cull_batches
+                    .iter()
+                    .filter(|b| is_pending_cull_status(&b.status))
+                    .count();
+                if n > 1 {
+                    let cur = self.wiki_ui.cull_selected.min(n - 1);
+                    self.wiki_ui.cull_selected = if cur == 0 { n - 1 } else { cur - 1 };
+                }
+            }
+            KeyCode::Char(']') => {
+                let n = self
+                    .state
+                    .wiki_cull_batches
+                    .iter()
+                    .filter(|b| is_pending_cull_status(&b.status))
+                    .count();
+                if n > 1 {
+                    let cur = self.wiki_ui.cull_selected.min(n - 1);
+                    self.wiki_ui.cull_selected = (cur + 1) % n;
+                }
+            }
             KeyCode::Char('e') => {
                 if let Some(entry) = self.wiki_ui.selected_entry(&self.state) {
                     let content = self
@@ -3379,22 +3514,31 @@ impl App {
     }
 
     fn act_on_pending_cull(&mut self, approve: bool) {
-        let Some((batch_id, prev_status)) = self
+        let pending: Vec<(String, String)> = self
             .state
             .wiki_cull_batches
             .iter()
-            .find(|b| is_pending_cull_status(&b.status))
+            .filter(|b| is_pending_cull_status(&b.status))
             .map(|b| (b.id.clone(), b.status.clone()))
-        else {
+            .collect();
+        if pending.is_empty() {
             return;
-        };
+        }
+        let sel = self.wiki_ui.cull_selected.min(pending.len() - 1);
+        let (batch_id, prev_status) = pending[sel].clone();
         if let Some(b) = self
             .state
             .wiki_cull_batches
             .iter_mut()
             .find(|b| b.id == batch_id)
         {
-            b.status = if approve { "approved" } else { "rejected" }.to_string();
+            b.status = if approve { "applied" } else { "dismissed" }.to_string();
+        }
+        let remaining = pending.len().saturating_sub(1);
+        if remaining == 0 {
+            self.wiki_ui.cull_selected = 0;
+        } else {
+            self.wiki_ui.cull_selected = sel.min(remaining - 1);
         }
         if let Some(client) = self.client.clone() {
             let generation = client.current_generation();
@@ -4232,62 +4376,108 @@ impl App {
         }
     }
 
-    fn handle_inbox_key(&mut self, key: KeyEvent) {
-        let pending_ids: Vec<String> = self
+    fn has_active_main_turn(&self) -> bool {
+        self.state.active_turns.contains_key("main")
+    }
+
+    fn sync_model_picker_selection(&mut self) {
+        let providers = visible_providers_for_picker(&self.state.providers);
+        if providers.is_empty() {
+            self.composer.picker_provider_idx = 0;
+            self.composer.picker_group_idx = 0;
+            self.composer.picker_reasoning_idx = 0;
+            return;
+        }
+        let p_idx = self
             .state
-            .pending_approvals()
-            .into_iter()
-            .map(|a| a.id.clone())
-            .collect();
-        match key.code {
-            KeyCode::Esc => self.inbox_open = false,
-            KeyCode::Down if !pending_ids.is_empty() => {
-                self.inbox_selected = (self.inbox_selected + 1) % pending_ids.len();
-            }
-            KeyCode::Up if !pending_ids.is_empty() => {
-                self.inbox_selected = if self.inbox_selected == 0 {
-                    pending_ids.len() - 1
-                } else {
-                    self.inbox_selected - 1
-                };
-            }
-            KeyCode::Char('a') | KeyCode::Char('d') if !pending_ids.is_empty() => {
-                let approve = key.code == KeyCode::Char('a');
-                let id = pending_ids[self.inbox_selected.min(pending_ids.len() - 1)].clone();
-                let next_status = if approve { "approved" } else { "denied" }.to_string();
-                let prev_status = self
-                    .state
-                    .approvals
+            .selected_provider
+            .as_deref()
+            .and_then(|sel| providers.iter().position(|p| p.id == sel))
+            .unwrap_or(0);
+        self.composer.picker_provider_idx = p_idx;
+        let provider_id = &providers[p_idx].id;
+        let models = self
+            .state
+            .models_by_provider
+            .get(provider_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let groups = collapse_model_effort_variants(models, Some(provider_id));
+        let mut g_idx = 0usize;
+        let mut r_idx = 0usize;
+        if let Some(sel_model) = self.state.selected_model.as_deref()
+            && let Some(pos) = groups.iter().position(|g| {
+                g.default_model.id == sel_model
+                    || g.variants_by_level.values().any(|v| v.id == sel_model)
+            })
+        {
+            g_idx = pos;
+            if let Some(sel_r) = self.state.selected_reasoning.as_deref()
+                && let Some(rp) = groups[pos]
+                    .reasoning_levels
                     .iter()
-                    .find(|a| a.id == id)
-                    .map(|a| a.status.clone())
-                    .unwrap_or_else(|| "pending".to_string());
-                if let Some(apr) = self.state.approvals.iter_mut().find(|a| a.id == id) {
-                    apr.status = next_status.clone();
+                    .position(|l| l.eq_ignore_ascii_case(sel_r))
+            {
+                r_idx = rp;
+            }
+        }
+        self.composer.picker_group_idx = g_idx;
+        self.composer.picker_reasoning_idx = r_idx;
+    }
+
+    pub fn reset_main_segment(&mut self) {
+        self.composer.slash_selected = 0;
+        self.composer.slash_dismissed = false;
+        if let Some(client) = self.client.clone() {
+            let generation = client.current_generation();
+            let tx = self.action_tx.clone();
+            tokio::spawn(async move {
+                match client.reset_main().await {
+                    Ok(_) => {
+                        let _ = tx.send(AsyncAction::MainResetSucceeded { generation });
+                    }
+                    Err(err) => {
+                        let _ = tx.send(AsyncAction::Toast {
+                            generation,
+                            message: format!("Could not start new segment: {err}"),
+                            level: ToastLevel::Error,
+                        });
+                    }
                 }
-                self.state.dirty_timeline = true;
-                if let Some(client) = self.client.clone() {
-                    let generation = client.current_generation();
-                    let tx = self.action_tx.clone();
-                    tokio::spawn(async move {
-                        if let Err(err) = client.approve_or_deny(&id, approve, None).await {
-                            let _ = tx.send(AsyncAction::ApprovalFailed {
-                                generation,
-                                id,
-                                prev_status,
-                                error: err.to_string(),
-                            });
-                        } else {
-                            let _ = tx.send(AsyncAction::ApprovalResolved {
-                                generation,
-                                id,
-                                status: next_status,
-                            });
-                        }
+            });
+        } else {
+            self.state.active_turns.remove("main");
+            self.state.chat_scroll = 0;
+            self.state
+                .notify("Started a new Main segment (demo)", ToastLevel::Info);
+        }
+    }
+
+    pub fn interrupt_active_turn(&mut self, from_ctrl_c: bool) {
+        if !self.has_active_main_turn() {
+            return;
+        }
+        let msg = if from_ctrl_c {
+            "Interrupting active turn (press Ctrl+C again to quit)"
+        } else {
+            "Interrupting active turn"
+        };
+        if let Some(client) = self.client.clone() {
+            self.state.notify(msg, ToastLevel::Info);
+            let generation = client.current_generation();
+            let tx = self.action_tx.clone();
+            tokio::spawn(async move {
+                if let Err(err) = client.interrupt_main().await {
+                    let _ = tx.send(AsyncAction::Toast {
+                        generation,
+                        message: format!("Interrupt failed: {err}"),
+                        level: ToastLevel::Error,
                     });
                 }
-            }
-            _ => {}
+            });
+        } else {
+            self.state.active_turns.remove("main");
+            self.state.notify(msg, ToastLevel::Info);
         }
     }
 
@@ -4316,6 +4506,15 @@ impl App {
             KeyCode::Esc => self.composer.model_picker_open = false,
             KeyCode::Tab => {
                 self.composer.picker_provider_idx = (p_idx + 1) % providers.len();
+                self.composer.picker_group_idx = 0;
+                self.composer.picker_reasoning_idx = 0;
+            }
+            KeyCode::BackTab => {
+                self.composer.picker_provider_idx = if p_idx == 0 {
+                    providers.len() - 1
+                } else {
+                    p_idx - 1
+                };
                 self.composer.picker_group_idx = 0;
                 self.composer.picker_reasoning_idx = 0;
             }
@@ -4436,7 +4635,7 @@ impl App {
                 seq: next_seq,
                 id: format!("ent_local_{next_seq}"),
                 actor: "human".to_string(),
-                created_at: "2026-12-30T21:50:00Z".to_string(),
+                created_at: now_iso_utc(),
                 refs: Vec::new(),
                 payload: pf_core::LedgerPayload::Message {
                     role: "human".to_string(),
@@ -4544,7 +4743,7 @@ impl App {
                 id: format!("q_local_{}", list.len() + 1),
                 text,
                 topic_id,
-                created_at: "2026-12-30T21:50:00Z".to_string(),
+                created_at: now_iso_utc(),
                 ..pf_core::QueuedMessage::default()
             });
         } else {
@@ -4553,7 +4752,7 @@ impl App {
                 seq: next_seq,
                 id: format!("ent_local_{next_seq}"),
                 actor: "human".to_string(),
-                created_at: "2026-12-30T21:50:00Z".to_string(),
+                created_at: now_iso_utc(),
                 refs: Vec::new(),
                 payload: pf_core::LedgerPayload::Message {
                     role: "human".to_string(),

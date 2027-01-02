@@ -534,11 +534,11 @@ async fn client_ws_gap_does_not_advance_cursor() {
 #[tokio::test]
 async fn client_milestone_2_and_3_endpoints_and_ws_events() {
     let saw_thumb_rev = Arc::new(AtomicBool::new(false));
-    let saw_put_fallback = Arc::new(AtomicBool::new(false));
+    let saw_wiki_post = Arc::new(AtomicBool::new(false));
     let saw_cull_trigger = Arc::new(AtomicBool::new(false));
 
     let rev_flag = Arc::clone(&saw_thumb_rev);
-    let put_flag = Arc::clone(&saw_put_fallback);
+    let post_flag = Arc::clone(&saw_wiki_post);
     let cull_flag = Arc::clone(&saw_cull_trigger);
 
     let app = Router::new()
@@ -644,9 +644,8 @@ async fn client_milestone_2_and_3_endpoints_and_ws_events() {
                     }
                 }))
             })
-            .post(|| async { (StatusCode::METHOD_NOT_ALLOWED, Json(json!({ "error": "use PUT" }))) })
-            .put(move || {
-                let flag = Arc::clone(&put_flag);
+            .post(move || {
+                let flag = Arc::clone(&post_flag);
                 async move {
                     flag.store(true, Ordering::SeqCst);
                     Json(json!({
@@ -731,8 +730,8 @@ async fn client_milestone_2_and_3_endpoints_and_ws_events() {
     let saved = client
         .wiki_node_save("/root.md", "# Root\nUpdated\n", "Update rule")
         .await
-        .expect("wiki save via PUT fallback");
-    assert!(saw_put_fallback.load(Ordering::SeqCst));
+        .expect("wiki save via POST");
+    assert!(saw_wiki_post.load(Ordering::SeqCst));
     assert_eq!(saved.wiki_commit.as_deref(), Some("def5678"));
 
     let rows = client.wiki_usage_rows(false).await.expect("wiki usage");

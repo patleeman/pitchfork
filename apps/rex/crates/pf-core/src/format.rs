@@ -195,6 +195,13 @@ pub fn now_unix_ms() -> i64 {
     (OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
 }
 
+/// Returns the current UTC timestamp formatted as RFC 3339 (e.g. `2027-01-01T12:34:56Z`).
+pub fn now_iso_utc() -> String {
+    OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string())
+}
+
 pub fn human_wiki_label(wiki_path: &str) -> String {
     let clean = wiki_path.trim_start_matches('/');
     let clean = clean

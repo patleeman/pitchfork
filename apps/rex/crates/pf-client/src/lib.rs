@@ -8,7 +8,7 @@ pub mod ws;
 pub use discovery::{
     DaemonConfig, DaemonDiscoveryRecord, DiscoveryEnv, discover_daemon,
     discover_daemon_with_data_dir, discover_daemon_with_server, discover_daemon_with_server_in,
-    load_server_store,
+    find_fk_binary, is_default_local_launch, is_loopback_url, load_server_store,
 };
 pub use error::ClientError;
 pub use http::FkdClient;

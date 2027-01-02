@@ -30,8 +30,8 @@ pub fn builtin_commands() -> Vec<SlashSuggestion> {
         },
         SlashSuggestion {
             command: "/inbox".to_string(),
-            title: "Inbox drawer".to_string(),
-            summary: "Open blocking decisions and pending approvals".to_string(),
+            title: "Attention queue".to_string(),
+            summary: "Open unified Attention queue (decisions and pending approvals)".to_string(),
             source: "builtin".to_string(),
             is_builtin: true,
         },

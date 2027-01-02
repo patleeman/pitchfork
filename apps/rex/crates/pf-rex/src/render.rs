@@ -12,7 +12,6 @@ use ratatui::widgets::{Clear, Paragraph};
 
 use crate::ui::attention::{render_attention_drawer, render_dock};
 use crate::ui::composer::{ComposerState, render_composer, render_model_picker_popup};
-use crate::ui::inbox::render_inbox_drawer;
 use crate::ui::library::{LibraryUiState, render_library_view};
 use crate::ui::main_view::{MainViewLayout, render_main_view};
 use crate::ui::media_overlay::MediaSlot;
@@ -40,8 +39,6 @@ pub struct RenderView<'a> {
     pub media_cap: &'a MediaCapability,
     pub rail_open: bool,
     pub narrow_drawer_open: bool,
-    pub inbox_open: bool,
-    pub inbox_selected: usize,
     pub attention_open: bool,
     pub attention_selected: usize,
     pub secret_entry: Option<(String, String)>,
@@ -52,6 +49,7 @@ pub struct RenderView<'a> {
     pub goal_editing: bool,
     pub goal_draft: &'a str,
     pub ledger_searching: bool,
+    pub ledger_manual_scroll: bool,
     pub settings_scroll: usize,
     pub help_open: bool,
     pub now_ms: i64,
@@ -63,6 +61,7 @@ pub struct RenderView<'a> {
 }
 
 pub struct FrameLayout {
+    pub workspace_width: u16,
     pub rail_area: Option<Rect>,
     pub rail_hits: Vec<RailHitZone>,
     pub wiki_hits: Vec<WikiTreeHit>,
@@ -103,6 +102,7 @@ pub fn render_app(frame: &mut Frame, view: &RenderView<'_>) -> FrameLayout {
         );
         render_toast_if_any(frame, view, &root_chunks);
         return FrameLayout {
+            workspace_width: workspace.width,
             rail_area: None,
             rail_hits: Vec::new(),
             wiki_hits: Vec::new(),
@@ -185,6 +185,7 @@ pub fn render_app(frame: &mut Frame, view: &RenderView<'_>) -> FrameLayout {
                 goal_editing: view.goal_editing,
                 goal_draft: view.goal_draft,
                 ledger_searching: view.ledger_searching,
+                ledger_manual_scroll: view.ledger_manual_scroll,
                 now_ms: view.now_ms,
                 server_badge: view.server_badge,
             },
@@ -271,8 +272,7 @@ pub fn render_app(frame: &mut Frame, view: &RenderView<'_>) -> FrameLayout {
     }
 
     // Clear media slots whenever an opaque modal/drawer occludes the workspace
-    let occluded = view.inbox_open
-        || view.attention_open
+    let occluded = view.attention_open
         || view.new_project_open
         || view.help_open
         || view.server_switcher.open
@@ -297,8 +297,8 @@ pub fn render_app(frame: &mut Frame, view: &RenderView<'_>) -> FrameLayout {
 
     // Top-level Model & Reasoning Picker modal works on EVERY surface (including Settings)
     if view.composer.model_picker_open {
-        let (anchor, centered) = match composer_area {
-            Some(ca) if ca.y >= 6 => (ca, false),
+        let (anchor, centered) = match dock_area.or(composer_area) {
+            Some(a) if a.y >= 6 => (a, false),
             _ => (workspace, true),
         };
         render_model_picker_popup(
@@ -319,15 +319,6 @@ pub fn render_app(frame: &mut Frame, view: &RenderView<'_>) -> FrameLayout {
             view.state,
             view.attention_selected,
             view.secret_entry.as_ref().map(|(_, b)| b.as_str()),
-            view.theme,
-        );
-    }
-    if view.inbox_open {
-        render_inbox_drawer(
-            frame,
-            workspace,
-            view.state,
-            view.inbox_selected,
             view.theme,
         );
     }
@@ -356,6 +347,7 @@ pub fn render_app(frame: &mut Frame, view: &RenderView<'_>) -> FrameLayout {
     render_toast_if_any(frame, view, &root_chunks);
 
     FrameLayout {
+        workspace_width: workspace.width,
         rail_area: final_rail_area,
         rail_hits: final_rail_hits,
         wiki_hits,

@@ -78,6 +78,7 @@ pub struct WikiUiState {
     /// Temporary collapse overrides applied only while a search query is active.
     pub search_collapsed_folders: BTreeSet<String>,
     pub cull_expanded: bool,
+    pub cull_selected: usize,
     pub editing: bool,
     pub edit_draft: String,
     pub edit_reason_mode: bool,
@@ -454,16 +455,41 @@ pub fn render_wiki_view(
         return Vec::new();
     }
 
-    let pending_batch = state
+    let pending_batches: Vec<_> = state
         .wiki_cull_batches
         .iter()
-        .find(|b| is_pending_cull_status(&b.status));
-    let banner_h = if let Some(b) = pending_batch {
+        .filter(|b| is_pending_cull_status(&b.status))
+        .collect();
+    let pending_proposals: Vec<_> = state
+        .proposals
+        .iter()
+        .filter(|p| {
+            matches!(
+                p.status.to_ascii_lowercase().as_str(),
+                "" | "pending" | "pending_review" | "open"
+            )
+        })
+        .collect();
+    let total_cull_proposals: usize = pending_batches.iter().map(|b| b.proposals.len()).sum();
+    let banner_h = if !pending_batches.is_empty() {
         if ui.cull_expanded {
-            (2 + b.proposals.len() as u16).min(inner.height / 2).max(2)
+            let extra_headers = if pending_batches.len() > 1 {
+                pending_batches.len()
+            } else {
+                0
+            };
+            (2 + extra_headers + total_cull_proposals)
+                .min(inner.height as usize / 2)
+                .max(2) as u16
         } else {
             2
         }
+    } else {
+        0
+    };
+    let proposals_h = if !pending_proposals.is_empty() {
+        let cap = (inner.height.saturating_sub(banner_h) / 3).max(2);
+        (1 + pending_proposals.len() as u16).min(cap).max(2)
     } else {
         0
     };
@@ -472,71 +498,198 @@ pub fn render_wiki_view(
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(banner_h),
+            Constraint::Length(proposals_h),
             Constraint::Min(1),
             Constraint::Length(1),
         ])
         .split(inner);
 
-    if let Some(batch) = pending_batch {
+    if !pending_batches.is_empty() {
         let bw = chunks[0].width as usize;
-        let mut blines = vec![Line::from(Span::styled(
-            truncate_to_width(
-                &format!(
+        let sel_batch_idx = ui.cull_selected.min(pending_batches.len() - 1);
+        let header_text = if pending_batches.len() == 1 {
+            let batch = pending_batches[0];
+            if bw < 64 {
+                format!(
+                    " Cull: [p]{} [A/X] {} ({})",
+                    if ui.cull_expanded { "-" } else { "+" },
+                    batch.summary,
+                    batch.proposals.len()
+                )
+            } else {
+                format!(
                     " Wiki Cull Audit: {} ({} candidates) — [p] {}  [A] Approve  [X] Reject  [u] Run Audit",
                     batch.summary,
                     batch.proposals.len(),
                     if ui.cull_expanded { "Hide" } else { "Expand" }
-                ),
-                bw,
-            ),
+                )
+            }
+        } else {
+            let active = pending_batches[sel_batch_idx];
+            if bw < 64 {
+                format!(
+                    " Cull {}/{} [/] batch: {}",
+                    sel_batch_idx + 1,
+                    pending_batches.len(),
+                    active.summary
+                )
+            } else {
+                format!(
+                    " Wiki Cull ({}/{}, {total_cull_proposals} candidates) [/] batch · [p] {} · [A] Approve · [X] Reject · [u] Audit: {}",
+                    sel_batch_idx + 1,
+                    pending_batches.len(),
+                    if ui.cull_expanded { "Hide" } else { "Expand" },
+                    active.summary
+                )
+            }
+        };
+        let mut blines = vec![Line::from(Span::styled(
+            truncate_to_width(&header_text, bw),
             Style::default()
                 .fg(theme.warning)
                 .bg(theme.surface)
                 .add_modifier(Modifier::BOLD),
         ))];
         if ui.cull_expanded {
-            for prop in &batch.proposals {
-                let label = format_wiki_display_name(&prop.path, None);
-                let action_lower = prop.action.to_ascii_lowercase();
-                let action_color = match action_lower.as_str() {
-                    "delete" => theme.danger,
-                    "promote" => theme.info,
-                    _ => theme.warning,
-                };
-                let target_suffix = prop
-                    .target_path
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(|t| format!(" → {}", format_wiki_display_name(t, None)))
-                    .unwrap_or_default();
-                let prefix = format!("   • [{}] ", prop.action);
-                let prefix_w = UnicodeWidthStr::width(prefix.as_str());
-                let body = format!("{label}{target_suffix} — {}", prop.reason);
-                let body_w = bw.saturating_sub(prefix_w);
-                blines.push(Line::from(vec![
-                    Span::styled(
-                        prefix,
+            let mut body_lines: Vec<Line> = Vec::new();
+            let mut sel_start = 0usize;
+            for (bidx, batch) in pending_batches.iter().enumerate() {
+                let is_sel = bidx == sel_batch_idx;
+                if is_sel {
+                    sel_start = body_lines.len();
+                }
+                if pending_batches.len() > 1 {
+                    let marker = if is_sel { "▸" } else { " " };
+                    let noun = if batch.proposals.len() == 1 {
+                        "candidate"
+                    } else {
+                        "candidates"
+                    };
+                    body_lines.push(Line::from(Span::styled(
+                        truncate_to_width(
+                            &format!(
+                                " {marker} Batch {}/{}: {} ({} {noun})",
+                                bidx + 1,
+                                pending_batches.len(),
+                                batch.summary,
+                                batch.proposals.len()
+                            ),
+                            bw,
+                        ),
                         Style::default()
-                            .fg(action_color)
-                            .bg(theme.surface)
+                            .fg(if is_sel { theme.warning } else { theme.heading })
+                            .bg(if is_sel {
+                                theme.active_bg
+                            } else {
+                                theme.surface
+                            })
                             .add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
-                        truncate_to_width(&body, body_w),
-                        Style::default().fg(theme.text).bg(theme.surface),
-                    ),
-                ]));
+                    )));
+                }
+                for prop in &batch.proposals {
+                    let label = format_wiki_display_name(&prop.path, None);
+                    let action_lower = prop.action.to_ascii_lowercase();
+                    let action_color = match action_lower.as_str() {
+                        "delete" => theme.danger,
+                        "promote" => theme.info,
+                        _ => theme.warning,
+                    };
+                    let target_suffix = prop
+                        .target_path
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|t| format!(" → {}", format_wiki_display_name(t, None)))
+                        .unwrap_or_default();
+                    let prefix = format!("   • [{}] ", prop.action);
+                    let prefix_w = UnicodeWidthStr::width(prefix.as_str());
+                    let body = format!("{label}{target_suffix} — {}", prop.reason);
+                    let body_w = bw.saturating_sub(prefix_w);
+                    let bg = if is_sel && pending_batches.len() > 1 {
+                        theme.active_bg
+                    } else {
+                        theme.surface
+                    };
+                    body_lines.push(Line::from(vec![
+                        Span::styled(
+                            prefix,
+                            Style::default()
+                                .fg(action_color)
+                                .bg(bg)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(
+                            truncate_to_width(&body, body_w),
+                            Style::default().fg(theme.text).bg(bg),
+                        ),
+                    ]));
+                }
             }
+            let body_cap = chunks[0].height.saturating_sub(1) as usize;
+            let start = if body_lines.len() <= body_cap {
+                0
+            } else {
+                sel_start.min(body_lines.len().saturating_sub(body_cap))
+            };
+            let end = (start + body_cap).min(body_lines.len());
+            blines.extend(body_lines.into_iter().skip(start).take(end - start));
         }
         frame.render_widget(Paragraph::new(blines), chunks[0]);
     }
 
-    let search_bar_h = u16::from(chunks[1].width < 72 && (ui.searching || !ui.query.is_empty()));
+    if !pending_proposals.is_empty() {
+        let pw = chunks[1].width as usize;
+        let mut plines = vec![Line::from(Span::styled(
+            truncate_to_width(
+                &format!(" Wiki Proposals ({} pending)", pending_proposals.len()),
+                pw,
+            ),
+            Style::default()
+                .fg(theme.info)
+                .bg(theme.surface)
+                .add_modifier(Modifier::BOLD),
+        ))];
+        let max_rows = chunks[1].height.saturating_sub(1) as usize;
+        for prop in pending_proposals.iter().take(max_rows) {
+            let label = format_wiki_display_name(&prop.path, None);
+            let act = if prop.action.trim().is_empty() {
+                "upsert"
+            } else {
+                prop.action.as_str()
+            };
+            let prefix = format!("   • [{act}] ");
+            let body = if prop.reason.trim().is_empty() {
+                label
+            } else {
+                format!("{label} — {}", prop.reason)
+            };
+            plines.push(Line::from(vec![
+                Span::styled(
+                    prefix.clone(),
+                    Style::default()
+                        .fg(theme.info)
+                        .bg(theme.surface)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    truncate_to_width(
+                        &body,
+                        pw.saturating_sub(UnicodeWidthStr::width(prefix.as_str())),
+                    ),
+                    Style::default().fg(theme.text).bg(theme.surface),
+                ),
+            ]));
+        }
+        frame.render_widget(Paragraph::new(plines), chunks[1]);
+    }
+
+    let main_chunk = chunks[2];
+    let footer_chunk = chunks[3];
+    let search_bar_h = u16::from(main_chunk.width < 72 && (ui.searching || !ui.query.is_empty()));
     let body_split = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(search_bar_h), Constraint::Min(1)])
-        .split(chunks[1]);
+        .split(main_chunk);
     if search_bar_h > 0 {
         let search_txt = if ui.searching {
             format!(" Find: {}▌", ui.query)
@@ -579,17 +732,28 @@ pub fn render_wiki_view(
 
     render_wiki_reader(frame, reader_area, state, sel_row, ui, theme);
 
+    let multi_cull = pending_batches.len() > 1;
     let footer = if area.width < 64 {
-        " [↑↓]Row [←→]Fold [/]Find [e]Edit"
+        if multi_cull {
+            " [/]Batch [p]Cull [A/X]Dec [e]Edit"
+        } else {
+            " [↑↓]Row [←→]Fold [/]Find [e]Edit"
+        }
+    } else if multi_cull {
+        if area.width < 92 {
+            " [↑↓]Nav [←→]Fold [/]Batch [p]Cull [A/X]Dec [e]Edit [u]Audit"
+        } else {
+            " [↑↓] Navigate · [←→] Fold · [/] Batch · [p] Cull · [A/X] Decide · [e] Edit · [u] Audit"
+        }
     } else {
         " [↑↓] Navigate · [Enter/Space/←→] Fold · [/] Search · [e] Edit · [p] Cull · [A/X] Decide · [u] Audit"
     };
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            truncate_to_width(footer, chunks[2].width as usize),
+            truncate_to_width(footer, footer_chunk.width as usize),
             Style::default().fg(theme.subtle).bg(theme.surface),
         ))),
-        chunks[2],
+        footer_chunk,
     );
     wiki_hits
 }

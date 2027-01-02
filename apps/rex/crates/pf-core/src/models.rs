@@ -56,6 +56,57 @@ pub fn visible_providers_for_picker(providers: &[ProviderStatus]) -> Vec<&Provid
         .collect()
 }
 
+/// Formats provider IDs (including `claude-code` and `acp-*` presets) into clean UI labels.
+pub fn format_provider_display_name(provider_id: &str) -> String {
+    let raw = provider_id.trim();
+    match raw.to_ascii_lowercase().as_str() {
+        "" => "Unknown".to_string(),
+        "claude-code" | "claude" => "Claude Code".to_string(),
+        "codex" => "Codex".to_string(),
+        "antigravity" => "Antigravity".to_string(),
+        "opencode" => "OpenCode".to_string(),
+        "pi" => "Pi".to_string(),
+        "acp" => "ACP".to_string(),
+        "acp-gemini" => "Gemini CLI (ACP)".to_string(),
+        "acp-cursor" => "Cursor (ACP)".to_string(),
+        "acp-grok" => "Grok (ACP)".to_string(),
+        "acp-copilot" => "Copilot CLI (ACP)".to_string(),
+        "acp-goose" => "Goose (ACP)".to_string(),
+        "acp-qwen" => "Qwen Code (ACP)".to_string(),
+        "acp-kimi" => "Kimi (ACP)".to_string(),
+        "acp-mistral" => "Mistral Vibe (ACP)".to_string(),
+        "acp-omp" => "OMP (ACP)".to_string(),
+        "acp-hermes" => "Hermes (ACP)".to_string(),
+        "acp-opencode" => "OpenCode (ACP)".to_string(),
+        other => {
+            if let Some(rest) = other.strip_prefix("acp-") {
+                let label = title_case_slug(rest);
+                if label.is_empty() {
+                    "ACP".to_string()
+                } else {
+                    format!("{label} (ACP)")
+                }
+            } else {
+                title_case_slug(other)
+            }
+        }
+    }
+}
+
+fn title_case_slug(slug: &str) -> String {
+    slug.split(['-', '_'])
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                None => String::new(),
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 pub fn format_reasoning_effort_label(level: &str) -> String {
     match level.trim().to_ascii_lowercase().as_str() {
         "" => String::new(),
@@ -125,7 +176,7 @@ pub fn format_model_display_name(
     }
 
     let brand_prefixes: &[&str] = match provider_key.as_str() {
-        "claude" | "anthropic" => &["anthropic ", "claude "],
+        "claude" | "claude-code" | "anthropic" => &["anthropic ", "claude "],
         "codex" | "openai" => &["openai "],
         "antigravity" | "gemini" => &["google "],
         _ => &[],
@@ -339,5 +390,40 @@ fn inside_lowercase_static(raw: &str) -> Option<&'static str> {
         "xhigh" => Some("xhigh"),
         "max" => Some("max"),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_display_names_format_claude_code_and_acp_presets() {
+        assert_eq!(format_provider_display_name("claude-code"), "Claude Code");
+        assert_eq!(
+            format_provider_display_name("acp-gemini"),
+            "Gemini CLI (ACP)"
+        );
+        assert_eq!(
+            format_provider_display_name("acp-copilot"),
+            "Copilot CLI (ACP)"
+        );
+        assert_eq!(
+            format_provider_display_name("acp-custom-agent"),
+            "Custom Agent (ACP)"
+        );
+        assert_eq!(format_provider_display_name("codex"), "Codex");
+
+        let model = ModelInfo {
+            id: "claude-sonnet-4".to_string(),
+            label: "Claude Sonnet 4".to_string(),
+            context_window: None,
+            reasoning_levels: Vec::new(),
+            is_default: None,
+        };
+        assert_eq!(
+            format_model_display_name(&model, Some("claude-code")).label,
+            "Sonnet 4"
+        );
     }
 }

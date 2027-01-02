@@ -106,10 +106,18 @@ impl FkdClient {
         &self,
         builder: RequestBuilder,
     ) -> Result<T, ClientError> {
-        let resp = builder.send().await?;
+        self.send_json_capped(builder, Self::MAX_JSON_BYTES).await
+    }
+
+    async fn send_json_capped<T: DeserializeOwned>(
+        &self,
+        builder: RequestBuilder,
+        max_bytes: usize,
+    ) -> Result<T, ClientError> {
+        let mut resp = builder.send().await?;
         let status = resp.status();
-        let text = resp.text().await?;
         if !status.is_success() {
+            let text = Self::read_error_text(resp, Self::MAX_ERROR_BYTES).await;
             let message = serde_json::from_str::<serde_json::Value>(&text)
                 .ok()
                 .and_then(|v| {
@@ -133,10 +141,28 @@ impl FkdClient {
                 message,
             });
         }
-        if text.trim().is_empty() && status == StatusCode::NO_CONTENT {
+        if let Some(len) = resp.content_length()
+            && len as usize > max_bytes
+        {
+            return Err(ClientError::Api {
+                status: 413,
+                message: format!("response exceeds {max_bytes} byte limit"),
+            });
+        }
+        let mut buf = Vec::new();
+        while let Some(chunk) = resp.chunk().await? {
+            if buf.len().saturating_add(chunk.len()) > max_bytes {
+                return Err(ClientError::Api {
+                    status: 413,
+                    message: format!("response exceeds {max_bytes} byte limit"),
+                });
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        if status == StatusCode::NO_CONTENT && buf.iter().all(|b| b.is_ascii_whitespace()) {
             return Ok(serde_json::from_str("null")?);
         }
-        Ok(serde_json::from_str(&text)?)
+        Ok(serde_json::from_slice(&buf)?)
     }
 
     async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, ClientError> {
@@ -165,15 +191,8 @@ impl FkdClient {
         self.send_json(self.request(Method::DELETE, path)).await
     }
 
-    async fn put_json<B: Serialize, T: DeserializeOwned>(
-        &self,
-        path: &str,
-        body: &B,
-    ) -> Result<T, ClientError> {
-        self.send_json(self.request(Method::PUT, path).json(body))
-            .await
-    }
-
+    /// Maximum bytes buffered for JSON API responses (32 MiB).
+    pub const MAX_JSON_BYTES: usize = 32 * 1024 * 1024;
     /// Maximum bytes buffered for image/thumbnail/blob downloads (16 MiB).
     pub const MAX_MEDIA_BYTES: usize = 16 * 1024 * 1024;
     /// Maximum bytes buffered when reading an error response body (64 KiB).
@@ -853,13 +872,7 @@ impl FkdClient {
             "content": content,
             "reason": reason,
         });
-        let env: serde_json::Value = match self.post_json("/api/v1/wiki/node", &payload).await {
-            Ok(v) => v,
-            Err(ClientError::Api { status: 405, .. }) => {
-                self.put_json("/api/v1/wiki/node", &payload).await?
-            }
-            Err(e) => return Err(e),
-        };
+        let env: serde_json::Value = self.post_json("/api/v1/wiki/node", &payload).await?;
         let git_commit = env
             .get("gitCommit")
             .or_else(|| env.get("wikiCommit"))
@@ -940,5 +953,103 @@ impl FkdClient {
 }
 
 fn encode_segment(raw: &str) -> String {
-    url::form_urlencoded::byte_serialize(raw.as_bytes()).collect()
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push('%');
+            const HEX: &[u8; 16] = b"0123456789ABCDEF";
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0x0f) as usize] as char);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[test]
+    fn encode_segment_uses_percent_encoding_for_spaces_and_symbols() {
+        assert_eq!(encode_segment("hello world"), "hello%20world");
+        assert_eq!(encode_segment("a+b/c?d=1&e#f"), "a%2Bb%2Fc%3Fd%3D1%26e%23f");
+        assert_eq!(encode_segment("unreserved-_.~123"), "unreserved-_.~123");
+    }
+
+    async fn serve_once(status_line: &'static str, body: String) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut req_buf = [0u8; 1024];
+                let _ = sock.read(&mut req_buf).await;
+                let resp = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn send_json_capped_rejects_oversized_response_and_caps_error_body() {
+        let big = format!(r#"{{"data":"{}"}}"#, "x".repeat(256));
+        let url = serve_once("200 OK", big).await;
+        let client = FkdClient::new(url, None).expect("client");
+        let err = client
+            .send_json_capped::<serde_json::Value>(client.request(Method::GET, "/big"), 64)
+            .await
+            .expect_err("must reject oversized JSON");
+        assert!(matches!(err, ClientError::Api { status: 413, .. }));
+
+        let big_err = "e".repeat(100_000);
+        let url_err = serve_once("500 Internal Server Error", big_err).await;
+        let client_err = FkdClient::new(url_err, None).expect("client");
+        let err = client_err
+            .send_json_capped::<serde_json::Value>(client_err.request(Method::GET, "/err"), 1024)
+            .await
+            .expect_err("must return API error");
+        match err {
+            ClientError::Api { status, message } => {
+                assert_eq!(status, 500);
+                assert!(message.len() <= 240);
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn wiki_node_save_does_not_retry_with_put_on_405() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = hits.clone();
+        let handle = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                hits_clone.fetch_add(1, Ordering::SeqCst);
+                let mut req_buf = [0u8; 1024];
+                let _ = sock.read(&mut req_buf).await;
+                let resp = "HTTP/1.1 405 Method Not Allowed\r\nContent-Type: application/json\r\nContent-Length: 23\r\nConnection: close\r\n\r\n{\"error\":\"not allowed\"}";
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+        let client = FkdClient::new(format!("http://{addr}"), None).expect("client");
+        let err = client
+            .wiki_node_save("/test.md", "# test", "reason")
+            .await
+            .expect_err("must return 405 without PUT fallback");
+        assert!(matches!(err, ClientError::Api { status: 405, .. }));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        handle.abort();
+    }
 }

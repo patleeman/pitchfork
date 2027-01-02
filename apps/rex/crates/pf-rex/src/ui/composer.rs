@@ -4,8 +4,8 @@
 use pf_core::skills::active_slash_query;
 use pf_core::{
     AppState, SlashSuggestion, build_slash_suggestions, collapse_model_effort_variants,
-    compact_tokens, format_context_window_badge, format_reasoning_effort_label,
-    visible_providers_for_picker,
+    compact_tokens, format_context_window_badge, format_provider_display_name,
+    format_reasoning_effort_label, visible_providers_for_picker,
 };
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -323,6 +323,77 @@ pub fn render_composer(
     }
 }
 
+/// Computes a half-open `[start, end)` window of length at most `visible`
+/// that keeps `selected` inside view.
+pub fn compute_picker_window(total: usize, selected: usize, visible: usize) -> (usize, usize) {
+    if total == 0 || visible == 0 {
+        return (0, 0);
+    }
+    if total <= visible {
+        return (0, total);
+    }
+    let sel = selected.min(total - 1);
+    let half = visible / 2;
+    let mut start = sel.saturating_sub(half);
+    if start + visible > total {
+        start = total - visible;
+    }
+    (start, start + visible)
+}
+
+/// Computes a horizontal window `(start, end, has_left, has_right)` over tab labels
+/// so the active tab `selected` is always visible inside `max_width`.
+pub fn compute_tab_window(
+    labels: &[String],
+    selected: usize,
+    max_width: usize,
+) -> (usize, usize, bool, bool) {
+    use unicode_width::UnicodeWidthStr;
+    if labels.is_empty() || max_width == 0 {
+        return (0, 0, false, false);
+    }
+    let sel = selected.min(labels.len() - 1);
+    let tab_w = |idx: usize| labels[idx].width() + 2; // " {label} "
+    let total_w: usize = (0..labels.len()).map(tab_w).sum();
+    if total_w <= max_width {
+        return (0, labels.len(), false, false);
+    }
+
+    let mut start = sel;
+    let mut end = sel + 1;
+    let mut used = tab_w(sel);
+    let avail_budget = |s: usize, e: usize| {
+        let left_ind = usize::from(s > 0);
+        let right_ind = usize::from(e < labels.len());
+        max_width.saturating_sub(left_ind + right_ind)
+    };
+
+    loop {
+        let mut expanded = false;
+        if end < labels.len() {
+            let next_used = used + tab_w(end);
+            if next_used <= avail_budget(start, end + 1) {
+                used = next_used;
+                end += 1;
+                expanded = true;
+            }
+        }
+        if start > 0 {
+            let next_used = used + tab_w(start - 1);
+            if next_used <= avail_budget(start - 1, end) {
+                used = next_used;
+                start -= 1;
+                expanded = true;
+            }
+        }
+        if !expanded {
+            break;
+        }
+    }
+
+    (start, end, start > 0, end < labels.len())
+}
+
 /// Public top-level modal renderer so `[m]` in Settings and `Ctrl+M` on every surface
 /// open visibly instead of trapping keyboard focus when the composer is hidden.
 pub fn render_model_picker_popup(
@@ -334,13 +405,13 @@ pub fn render_model_picker_popup(
     centered: bool,
 ) {
     let providers = visible_providers_for_picker(&state.providers);
-    let popup_w = anchor_area.width.clamp(30, 64).min(anchor_area.width);
+    let popup_w = anchor_area.width.clamp(30, 72).min(anchor_area.width);
     let max_h = if centered {
         anchor_area.height
     } else {
         anchor_area.y.max(6)
     };
-    let popup_h = 10.min(max_h);
+    let popup_h = 14.min(max_h);
     let (popup_x, popup_y) = if centered {
         (
             anchor_area.x + anchor_area.width.saturating_sub(popup_w) / 2,
@@ -352,15 +423,14 @@ pub fn render_model_picker_popup(
     let rect = Rect::new(popup_x, popup_y, popup_w, popup_h);
     frame.render_widget(Clear, rect);
 
-    let block = Block::default()
-        .title(" Model & Reasoning (Ctrl+M) ")
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme.accent))
-        .style(Style::default().bg(theme.surface));
-    let inner = block.inner(rect);
-    frame.render_widget(block, rect);
-
     if providers.is_empty() {
+        let block = Block::default()
+            .title(" Model & Reasoning (Ctrl+M) ")
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(theme.accent))
+            .style(Style::default().bg(theme.surface));
+        let inner = block.inner(rect);
+        frame.render_widget(block, rect);
         frame.render_widget(Paragraph::new("No providers available."), inner);
         return;
     }
@@ -375,25 +445,70 @@ pub fn render_model_picker_popup(
         .map(Vec::as_slice)
         .unwrap_or(&[]);
     let groups = collapse_model_effort_variants(models, Some(&provider.id));
+    let g_idx = composer
+        .picker_group_idx
+        .min(groups.len().saturating_sub(1));
+    let title = if groups.is_empty() {
+        " Model & Reasoning (Ctrl+M) ".to_string()
+    } else {
+        format!(
+            " Model & Reasoning ({}/{}) · Ctrl+M ",
+            g_idx + 1,
+            groups.len()
+        )
+    };
+
+    let block = Block::default()
+        .title(title)
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(theme.accent))
+        .style(Style::default().bg(theme.surface));
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+
+    let tab_labels: Vec<String> = providers
+        .iter()
+        .map(|p| format_provider_display_name(&p.id))
+        .collect();
+    let (tab_start, tab_end, has_left, has_right) =
+        compute_tab_window(&tab_labels, p_idx, inner.width as usize);
 
     let mut lines = Vec::new();
-    let p_tabs: Vec<Span> = providers
-        .iter()
-        .enumerate()
-        .map(|(i, p)| {
-            if i == p_idx {
-                Span::styled(
-                    format!(" {} ", p.id),
-                    Style::default()
-                        .bg(theme.active_bg)
-                        .fg(theme.heading)
-                        .add_modifier(Modifier::BOLD),
-                )
-            } else {
-                Span::styled(format!(" {} ", p.id), Style::default().fg(theme.muted))
-            }
-        })
-        .collect();
+    let mut p_tabs: Vec<Span> = Vec::new();
+    if has_left {
+        p_tabs.push(Span::styled("‹", Style::default().fg(theme.accent)));
+    }
+    let single_tab_budget = inner
+        .width
+        .saturating_sub(u16::from(has_left) + u16::from(has_right) + 2)
+        as usize;
+    for (i, label) in tab_labels.iter().enumerate().take(tab_end).skip(tab_start) {
+        let shown = if tab_end - tab_start == 1 {
+            truncate_to_width(label, single_tab_budget.max(1))
+        } else {
+            label.clone()
+        };
+        if i == p_idx {
+            p_tabs.push(Span::styled(
+                format!(" {shown} "),
+                Style::default()
+                    .bg(theme.active_bg)
+                    .fg(theme.heading)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        } else {
+            p_tabs.push(Span::styled(
+                format!(" {shown} "),
+                Style::default().fg(theme.muted),
+            ));
+        }
+    }
+    if has_right {
+        p_tabs.push(Span::styled("›", Style::default().fg(theme.accent)));
+    }
     lines.push(Line::from(p_tabs));
 
     if groups.is_empty() {
@@ -402,10 +517,28 @@ pub fn render_model_picker_popup(
             Style::default().fg(theme.subtle),
         )));
     } else {
-        let g_idx = composer
-            .picker_group_idx
-            .min(groups.len().saturating_sub(1));
-        for (i, group) in groups.iter().enumerate() {
+        let selected_group = &groups[g_idx];
+        let has_reasoning = !selected_group.reasoning_levels.is_empty() && inner.height >= 4;
+        let base_model_rows =
+            (inner.height as usize).saturating_sub(1 + usize::from(has_reasoning));
+        let (mut m_start, mut m_end) = compute_picker_window(groups.len(), g_idx, base_model_rows);
+        let show_top_hint = m_start > 0 && base_model_rows >= 4;
+        let show_bot_hint = m_end < groups.len() && base_model_rows >= 4;
+        if show_top_hint || show_bot_hint {
+            let trimmed_rows = base_model_rows
+                .saturating_sub(usize::from(show_top_hint) + usize::from(show_bot_hint))
+                .max(1);
+            let (ws, we) = compute_picker_window(groups.len(), g_idx, trimmed_rows);
+            m_start = ws;
+            m_end = we;
+        }
+        if show_top_hint && m_start > 0 {
+            lines.push(Line::from(Span::styled(
+                format!(" ↑ {m_start} more"),
+                Style::default().fg(theme.subtle),
+            )));
+        }
+        for (i, group) in groups.iter().enumerate().take(m_end).skip(m_start) {
             let sel = i == g_idx;
             let bg = if sel { theme.active_bg } else { theme.surface };
             let ctx = format_context_window_badge(group.context_window)
@@ -419,9 +552,14 @@ pub fn render_model_picker_popup(
                     .bg(bg),
             )));
         }
+        if show_bot_hint && m_end < groups.len() {
+            lines.push(Line::from(Span::styled(
+                format!(" ↓ {} more", groups.len() - m_end),
+                Style::default().fg(theme.subtle),
+            )));
+        }
 
-        let selected_group = &groups[g_idx];
-        if !selected_group.reasoning_levels.is_empty() {
+        if has_reasoning {
             let r_idx = composer
                 .picker_reasoning_idx
                 .min(selected_group.reasoning_levels.len().saturating_sub(1));

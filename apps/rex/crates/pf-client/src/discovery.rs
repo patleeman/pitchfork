@@ -64,6 +64,7 @@ pub fn load_server_store(env: &DiscoveryEnv) -> Result<ServerStore, ServersError
 #[serde(rename_all = "camelCase")]
 pub struct DaemonDiscoveryRecord {
     pub pid: u64,
+    #[serde(default)]
     pub url: String,
     #[serde(default)]
     pub host: Option<String>,
@@ -75,6 +76,121 @@ pub struct DaemonDiscoveryRecord {
     pub socket_path: Option<String>,
     #[serde(default)]
     pub version: Option<String>,
+}
+
+impl DaemonDiscoveryRecord {
+    /// Resolves the HTTP base URL from `url` or fallback `host`/`port` fields.
+    pub fn resolved_url(&self) -> Option<String> {
+        let trimmed = self.url.trim();
+        if !trimmed.is_empty() {
+            return Some(normalize_url(trimmed));
+        }
+        let port = self.port.filter(|&p| p > 0)?;
+        let raw_host = self
+            .host
+            .as_deref()
+            .map(str::trim)
+            .filter(|h| !h.is_empty())
+            .unwrap_or("127.0.0.1");
+        let host = if raw_host == "0.0.0.0" {
+            "127.0.0.1"
+        } else if raw_host == "::" || raw_host == "[::]" {
+            "[::1]"
+        } else if raw_host.contains(':') && !raw_host.starts_with('[') {
+            return Some(format!("http://[{raw_host}]:{port}"));
+        } else {
+            raw_host
+        };
+        Some(format!("http://{host}:{port}"))
+    }
+}
+
+/// Returns true when `base_url` targets a loopback address (`127.0.0.1`, `localhost`, or `::1`).
+pub fn is_loopback_url(base_url: &str) -> bool {
+    let Ok(url) = url::Url::parse(base_url) else {
+        return false;
+    };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let lower = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    lower == "localhost" || lower == "127.0.0.1" || lower == "::1"
+}
+
+/// Returns true when `fk-rex` was launched against the default local daemon
+/// (not an explicit `--url` or `--server` flag, even empty/whitespace) on a loopback address.
+pub fn is_default_local_launch(
+    explicit_url: Option<&str>,
+    server: Option<&str>,
+    base_url: &str,
+    source: &str,
+) -> bool {
+    if explicit_url.is_some() || server.is_some() {
+        return false;
+    }
+    if !matches!(source, "default" | "daemon.json") {
+        return false;
+    }
+    is_loopback_url(base_url)
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// Resolves the `fk` CLI binary, preferring a sibling next to `fk-rex` before
+/// searching absolute `PATH` directories. Empty or relative `PATH` entries and
+/// non-executable files are skipped so auto-start never executes a stray `./fk`.
+pub fn find_fk_binary(
+    current_exe: Option<&Path>,
+    path_env: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    let candidate_names: &[&str] = if cfg!(windows) {
+        &["fk.exe", "fk"]
+    } else {
+        &["fk"]
+    };
+    if let Some(dir) = current_exe.and_then(Path::parent)
+        && dir.is_absolute()
+    {
+        for name in candidate_names {
+            let p = dir.join(name);
+            if is_executable_file(&p) {
+                return Some(p);
+            }
+        }
+    }
+    if let Some(path_os) = path_env {
+        for dir in std::env::split_paths(path_os) {
+            if dir.as_os_str().is_empty() || !dir.is_absolute() {
+                continue;
+            }
+            for name in candidate_names {
+                let p = dir.join(name);
+                if is_executable_file(&p) {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
 }
 
 pub fn default_data_dir() -> Option<PathBuf> {
@@ -154,8 +270,11 @@ pub fn discover_daemon_with_data_dir(
         (normalize_url(u), "cli".to_string())
     } else if let Some(u) = env_url {
         (normalize_url(&u), "env".to_string())
-    } else if let Some(rec) = discovered {
-        (normalize_url(&rec.url), "daemon.json".to_string())
+    } else if let Some(url) = discovered
+        .as_ref()
+        .and_then(DaemonDiscoveryRecord::resolved_url)
+    {
+        (url, "daemon.json".to_string())
     } else {
         ("http://127.0.0.1:4790".to_string(), "default".to_string())
     };
@@ -253,9 +372,12 @@ pub fn discover_daemon_with_server_in(
             "env".to_string(),
             explicit_token.or(env_token).or(file_token),
         )
-    } else if let Some(rec) = discovered {
+    } else if let Some(url) = discovered
+        .as_ref()
+        .and_then(DaemonDiscoveryRecord::resolved_url)
+    {
         (
-            normalize_url(&rec.url),
+            url,
             "daemon.json".to_string(),
             explicit_token.or(env_token).or(file_token),
         )
@@ -307,6 +429,100 @@ mod tests {
         assert_eq!(overridden.base_url, "http://127.0.0.1:4999");
         assert_eq!(overridden.source, "cli");
         assert_eq!(overridden.token.as_deref(), Some("cli-tok"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn daemon_json_supports_host_port_fallback_and_loopback_checks() {
+        let dir = std::env::temp_dir().join(format!("pf-rex-disc-hp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::write(
+            dir.join("daemon.json"),
+            r#"{"pid":42,"host":"0.0.0.0","port":39677}"#,
+        )
+        .expect("write daemon.json");
+
+        let cfg = discover_daemon_with_data_dir(None, None, Some(&dir));
+        assert_eq!(cfg.base_url, "http://127.0.0.1:39677");
+        assert_eq!(cfg.source, "daemon.json");
+
+        assert!(is_loopback_url("http://127.0.0.1:4790"));
+        assert!(is_loopback_url("http://localhost:39677"));
+        assert!(is_loopback_url("http://[::1]:4790"));
+        assert!(!is_loopback_url("http://host.tailnet.ts.net:4790"));
+        assert!(is_default_local_launch(
+            None,
+            None,
+            "http://127.0.0.1:39677",
+            "daemon.json"
+        ));
+        assert!(!is_default_local_launch(
+            Some("http://127.0.0.1:39677"),
+            None,
+            "http://127.0.0.1:39677",
+            "cli"
+        ));
+        assert!(!is_default_local_launch(
+            None,
+            Some("remote"),
+            "http://127.0.0.1:39677",
+            "server:remote"
+        ));
+        // Even empty/whitespace explicit --url or --server must opt out of auto-start.
+        assert!(!is_default_local_launch(
+            Some("   "),
+            None,
+            "http://127.0.0.1:4790",
+            "default"
+        ));
+        assert!(!is_default_local_launch(
+            Some(""),
+            None,
+            "http://127.0.0.1:4790",
+            "default"
+        ));
+        assert!(!is_default_local_launch(
+            None,
+            Some("   "),
+            "http://127.0.0.1:4790",
+            "default"
+        ));
+        assert!(!is_default_local_launch(
+            None,
+            None,
+            "http://remote.example:4790",
+            "default"
+        ));
+
+        let bin_dir = dir.join("bin");
+        std::fs::create_dir_all(&bin_dir).expect("mkdir bin");
+        let fake_exe = bin_dir.join("fk-rex");
+        let fake_fk = bin_dir.join("fk");
+        std::fs::write(&fake_exe, "").expect("write exe");
+        std::fs::write(&fake_fk, "").expect("write fk");
+
+        // Non-executable file must be rejected on Unix.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake_fk, std::fs::Permissions::from_mode(0o644))
+                .expect("chmod 644");
+            assert_eq!(find_fk_binary(Some(&fake_exe), None), None);
+            assert_eq!(find_fk_binary(None, Some(bin_dir.as_os_str())), None);
+            std::fs::set_permissions(&fake_fk, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod 755");
+        }
+
+        // Empty and relative PATH entries must be ignored.
+        let relative_path = std::env::join_paths(["", ".", "relative/bin"]).expect("join");
+        assert_eq!(find_fk_binary(None, Some(&relative_path)), None);
+
+        assert_eq!(find_fk_binary(Some(&fake_exe), None), Some(fake_fk.clone()));
+        let mixed_path =
+            std::env::join_paths([Path::new("."), Path::new(""), bin_dir.as_path()]).expect("join");
+        assert_eq!(find_fk_binary(None, Some(&mixed_path)), Some(fake_fk));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

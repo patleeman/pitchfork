@@ -75,13 +75,14 @@ pub fn render_help_modal(frame: &mut Frame, full_area: Rect, theme: &Theme) {
         ("Alt+T", "Toggle Dark / Light theme"),
         ("Alt+1 / 2 / 3 / 4", "Main / Library / Wiki / Settings"),
         ("Ctrl+M", "Model & reasoning picker"),
-        ("Ctrl+A", "Inbox & approvals drawer"),
+        ("Ctrl+A", "Attention & approvals drawer"),
         ("Ctrl+B", "Toggle Projects rail"),
         ("Ctrl+N", "New Project modal"),
         ("Ctrl+S", "Server switcher & saved profiles"),
         ("Alt+L", "Toggle Chat | Ledger"),
         ("z / Enter", "Zoom visual Design / embed"),
-        ("Ctrl+C / Ctrl+Q", "Quit fk-rex"),
+        ("Esc / Ctrl+C", "Stop turn (2× Ctrl+C or idle quits)"),
+        ("Ctrl+Q", "Quit fk-rex"),
     ];
     let lines: Vec<Line> = rows
         .iter()

@@ -744,7 +744,7 @@ fn rollbacks_sequence_guards_and_input_hygiene() {
 
     // Wiki cull failure rolls back status
     let batch_id = app.state.wiki_cull_batches[0].id.clone();
-    app.state.wiki_cull_batches[0].status = "approved".into();
+    app.state.wiki_cull_batches[0].status = "applied".into();
     app.apply_async_action(pf_rex::app::AsyncAction::WikiCullActionFailed {
         generation,
         batch_id,
@@ -1631,4 +1631,587 @@ fn attention_drawer_occludes_kitty_media_slots_on_library_and_design_reader() {
             .is_empty(),
         "Attention Drawer must clear Kitty media slots on Design Reader"
     );
+}
+
+#[test]
+fn ledger_scroll_keeps_selection_visible_and_supports_manual_scroll() {
+    let mut app = App::new_demo(test_cap());
+    let template = app
+        .state
+        .threads
+        .values()
+        .find(|t| t.role == "worker")
+        .expect("demo worker thread")
+        .clone();
+    for i in 0..35u64 {
+        let mut t = template.clone();
+        t.id = format!("thr_scroll_{i:02}");
+        t.title = format!("UniqueLedgerRow{i:02} worker");
+        t.goal = format!("Verify scroll row {i:02}");
+        t.created_at = format!("2027-01-01T12:{:02}:00Z", i % 60);
+        t.updated_at = format!("2027-01-01T12:{:02}:30Z", i % 60);
+        t.sealed_at = Some(format!("2027-01-01T12:{:02}:30Z", i % 60));
+        app.state.threads.insert(t.id.clone(), t);
+    }
+    app.state.main_view_mode = MainViewMode::Ledger;
+    app.state.ledger_selected = 0;
+    app.state.ledger_scroll = 0;
+
+    let mut term = Terminal::new(TestBackend::new(100, 20)).expect("term");
+    app.draw(&mut term).expect("draw top ledger");
+    assert_eq!(app.state.ledger_scroll, 0);
+
+    // Move selection well past the viewport height.
+    for _ in 0..30 {
+        app.handle_term_event(Event::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)));
+    }
+    app.draw(&mut term).expect("draw scrolled ledger");
+    assert!(
+        app.state.ledger_scroll > 0,
+        "ledger_scroll must advance when moving selection past viewport height"
+    );
+    let txt = buffer_text(&term);
+    assert!(
+        txt.contains('['),
+        "scrolled ledger should show viewport position indicator: {txt}"
+    );
+
+    // Manual mouse wheel scroll adjusts ledger_scroll independently.
+    let before = app.state.ledger_scroll;
+    app.handle_term_event(Event::Mouse(crossterm::event::MouseEvent {
+        kind: crossterm::event::MouseEventKind::ScrollUp,
+        column: 50,
+        row: 10,
+        modifiers: KeyModifiers::NONE,
+    }));
+    app.draw(&mut term).expect("draw mouse-scrolled ledger");
+    assert!(app.ledger_manual_scroll);
+    assert!(app.state.ledger_scroll < before);
+}
+
+#[test]
+fn model_picker_windows_many_models_and_formats_provider_tabs() {
+    use pf_core::{ModelInfo, ProviderStatus};
+
+    let mut app = App::new_demo(test_cap());
+    app.state.providers = vec![
+        ProviderStatus {
+            id: "claude-code".into(),
+            enabled: Some(true),
+            ..ProviderStatus::default()
+        },
+        ProviderStatus {
+            id: "acp-gemini".into(),
+            enabled: Some(true),
+            ..ProviderStatus::default()
+        },
+        ProviderStatus {
+            id: "acp-cursor".into(),
+            enabled: Some(true),
+            ..ProviderStatus::default()
+        },
+        ProviderStatus {
+            id: "acp-grok".into(),
+            enabled: Some(true),
+            ..ProviderStatus::default()
+        },
+        ProviderStatus {
+            id: "acp-copilot".into(),
+            enabled: Some(true),
+            ..ProviderStatus::default()
+        },
+        ProviderStatus {
+            id: "acp-goose".into(),
+            enabled: Some(true),
+            ..ProviderStatus::default()
+        },
+    ];
+    let many_models: Vec<ModelInfo> = (0..15)
+        .map(|i| ModelInfo {
+            id: format!("model-{i:02}"),
+            label: format!("WindowModel {i:02}"),
+            context_window: Some(200_000),
+            reasoning_levels: vec!["low".into(), "high".into()],
+            is_default: Some(i == 0),
+        })
+        .collect();
+    app.state
+        .models_by_provider
+        .insert("claude-code".into(), many_models);
+    app.state.selected_provider = Some("claude-code".into());
+    app.state.selected_model = Some("model-12".into());
+    app.state.selected_reasoning = Some("high".into());
+
+    // Ctrl+M opens the picker synced to active provider/model/reasoning.
+    app.handle_term_event(Event::Key(KeyEvent::new(
+        KeyCode::Char('m'),
+        KeyModifiers::CONTROL,
+    )));
+    assert!(app.composer.model_picker_open);
+    assert_eq!(app.composer.picker_provider_idx, 0);
+    assert_eq!(app.composer.picker_group_idx, 12);
+    assert_eq!(app.composer.picker_reasoning_idx, 1);
+
+    let mut term = Terminal::new(TestBackend::new(80, 26)).expect("term");
+    app.draw(&mut term).expect("draw windowed picker");
+    let txt = buffer_text(&term);
+    assert!(
+        txt.contains("Claude Code"),
+        "expected formatted label: {txt}"
+    );
+    assert!(
+        txt.contains("Gemini CLI (ACP)"),
+        "expected formatted ACP label: {txt}"
+    );
+    assert!(
+        txt.contains("WindowModel 12"),
+        "selected model #12 must be visible inside window: {txt}"
+    );
+    assert!(
+        txt.contains("›"),
+        "overflowing provider tabs must render right scroll indicator: {txt}"
+    );
+    assert!(
+        txt.contains("more"),
+        "overflowing model list must show scroll hint: {txt}"
+    );
+
+    // BackTab wraps to last provider and brings it into view.
+    app.handle_term_event(Event::Key(KeyEvent::new(
+        KeyCode::BackTab,
+        KeyModifiers::SHIFT,
+    )));
+    assert_eq!(app.composer.picker_provider_idx, 5);
+    app.draw(&mut term).expect("draw wrapped picker tab");
+    let wrapped = buffer_text(&term);
+    assert!(
+        wrapped.contains("Goose (ACP)"),
+        "active last tab must be visible: {wrapped}"
+    );
+    assert!(
+        wrapped.contains("‹"),
+        "left overflow indicator expected when scrolled to last tab: {wrapped}"
+    );
+}
+
+#[test]
+fn slash_new_resets_main_and_slash_inbox_unifies_attention() {
+    let mut app = App::new_demo(test_cap());
+    app.state.active_turns.insert(
+        "main".into(),
+        pf_core::ActiveTurn {
+            owner_id: "main".into(),
+            turn_id: Some("t1".into()),
+            provider: "codex".into(),
+            model: Some("gpt-5".into()),
+            streaming_text: "hello".into(),
+            thinking_text: String::new(),
+            tools: Vec::new(),
+        },
+    );
+    app.composer.draft = "/new".into();
+    app.handle_term_event(Event::Key(KeyEvent::new(
+        KeyCode::Enter,
+        KeyModifiers::NONE,
+    )));
+    assert!(
+        app.composer.draft.is_empty(),
+        "/new must execute instead of leaving '/new ' in draft"
+    );
+    assert!(app.state.active_turns.is_empty());
+    assert!(
+        app.state
+            .toast
+            .as_ref()
+            .is_some_and(|t| t.message.contains("new Main segment"))
+    );
+
+    // /inbox opens unified Attention drawer.
+    app.composer.draft = "/inbox".into();
+    app.handle_term_event(Event::Key(KeyEvent::new(
+        KeyCode::Enter,
+        KeyModifiers::NONE,
+    )));
+    assert!(app.attention_open);
+
+    // Header badge matches open_attention_items() count.
+    app.attention_open = false;
+    let count = app.state.open_attention_items().len();
+    assert!(count > 0);
+    let mut term = Terminal::new(TestBackend::new(120, 32)).expect("term");
+    app.draw(&mut term).expect("draw unified header");
+    let txt = buffer_text(&term);
+    assert!(txt.contains(&format!("[Attention:{count}]")), "{txt}");
+    assert!(!txt.contains("[Inbox:"));
+}
+
+#[test]
+fn turn_interrupt_via_esc_and_double_ctrl_c() {
+    let mut app = App::new_demo(test_cap());
+    app.state.active_turns.insert(
+        "main".into(),
+        pf_core::ActiveTurn {
+            owner_id: "main".into(),
+            turn_id: Some("t_stream".into()),
+            provider: "claude-code".into(),
+            model: Some("sonnet".into()),
+            streaming_text: "working...".into(),
+            thinking_text: String::new(),
+            tools: Vec::new(),
+        },
+    );
+
+    let mut term = Terminal::new(TestBackend::new(100, 28)).expect("term");
+    app.draw(&mut term).expect("draw streaming turn");
+    let txt = buffer_text(&term);
+    assert!(txt.contains("Esc/Ctrl+C stop"), "{txt}");
+
+    // First Ctrl+C interrupts active turn without quitting.
+    app.handle_term_event(Event::Key(KeyEvent::new(
+        KeyCode::Char('c'),
+        KeyModifiers::CONTROL,
+    )));
+    assert!(!app.should_quit);
+    assert!(app.state.active_turns.is_empty());
+    assert!(
+        app.state
+            .toast
+            .as_ref()
+            .is_some_and(|t| t.message.contains("press Ctrl+C again to quit"))
+    );
+
+    // Esc interrupts when active turn is running and modals are closed.
+    app.state.active_turns.insert(
+        "main".into(),
+        pf_core::ActiveTurn {
+            owner_id: "main".into(),
+            turn_id: Some("t_esc".into()),
+            provider: "codex".into(),
+            model: None,
+            streaming_text: "thinking".into(),
+            thinking_text: String::new(),
+            tools: Vec::new(),
+        },
+    );
+    app.handle_term_event(Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
+    assert!(app.state.active_turns.is_empty());
+    assert!(!app.should_quit);
+
+    // Ctrl+C when idle quits immediately.
+    app.handle_term_event(Event::Key(KeyEvent::new(
+        KeyCode::Char('c'),
+        KeyModifiers::CONTROL,
+    )));
+    assert!(app.should_quit);
+}
+
+#[test]
+fn empty_ledger_renders_welcome_card_for_live_zero_harness_and_offline() {
+    use pf_core::state::ConnectionMode;
+    use pf_core::{ProviderHealth, ProviderStatus};
+
+    let mut app = App::new_demo(test_cap());
+    app.state.ledger.clear();
+    app.state.threads.clear();
+    app.state.approvals.clear();
+    app.state.active_turns.clear();
+    app.state.dirty_timeline = true;
+    app.state.mode = Some(ConnectionMode::Live);
+    app.state.base_url = "http://127.0.0.1:4790".into();
+    app.state.selected_provider = Some("claude-code".into());
+    app.state.selected_model = Some("opus".into());
+    app.state.providers = vec![ProviderStatus {
+        id: "claude-code".into(),
+        enabled: Some(true),
+        health: ProviderHealth {
+            status: "available".into(),
+            ..ProviderHealth::default()
+        },
+        ..ProviderStatus::default()
+    }];
+
+    let mut term = Terminal::new(TestBackend::new(100, 28)).expect("term");
+    app.draw(&mut term).expect("draw welcome live");
+    let live_txt = buffer_text(&term);
+    assert!(live_txt.contains("Welcome to Pitchfork"), "{live_txt}");
+    assert!(live_txt.contains("127.0.0.1:4790"), "{live_txt}");
+    assert!(live_txt.contains("Claude Code · opus"), "{live_txt}");
+
+    // Zero-harness unavailable state shows actionable fk setup hint.
+    app.state.providers[0].health = ProviderHealth {
+        status: "unavailable".into(),
+        ..ProviderHealth::default()
+    };
+    app.draw(&mut term).expect("draw welcome no harness");
+    let zero_txt = buffer_text(&term);
+    assert!(zero_txt.contains("fk setup"), "{zero_txt}");
+
+    // Offline state shows actionable fk daemon start hint even on narrow 46x24.
+    app.state.mode = Some(ConnectionMode::Offline);
+    let mut narrow = Terminal::new(TestBackend::new(46, 24)).expect("narrow");
+    app.draw(&mut narrow).expect("draw narrow offline welcome");
+    let off_txt = buffer_text(&narrow);
+    assert!(off_txt.contains("fk daemon start"), "{off_txt}");
+
+    // Even on narrow 40x24 offline panes, wrapped lines expand the card so hints stay visible.
+    let mut tiny = Terminal::new(TestBackend::new(40, 24)).expect("tiny");
+    app.draw(&mut tiny).expect("draw 40x24 offline welcome");
+    let tiny_txt = buffer_text(&tiny);
+    assert!(tiny_txt.contains("fk daemon start"), "{tiny_txt}");
+    assert!(
+        tiny_txt.contains("? help"),
+        "40x24 offline welcome card must not clip keyboard hints: {tiny_txt}"
+    );
+}
+
+#[test]
+fn ctrl_b_on_wide_terminal_does_not_toggle_narrow_drawer() {
+    let mut app = App::new_demo(test_cap());
+    let mut term = Terminal::new(TestBackend::new(120, 36)).expect("term");
+    app.draw(&mut term).expect("initial wide draw");
+    assert!(app.rail_open);
+    assert!(!app.narrow_drawer_open);
+
+    app.handle_term_event(Event::Key(KeyEvent::new(
+        KeyCode::Char('b'),
+        KeyModifiers::CONTROL,
+    )));
+    assert!(!app.rail_open);
+    assert!(
+        !app.narrow_drawer_open,
+        "Ctrl+B on wide terminal must never flip narrow_drawer_open"
+    );
+
+    // Resizing down to 46x24 must not pop open a stale narrow drawer.
+    let mut narrow = Terminal::new(TestBackend::new(46, 24)).expect("narrow");
+    app.draw(&mut narrow).expect("resized narrow draw");
+    assert!(!app.narrow_drawer_open);
+}
+
+#[test]
+fn comment_reply_failure_rolls_back_page_and_design_replies() {
+    let mut app = App::new_demo(test_cap());
+    let generation = app.active_generation();
+
+    let page_id = app.state.pages[0].id.clone();
+    let p_comment_id = app
+        .state
+        .page_details
+        .get(&page_id)
+        .expect("page detail")
+        .comments[0]
+        .id
+        .clone();
+    app.state
+        .page_details
+        .get_mut(&page_id)
+        .expect("page detail mut")
+        .comments[0]
+        .replies
+        .push(pf_core::CommentReply {
+            id: "rep_opt_pg".into(),
+            author: "human".into(),
+            body: "optimistic page reply".into(),
+            created_at: pf_core::now_iso_utc(),
+        });
+    app.apply_async_action(pf_rex::app::AsyncAction::PageCommentReplyFailed {
+        generation,
+        page_id: page_id.clone(),
+        comment_id: p_comment_id,
+        reply_id: "rep_opt_pg".into(),
+        error: "network error".into(),
+    });
+    assert!(
+        app.state.page_details[&page_id].comments[0]
+            .replies
+            .iter()
+            .all(|r| r.id != "rep_opt_pg")
+    );
+    assert_eq!(
+        app.state.toast.as_ref().map(|t| t.level),
+        Some(pf_core::ToastLevel::Error)
+    );
+
+    let design_id = app.state.designs[0].id.clone();
+    let d_comment_id = app
+        .state
+        .design_details
+        .get(&design_id)
+        .expect("design detail")
+        .comments[0]
+        .id
+        .clone();
+    app.state
+        .design_details
+        .get_mut(&design_id)
+        .expect("design detail mut")
+        .comments[0]
+        .replies
+        .push(pf_core::CommentReply {
+            id: "rep_opt_des".into(),
+            author: "human".into(),
+            body: "optimistic design reply".into(),
+            created_at: pf_core::now_iso_utc(),
+        });
+    app.apply_async_action(pf_rex::app::AsyncAction::DesignCommentReplyFailed {
+        generation,
+        design_id: design_id.clone(),
+        comment_id: d_comment_id,
+        reply_id: "rep_opt_des".into(),
+        error: "timeout".into(),
+    });
+    assert!(
+        app.state.design_details[&design_id].comments[0]
+            .replies
+            .iter()
+            .all(|r| r.id != "rep_opt_des")
+    );
+}
+
+#[test]
+fn wiki_renders_all_pending_cull_batches_proposals_and_uses_applied_status() {
+    let mut app = App::new_demo(test_cap());
+    app.state.main_surface = pf_core::MainSurface::Wiki;
+    app.wiki_ui.cull_expanded = true;
+    app.state.wiki_cull_batches.push(pf_core::WikiCullBatch {
+        id: "cull_second".into(),
+        status: "pending_review".into(),
+        summary: "Second cull batch".into(),
+        created_at: pf_core::now_iso_utc(),
+        proposals: vec![pf_core::WikiCullProposal {
+            action: "condense".into(),
+            path: "/projects/second.md".into(),
+            target_path: None,
+            reason: "Stale duplicate notes".into(),
+        }],
+        ..pf_core::WikiCullBatch::default()
+    });
+    app.state.proposals = vec![pf_core::WikiProposalRecord {
+        id: "wp_1".into(),
+        thread_id: "thr_1".into(),
+        path: "/projects/pitchfork/index.md".into(),
+        action: "upsert".into(),
+        diff_text: String::new(),
+        content_text: None,
+        reason: "Document new Rex flag".into(),
+        status: "pending".into(),
+        created_at: pf_core::now_iso_utc(),
+    }];
+
+    let mut term = Terminal::new(TestBackend::new(120, 36)).expect("term");
+    app.draw(&mut term)
+        .expect("draw wiki with batches and proposals");
+    let txt = buffer_text(&term);
+    assert!(txt.contains("(1/2,"), "{txt}");
+    assert!(txt.contains("[/] batch"), "{txt}");
+    assert!(txt.contains("Second cull batch"), "{txt}");
+    assert!(txt.contains("Wiki Proposals (1 pending)"), "{txt}");
+    assert!(txt.contains("Document new Rex flag"), "{txt}");
+
+    // Narrow 46x24 width keeps the [/] batch navigation hint visible in header and footer.
+    let mut narrow = Terminal::new(TestBackend::new(46, 24)).expect("narrow");
+    app.draw(&mut narrow)
+        .expect("draw narrow wiki with multiple batches");
+    let narrow_txt = buffer_text(&narrow);
+    assert!(
+        narrow_txt.contains("Cull 1/2 [/] batch"),
+        "narrow wiki banner must keep [/] batch hint before summary: {narrow_txt}"
+    );
+    assert!(
+        narrow_txt.contains("[/]Batch"),
+        "narrow wiki footer must show [/] batch hint: {narrow_txt}"
+    );
+
+    // Cycle to the second pending batch with `]` and approve it; first remains pending.
+    app.handle_term_event(Event::Key(KeyEvent::new(
+        KeyCode::Char(']'),
+        KeyModifiers::NONE,
+    )));
+    assert_eq!(app.wiki_ui.cull_selected, 1);
+    app.draw(&mut term).expect("draw second batch selected");
+    let sel_txt = buffer_text(&term);
+    assert!(sel_txt.contains("(2/2,"), "{sel_txt}");
+    assert!(
+        sel_txt.contains("▸ Batch 2/2: Second cull batch"),
+        "{sel_txt}"
+    );
+
+    // Optimistic cull approve uses "applied" (matching fkd), not "approved".
+    app.handle_term_event(Event::Key(KeyEvent::new(
+        KeyCode::Char('A'),
+        KeyModifiers::SHIFT,
+    )));
+    assert_eq!(app.state.wiki_cull_batches[0].status, "pending_review");
+    assert_eq!(app.state.wiki_cull_batches[1].status, "applied");
+
+    // Optimistic cull reject uses "dismissed", not "rejected", on remaining batch.
+    app.handle_term_event(Event::Key(KeyEvent::new(
+        KeyCode::Char('X'),
+        KeyModifiers::SHIFT,
+    )));
+    assert_eq!(app.state.wiki_cull_batches[0].status, "dismissed");
+}
+
+#[test]
+fn worker_turns_do_not_hijack_interrupt_or_main_reset() {
+    let mut app = App::new_demo(test_cap());
+    app.state.active_turns.insert(
+        "thr_worker_1".into(),
+        pf_core::ActiveTurn {
+            owner_id: "thr_worker_1".into(),
+            turn_id: Some("tw_1".into()),
+            provider: "codex".into(),
+            model: Some("gpt-5".into()),
+            streaming_text: "worker running".into(),
+            thinking_text: String::new(),
+            tools: Vec::new(),
+        },
+    );
+
+    // Worker-only turn does not show Main stop hint and Esc does not clear it.
+    let mut term = Terminal::new(TestBackend::new(100, 28)).expect("term");
+    app.draw(&mut term).expect("draw worker streaming");
+    let txt = buffer_text(&term);
+    assert!(!txt.contains("Esc/Ctrl+C stop"), "{txt}");
+
+    app.handle_term_event(Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
+    assert!(app.state.active_turns.contains_key("thr_worker_1"));
+
+    // MainResetSucceeded clears only "main" and preserves background worker turns.
+    app.state.active_turns.insert(
+        "main".into(),
+        pf_core::ActiveTurn {
+            owner_id: "main".into(),
+            turn_id: Some("tm_1".into()),
+            provider: "claude-code".into(),
+            model: Some("sonnet".into()),
+            streaming_text: "main running".into(),
+            thinking_text: String::new(),
+            tools: Vec::new(),
+        },
+    );
+    app.apply_async_action(pf_rex::app::AsyncAction::MainResetSucceeded {
+        generation: app.active_generation(),
+    });
+    assert!(!app.state.active_turns.contains_key("main"));
+    assert!(app.state.active_turns.contains_key("thr_worker_1"));
+
+    // Ctrl+C when only a background worker turn is active quits immediately.
+    app.handle_term_event(Event::Key(KeyEvent::new(
+        KeyCode::Char('c'),
+        KeyModifiers::CONTROL,
+    )));
+    assert!(app.should_quit);
+}
+
+#[tokio::test]
+async fn new_demo_and_new_live_with_none_servers_path_stay_isolated() {
+    let demo = App::new_demo(test_cap());
+    assert!(demo.servers_path.is_none());
+    assert!(demo.server_store.servers.is_empty());
+
+    let client = pf_client::FkdClient::new("http://127.0.0.1:9", None).expect("client");
+    let live = App::new_live_with_servers_path(client, test_cap(), None).await;
+    assert!(live.servers_path.is_none());
+    assert!(live.server_store.servers.is_empty());
 }

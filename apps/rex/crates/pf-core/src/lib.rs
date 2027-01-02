@@ -16,8 +16,9 @@ pub mod types;
 
 pub use attention::*;
 pub use format::{
-    ClockCache, compact_tokens, format_wiki_breadcrumb, format_wiki_display_name, parse_iso_ms,
-    plain_truncate, relative_time, sanitize_ledger_text, short_sha, strip_markdown_excerpt,
+    ClockCache, compact_tokens, format_wiki_breadcrumb, format_wiki_display_name, now_iso_utc,
+    parse_iso_ms, plain_truncate, relative_time, sanitize_ledger_text, short_sha,
+    strip_markdown_excerpt,
 };
 pub use ledger_tree::{
     LedgerFilter, LedgerTone, LedgerTreeChild, LedgerTreeItem, LedgerTreeKind, LedgerTreeSection,
@@ -32,7 +33,8 @@ pub use library::{
 pub use models::{
     CollapsedModelGroup, FormattedModelName, collapse_model_effort_variants,
     filter_collapsed_model_groups, format_context_window_badge, format_model_display_name,
-    format_reasoning_effort_label, parse_baked_effort_variant, visible_providers_for_picker,
+    format_provider_display_name, format_reasoning_effort_label, parse_baked_effort_variant,
+    visible_providers_for_picker,
 };
 pub use projects::{
     PartitionedProjects, ProjectBlurb, ProjectBlurbTone, ProjectSortMode, format_cadence_short,
