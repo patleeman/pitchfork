@@ -29,7 +29,7 @@ public struct ModelPickerSheet: View {
                                     Circle()
                                         .fill(palette.positive)
                                         .frame(width: 6, height: 6)
-                                    Text(provider.id.capitalized)
+                                    Text(ProviderDisplayName.format(provider.id))
                                         .font(.caption.weight(.medium))
                                 }
                                 .foregroundStyle(isActive ? palette.ink : palette.inkSecondary)
@@ -47,6 +47,37 @@ public struct ModelPickerSheet: View {
                 Divider().overlay(palette.line)
 
                 List {
+                    if let errorText = store.modelLoadErrors[selectedProvider], !errorText.isEmpty {
+                        HStack(alignment: .center, spacing: 10) {
+                            Image(systemName: "exclamationmark.triangle")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.danger)
+                            Text("Couldn't load models: \(errorText)")
+                                .font(.caption)
+                                .foregroundStyle(palette.danger)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 4)
+                            Button("Retry") {
+                                Task { await store.loadModels(for: selectedProvider) }
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.accent)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                            .buttonStyle(.plain)
+                        }
+                        .listRowSeparator(.hidden)
+                    } else if store.loadingModelProviders.contains(selectedProvider) && filteredGroups.isEmpty {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("Loading models…")
+                                .font(.caption)
+                                .foregroundStyle(palette.inkMuted)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, 12)
+                        .listRowSeparator(.hidden)
+                    }
                     ForEach(filteredGroups) { group in
                         let isSelected = isGroupSelected(group)
                         Button {
@@ -133,6 +164,9 @@ public struct ModelPickerSheet: View {
                 }
             }
             .task {
+                if store.providers.isEmpty {
+                    await store.loadProviders()
+                }
                 selectedProvider = store.currentProvider.isEmpty
                     ? (store.providers.first(where: { $0.enabled != false })?.id ?? store.providers.first?.id ?? "")
                     : store.currentProvider

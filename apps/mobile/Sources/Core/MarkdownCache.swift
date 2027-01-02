@@ -190,7 +190,7 @@ public enum PitchforkMarkdownPlainText {
     }
 
     private static func stripDirectives(_ source: String) -> String {
-        InlineDirectives.stripForPlainText(source)
+        InlineDirectives.stripForPlainText(AskDirective.strip(from: source))
     }
 
     private static func matches(

@@ -2978,11 +2978,195 @@ public struct SettingsPayload: Codable, Sendable, Equatable {
     public let raw: String?
 }
 
+/// Formats raw provider IDs (e.g. `claude-code`, `acp-gemini`) into human-readable labels.
+public enum ProviderDisplayName {
+    private static let knownNames: [String: String] = [
+        "pi": "Pi",
+        "codex": "Codex",
+        "antigravity": "Antigravity",
+        "opencode": "OpenCode",
+        "claude": "Claude Code",
+        "claude-code": "Claude Code",
+        "acp": "ACP",
+        "acp-gemini": "Gemini CLI (ACP)",
+        "acp-cursor": "Cursor Agent (ACP)",
+        "acp-grok": "Grok Build (ACP)",
+        "acp-copilot": "GitHub Copilot CLI (ACP)",
+        "acp-goose": "Goose (ACP)",
+        "acp-qwen": "Qwen Code (ACP)",
+        "acp-kimi": "Kimi Code (ACP)",
+        "acp-mistral": "Mistral Vibe (ACP)",
+        "acp-omp": "omp (ACP)",
+        "acp-hermes": "Hermes Agent (ACP)",
+        "acp-opencode": "OpenCode (ACP)",
+    ]
+
+    public static func format(_ rawId: String) -> String {
+        let trimmed = rawId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "Provider" }
+        // Handle remote-host prefixed IDs like "host:claude-code" cleanly.
+        if let colon = trimmed.firstIndex(of: ":") {
+            let host = String(trimmed[..<colon]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let inner = String(trimmed[trimmed.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !host.isEmpty && !inner.isEmpty {
+                return "\(format(inner)) (\(host))"
+            }
+        }
+        let lower = trimmed.lowercased()
+        if let known = knownNames[lower] {
+            return known
+        }
+        if lower.hasPrefix("acp-") {
+            let tail = String(lower.dropFirst(4))
+            let humanized = humanizeSlug(tail)
+            return humanized.isEmpty ? "ACP" : "\(humanized) (ACP)"
+        }
+        return humanizeSlug(trimmed)
+    }
+
+    private static func humanizeSlug(_ value: String) -> String {
+        value
+            .replacingOccurrences(of: "-", with: " ")
+            .replacingOccurrences(of: "_", with: " ")
+            .split(whereSeparator: \.isWhitespace)
+            .map { token -> String in
+                let lower = token.lowercased()
+                if lower == "acp" { return "ACP" }
+                if lower == "cli" { return "CLI" }
+                if lower == "api" { return "API" }
+                if lower == "llm" { return "LLM" }
+                return token.prefix(1).uppercased() + token.dropFirst()
+            }
+            .joined(separator: " ")
+    }
+}
+
+/// Formats the app's bundle version and build number (e.g. `0.1.0 (1)`).
+public enum AppVersionInfo {
+    public static func format(shortVersion: String?, build: String?) -> String {
+        let version = shortVersion?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let buildNum = build?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !version.isEmpty && !buildNum.isEmpty {
+            return "\(version) (\(buildNum))"
+        }
+        if !version.isEmpty { return version }
+        if !buildNum.isEmpty { return buildNum }
+        return "—"
+    }
+
+    public static func displayString(bundle: Bundle = .main) -> String {
+        format(
+            shortVersion: bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+            build: bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        )
+    }
+}
+
 public struct ExtensionManifest: Codable, Sendable, Identifiable, Equatable {
     public let id: String
     public let name: String
     public let version: String
     public let description: String
+    public let source: String?
+    public let loaded: Bool?
+    public let enabled: Bool?
+    public let approved: Bool?
+    public let capabilities: [String]?
+    public let approvedCapabilities: [String]?
+    public let escalatedCapabilities: [String]?
+    public let status: String?
+    public let loadError: String?
+
+    public init(
+        id: String,
+        name: String,
+        version: String,
+        description: String,
+        source: String? = nil,
+        loaded: Bool? = nil,
+        enabled: Bool? = nil,
+        approved: Bool? = nil,
+        capabilities: [String]? = nil,
+        approvedCapabilities: [String]? = nil,
+        escalatedCapabilities: [String]? = nil,
+        status: String? = nil,
+        loadError: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.version = version
+        self.description = description
+        self.source = source
+        self.loaded = loaded
+        self.enabled = enabled
+        self.approved = approved
+        self.capabilities = capabilities
+        self.approvedCapabilities = approvedCapabilities
+        self.escalatedCapabilities = escalatedCapabilities
+        self.status = status
+        self.loadError = loadError
+    }
+
+    public var isUserExtension: Bool {
+        source == "user"
+    }
+
+    public var isEnabled: Bool {
+        enabled ?? !isUserExtension
+    }
+
+    /// Fails closed for user extensions when `approved` metadata is omitted.
+    public var isApproved: Bool {
+        approved ?? !isUserExtension
+    }
+
+    public var hasEscalation: Bool {
+        !(escalatedCapabilities ?? []).isEmpty || status == "escalation"
+    }
+
+    public var needsApproval: Bool {
+        isUserExtension && (!isApproved || hasEscalation || status == "unapproved")
+    }
+
+    public var statusLabel: String {
+        if !isUserExtension { return "Built-in" }
+        if let loadError, !loadError.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "Error"
+        }
+        if hasEscalation { return "Escalation" }
+        if !isApproved || status == "unapproved" { return "Needs approval" }
+        if !isEnabled { return "Disabled" }
+        return loaded == true ? "Enabled" : "Enabled"
+    }
+}
+
+public struct ExtensionLifecycleResult: Codable, Sendable, Equatable {
+    public let ok: Bool
+    public let id: String
+    public let enabled: Bool?
+    public let approved: Bool?
+    public let loaded: Bool?
+    public let unloaded: Bool?
+    public let reason: String?
+    public let error: String?
+    public let approvedCapabilities: [String]?
+    public let escalatedCapabilities: [String]?
+}
+
+public struct ExtensionSkippedEntry: Codable, Sendable, Equatable {
+    public let id: String
+    public let reason: String
+
+    public init(id: String, reason: String) {
+        self.id = id
+        self.reason = reason
+    }
+}
+
+public struct ExtensionReloadResult: Codable, Sendable, Equatable {
+    public let loaded: [String]?
+    public let unloaded: [String]?
+    public let skipped: [ExtensionSkippedEntry]?
 }
 
 // MARK: - Snapshot & Thread Detail

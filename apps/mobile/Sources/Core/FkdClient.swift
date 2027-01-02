@@ -930,7 +930,7 @@ public final class FkdClient: Sendable {
     }
 
     public func createDesign(title: String) async throws -> DesignDetail {
-        try await post("/api/v1/designs/designsCreate", body: ["title": .string(title)])
+        try await post("/api/v1/designs/create", body: ["title": .string(title)])
     }
 
     public func saveDesignBoard(designId: String, elements: [WhiteboardElement]) async throws {
@@ -952,7 +952,7 @@ public final class FkdClient: Sendable {
         if let anchor {
             payload["anchor"] = .object(["x": .number(anchor.x), "y": .number(anchor.y)])
         }
-        return try await post("/api/v1/designs/designsCommentAdd", body: payload)
+        return try await post("/api/v1/designs/commentAdd", body: payload)
     }
 
     public func designScreenHTML(designId: String, screenId: String) async throws -> String {
@@ -983,6 +983,23 @@ public final class FkdClient: Sendable {
         struct Wrap: Decodable { let node: WikiNode }
         let enc = path.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? path
         return try await get("/api/v1/wiki/node?path=\(enc)", as: Wrap.self).node
+    }
+
+    public struct WikiWriteResult: Decodable, Sendable {
+        public let gitCommit: String
+        public let node: WikiNode
+    }
+
+    public func writeWikiNode(path: String, content: String, reason: String = "Edited directly on iOS") async throws -> WikiWriteResult {
+        try await post(
+            "/api/v1/wiki/node",
+            body: [
+                "path": .string(path),
+                "content": .string(content),
+                "reason": .string(reason),
+            ],
+            as: WikiWriteResult.self
+        )
     }
 
     public func wikiUsage(zeroHits: Bool = false) async throws -> [WikiUsageStats] {
@@ -1106,6 +1123,52 @@ public final class FkdClient: Sendable {
     public func extensions() async throws -> [ExtensionManifest] {
         struct Wrap: Decodable { let extensions: [ExtensionManifest] }
         return try await get("/api/v1/extensions", as: Wrap.self).extensions
+    }
+
+    public func setExtensionEnabled(id: String, enabled: Bool) async throws -> ExtensionLifecycleResult {
+        let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let action = enabled ? "enable" : "disable"
+        let path = "/api/v1/extensions/\(enc)/\(action)"
+        let encoded = try JSONSerialization.data(withJSONObject: [:])
+        let req = try makeRequest(method: "POST", path: path, body: encoded)
+        let (data, response) = try await session.data(for: req)
+        guard let http = response as? HTTPURLResponse else {
+            throw FkdAPIError(status: 0, message: "Non-HTTP response from daemon", route: "POST \(path)")
+        }
+        // fkd returns HTTP 409 with structured JSON when an extension requires approval or fails to load.
+        if (200..<300).contains(http.statusCode) || http.statusCode == 409 {
+            if let decoded = try? decoder.decode(ExtensionLifecycleResult.self, from: data) {
+                return decoded
+            }
+        }
+        let parsed = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        let msg = (parsed?["error"] as? String) ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
+        throw FkdAPIError(status: http.statusCode, message: msg, route: "POST \(path)")
+    }
+
+    public func approveExtension(id: String, capabilities: [String]? = nil) async throws -> ExtensionLifecycleResult {
+        let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let path = "/api/v1/extensions/\(enc)/approve"
+        var body: [String: Any] = [:]
+        if let capabilities { body["capabilities"] = capabilities }
+        let encoded = try JSONSerialization.data(withJSONObject: body)
+        let req = try makeRequest(method: "POST", path: path, body: encoded)
+        let (data, response) = try await session.data(for: req)
+        guard let http = response as? HTTPURLResponse else {
+            throw FkdAPIError(status: 0, message: "Non-HTTP response from daemon", route: "POST \(path)")
+        }
+        if (200..<300).contains(http.statusCode) || http.statusCode == 409 {
+            if let decoded = try? decoder.decode(ExtensionLifecycleResult.self, from: data) {
+                return decoded
+            }
+        }
+        let parsed = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        let msg = (parsed?["error"] as? String) ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
+        throw FkdAPIError(status: http.statusCode, message: msg, route: "POST \(path)")
+    }
+
+    public func reloadExtensions() async throws -> ExtensionReloadResult {
+        try await post("/api/v1/extensions/reload", body: [:], as: ExtensionReloadResult.self)
     }
 
     /// Calls `POST /api/v1/push/devices` if the daemon mounts it; returns `.missingRoute` on 404 so UI can show CLI fallback.

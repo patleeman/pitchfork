@@ -826,7 +826,15 @@ struct WikiReaderView: View {
     @Environment(\.shellPosture) private var posture
     @Environment(\.foldedContentTrailingInset) private var foldedTrailingInset
     @State private var bodyText = ""
+    @State private var rawContent = ""
     @State private var loading = true
+    @State private var showEditor = false
+    @State private var editDraft = ""
+    @State private var editReason = ""
+    @State private var saving = false
+    @State private var editError: String?
+    @State private var openEditorError: String?
+    @State private var loadingEditor = false
 
     private var cleanTitle: String {
         let trimmed = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -842,9 +850,61 @@ struct WikiReaderView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(WikiDisplayHelpers.breadcrumb(for: entry.path))
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(palette.inkMuted)
+                    HStack(alignment: .center, spacing: 8) {
+                        Text(WikiDisplayHelpers.breadcrumb(for: entry.path))
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(palette.inkMuted)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer(minLength: 8)
+                        if !loading {
+                            Button {
+                                guard !loadingEditor else { return }
+                                loadingEditor = true
+                                openEditorError = nil
+                                Task {
+                                    defer { loadingEditor = false }
+                                    switch await store.loadWikiRaw(path: entry.path) {
+                                    case .success(let latestRaw):
+                                        rawContent = latestRaw
+                                        editDraft = latestRaw
+                                        editReason = ""
+                                        editError = nil
+                                        showEditor = true
+                                    case .failure(let error):
+                                        let msg = "Couldn't load raw page for editing: \(error.localizedDescription)"
+                                        openEditorError = msg
+                                        store.showToast(msg)
+                                    }
+                                }
+                            } label: {
+                                Group {
+                                    if loadingEditor {
+                                        ProgressView().controlSize(.mini)
+                                    } else {
+                                        Label("Edit", systemImage: "square.and.pencil")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(palette.accent)
+                                    }
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(palette.surface, in: Capsule())
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(loadingEditor)
+                            .accessibilityLabel("Edit \(cleanTitle)")
+                        }
+                    }
+
+                    if let openEditorError {
+                        Text(openEditorError)
+                            .font(.caption2)
+                            .foregroundStyle(palette.danger)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
 
                     HStack(spacing: 8) {
                         Text(cleanTitle)
@@ -897,13 +957,113 @@ struct WikiReaderView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(posture == .folded ? .hidden : .visible, for: .navigationBar)
         .duoBackButtonHidden(posture == .folded)
+        .sheet(isPresented: $showEditor) {
+            WikiEditorSheet(
+                title: cleanTitle,
+                reason: $editReason,
+                draft: $editDraft,
+                saving: saving,
+                errorText: editError,
+                onCancel: { showEditor = false },
+                onSave: {
+                    Task {
+                        saving = true
+                        editError = nil
+                        let outcome = await store.saveWikiNode(
+                            path: entry.path,
+                            content: editDraft,
+                            reason: editReason
+                        )
+                        saving = false
+                        switch outcome {
+                        case .success(let updated):
+                            let nextRaw = updated.raw.isEmpty ? editDraft : updated.raw
+                            rawContent = nextRaw
+                            let stripped = WikiDisplayHelpers.stripFrontmatter(nextRaw)
+                            bodyText = WikiDisplayHelpers.stripDuplicateLeadingH1(stripped, title: cleanTitle)
+                            showEditor = false
+                        case .failure(let error):
+                            editError = error.localizedDescription
+                        }
+                    }
+                }
+            )
+            .interactiveDismissDisabled(saving)
+        }
         .task {
             let raw = await store.loadWikiBody(path: entry.path)
+            rawContent = raw
             let stripped = WikiDisplayHelpers.stripFrontmatter(raw)
             bodyText = WikiDisplayHelpers.stripDuplicateLeadingH1(stripped, title: cleanTitle)
             loading = false
             await store.recordWikiUsage(path: entry.path, kind: "read")
             store.reportViewport(kind: "wiki", title: cleanTitle, path: entry.path)
+        }
+    }
+}
+
+struct WikiEditorSheet: View {
+    let title: String
+    @Binding var reason: String
+    @Binding var draft: String
+    let saving: Bool
+    let errorText: String?
+    let onCancel: () -> Void
+    let onSave: () -> Void
+
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                if let errorText {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle")
+                            .font(.caption.weight(.semibold))
+                        Text(errorText)
+                            .font(.caption)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                    }
+                    .foregroundStyle(palette.danger)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(palette.danger.opacity(0.12))
+                }
+
+                TextField("Commit reason (optional)", text: $reason)
+                    .font(.subheadline)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(palette.surface)
+                    .overlay(alignment: .bottom) { Divider().overlay(palette.line) }
+
+                TextEditor(text: $draft)
+                    .font(.system(.caption, design: .monospaced))
+                    .padding(10)
+                    .scrollContentBackground(.hidden)
+                    .background(palette.bg)
+                    .disabled(saving)
+            }
+            .background(palette.bg)
+            .navigationTitle("Edit \(title)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Cancel", action: onCancel)
+                        .disabled(saving)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(action: onSave) {
+                        if saving {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Text("Save").fontWeight(.semibold)
+                        }
+                    }
+                    .disabled(saving || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
         }
     }
 }

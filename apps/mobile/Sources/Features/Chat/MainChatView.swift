@@ -1378,8 +1378,18 @@ struct TimelineRowView: View, Equatable {
     private var assistantBlock: some View {
         let anchor = isInterleaved ? quotedReplyAnchor(for: item, entries: store.entries) : nil
         let parsed = MarkdownRenderCache.shared.parsedNextDocument(for: item.text)
+        let askParsed = AskDirective.extract(from: parsed.cleanMarkdown)
+        let displayMarkdown = askParsed.cleanMarkdown
         let hasTrace = !item.toolCalls.isEmpty || item.traceRef != nil
         let matchedEntry = store.entries.first(where: { $0.id == item.entryId })
+        let hasMatchingOpenAttention: Bool = {
+            guard let ask = askParsed.ask else { return false }
+            return AskDirective.shouldSuppressForAttention(
+                ask: ask,
+                entryId: matchedEntry?.id,
+                attentionItems: store.attentionItems
+            )
+        }()
         let replyAction = {
             if let matchedEntry {
                 store.addQuotePill(for: matchedEntry, snippet: nil)
@@ -1399,7 +1409,7 @@ struct TimelineRowView: View, Equatable {
         let barReactions = store.settings.showReactionsInAssistantBar ? store.settings.parsedEmojiReactions : []
         let copyAction: () -> Void = {
             #if canImport(UIKit)
-            UIPasteboard.general.string = parsed.cleanMarkdown
+            UIPasteboard.general.string = displayMarkdown
             PitchforkHaptics.light()
             copiedFeedback = true
             Task { @MainActor in
@@ -1420,7 +1430,7 @@ struct TimelineRowView: View, Equatable {
             }
 
             MarkdownTextView(
-                markdown: parsed.cleanMarkdown,
+                markdown: displayMarkdown,
                 onOpenPage: { pageId, pageTitle in
                     if posture.splitsWorkbench {
                         withAnimation(.spring(duration: 0.28, bounce: 0.08)) {
@@ -1461,6 +1471,12 @@ struct TimelineRowView: View, Equatable {
                 sourceSeq: item.seq
             )
             .equatable()
+
+            if let ask = askParsed.ask, !hasMatchingOpenAttention {
+                AskDirectiveCardView(directive: ask) { option in
+                    onDraft?(option.label)
+                }
+            }
 
             if showBtw,
                store.settings.showWhatNextCards,

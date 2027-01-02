@@ -10,6 +10,13 @@ public struct SettingsView: View {
     @Environment(\.shellPosture) private var posture
 
     @State private var triageMode = "tag_only"
+    @State private var committedTriageMode = "tag_only"
+    @State private var triageLoaded = false
+    @State private var savingTriageMode = false
+    @State private var triageError: String?
+    @State private var busyExtensionIds: Set<String> = []
+    @State private var reloadingExtensions = false
+    @State private var extensionToApprove: ExtensionManifest?
     @State private var showRawEditor = false
     @State private var rawDraft = ""
     @State private var showServerEditor = false
@@ -25,6 +32,25 @@ public struct SettingsView: View {
     @State private var serverToDelete: SavedServer?
 
     public init() {}
+
+    /// Pure state transition for `triageMode` updates; returns `nil` when cancelled so stale
+    /// connection-switch responses never overwrite current UI state.
+    @MainActor
+    static func applyTriageModeChange(
+        requested: String,
+        committed: String,
+        store: PitchforkStore
+    ) async -> (triageMode: String, committedTriageMode: String, error: String?)? {
+        switch await store.patchTriageMode(requested, previous: committed) {
+        case .success(let confirmed):
+            return (triageMode: confirmed, committedTriageMode: confirmed, error: nil)
+        case .failure(let error):
+            guard !(error is CancellationError) else { return nil }
+            let message = "Couldn't update decision model: \(error.localizedDescription)"
+            store.showToast(message)
+            return (triageMode: committed, committedTriageMode: committed, error: message)
+        }
+    }
 
     public var body: some View {
         @Bindable var settings = store.settings
@@ -154,11 +180,29 @@ public struct SettingsView: View {
                     Text("Tag & group").tag("tag_only")
                     Text("Auto-fork").tag("auto_fork")
                 }
+                .disabled(savingTriageMode)
                 .onChange(of: triageMode) { _, newValue in
-                    guard !store.isDemo else { return }
+                    guard triageLoaded, newValue != committedTriageMode else { return }
+                    let previous = committedTriageMode
+                    savingTriageMode = true
+                    triageError = nil
                     Task {
-                        try? await store.client?.patchSettings(["triage": ["mode": newValue]])
+                        defer { savingTriageMode = false }
+                        guard let next = await Self.applyTriageModeChange(
+                            requested: newValue,
+                            committed: previous,
+                            store: store
+                        ) else { return }
+                        triageMode = next.triageMode
+                        committedTriageMode = next.committedTriageMode
+                        triageError = next.error
                     }
+                }
+                if let triageError {
+                    Text(triageError)
+                        .font(.caption2)
+                        .foregroundStyle(palette.danger)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
 
@@ -173,7 +217,7 @@ public struct SettingsView: View {
                             Circle()
                                 .fill(prov.health?.status == "ok" ? palette.positive : palette.inkMuted)
                                 .frame(width: 7, height: 7)
-                            Text(prov.id.capitalized)
+                            Text(ProviderDisplayName.format(prov.id))
                             Spacer()
                             Text(prov.health?.message ?? (prov.enabled == false ? "Disabled" : "Ready"))
                                 .font(.caption)
@@ -277,20 +321,112 @@ public struct SettingsView: View {
             }
 
             Section("Extensions") {
-                ForEach(store.extensionsList) { ext in
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack {
-                            Text(ext.name)
-                                .font(.subheadline.weight(.medium))
-                            Spacer()
-                            Text(ext.version)
-                                .font(.caption2)
-                                .foregroundStyle(palette.inkMuted)
+                if store.extensionsList.isEmpty {
+                    Text("No extensions reported.")
+                        .font(.caption)
+                        .foregroundStyle(palette.inkMuted)
+                } else {
+                    ForEach(store.extensionsList) { ext in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(alignment: .center, spacing: 8) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Text(ext.name)
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(palette.ink)
+                                        Text(ext.version)
+                                            .font(.caption2)
+                                            .tabularDigits()
+                                            .foregroundStyle(palette.inkMuted)
+                                    }
+                                    Text(ext.description)
+                                        .font(.caption2)
+                                        .foregroundStyle(palette.inkMuted)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                Spacer(minLength: 6)
+                                if ext.isUserExtension {
+                                    Toggle(
+                                        "",
+                                        isOn: Binding(
+                                            get: { ext.isEnabled },
+                                            set: { enabled in
+                                                guard !busyExtensionIds.contains(ext.id) else { return }
+                                                busyExtensionIds.insert(ext.id)
+                                                Task {
+                                                    defer { busyExtensionIds.remove(ext.id) }
+                                                    _ = await store.setExtensionEnabled(id: ext.id, enabled: enabled)
+                                                }
+                                            }
+                                        )
+                                    )
+                                    .labelsHidden()
+                                    .disabled(busyExtensionIds.contains(ext.id) || store.isDemo || (ext.needsApproval && !ext.isEnabled))
+                                    .accessibilityLabel("Enable \(ext.name)")
+                                } else {
+                                    Text("Built-in")
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(palette.inkMuted)
+                                }
+                            }
+
+                            if ext.isUserExtension {
+                                HStack(spacing: 8) {
+                                    Text(ext.statusLabel)
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(ext.needsApproval || ext.loadError != nil ? palette.warning : palette.inkSecondary)
+                                    if ext.needsApproval {
+                                        Spacer()
+                                        Button {
+                                            extensionToApprove = ext
+                                        } label: {
+                                            Text("Approve…")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(palette.accent)
+                                                .padding(.horizontal, 10)
+                                                .padding(.vertical, 5)
+                                                .background(palette.accentSoft, in: Capsule())
+                                                .frame(minWidth: 44, minHeight: 44)
+                                                .contentShape(Rectangle())
+                                        }
+                                        .disabled(busyExtensionIds.contains(ext.id) || store.isDemo)
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+
+                            if let loadError = ext.loadError, !loadError.isEmpty {
+                                Text(loadError)
+                                    .font(.caption2)
+                                    .foregroundStyle(palette.danger)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
-                        Text(ext.description)
-                            .font(.caption2)
-                            .foregroundStyle(palette.inkMuted)
+                        .padding(.vertical, 2)
                     }
+                }
+
+                if !store.isDemo {
+                    Button {
+                        guard !reloadingExtensions else { return }
+                        reloadingExtensions = true
+                        Task {
+                            defer { reloadingExtensions = false }
+                            _ = await store.reloadExtensions()
+                        }
+                    } label: {
+                        HStack {
+                            Text("Reload Extensions")
+                                .font(.subheadline)
+                            Spacer()
+                            if reloadingExtensions {
+                                ProgressView().controlSize(.small)
+                            }
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .disabled(reloadingExtensions)
                 }
             }
 
@@ -302,6 +438,10 @@ public struct SettingsView: View {
                 Button("Clear offline cache", role: .destructive) {
                     store.clearOfflineCache()
                 }
+            }
+
+            Section("About") {
+                LabeledContent("Version", value: AppVersionInfo.displayString())
             }
         }
         .scrollContentBackground(.hidden)
@@ -352,10 +492,43 @@ public struct SettingsView: View {
                 }
             }
         }
+        .confirmationDialog("Approve extension capabilities?", isPresented: Binding(
+            get: { extensionToApprove != nil },
+            set: { if !$0 { extensionToApprove = nil } }
+        ), titleVisibility: .visible) {
+            if let ext = extensionToApprove {
+                Button("Approve \(ext.name)") {
+                    let extId = ext.id
+                    let caps = ext.capabilities
+                    extensionToApprove = nil
+                    busyExtensionIds.insert(extId)
+                    Task {
+                        defer { busyExtensionIds.remove(extId) }
+                        _ = await store.approveExtension(id: extId, capabilities: caps)
+                    }
+                }
+                Button("Cancel", role: .cancel) {
+                    extensionToApprove = nil
+                }
+            }
+        } message: {
+            if let ext = extensionToApprove {
+                let caps = (ext.escalatedCapabilities?.isEmpty == false ? ext.escalatedCapabilities : ext.capabilities) ?? []
+                if caps.isEmpty {
+                    Text("Approve \(ext.name) to run on your daemon.")
+                } else {
+                    Text("Requested capabilities: \(caps.joined(separator: ", "))")
+                }
+            }
+        }
         .task {
-            triageMode = store.statusBoard.triageMode
+            let initialTriage = store.statusBoard.triageMode
+            triageMode = initialTriage
+            committedTriageMode = initialTriage
+            triageLoaded = true
             await store.refreshPushAuthorizationStatus()
             await store.loadSettingsRaw()
+            await store.loadExtensions()
             rawDraft = store.settingsRawText
         }
     }

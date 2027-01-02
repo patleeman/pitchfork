@@ -247,6 +247,8 @@ public final class PitchforkStore {
     public var draftReviewNotes: [ReviewNote] = []
     public var providers: [ProviderInfo] = []
     public var modelsByProvider: [String: [ModelInfo]] = [:]
+    public var modelLoadErrors: [String: String] = [:]
+    public var loadingModelProviders: Set<String> = []
     public var pages: [PageSummary] = []
     public var pageDetails: [String: PageDetail] = [:]
     public var designs: [DesignSummary] = []
@@ -967,10 +969,10 @@ public final class PitchforkStore {
             wikiBodies.setValue(body, forKey: path)
         }
         extensionsList = [
-            ExtensionManifest(id: "tasks", name: "Tasks & Smart Queue", version: "0.2.0", description: "Message queueing, batching, and triage."),
-            ExtensionManifest(id: "pages", name: "Pages", version: "0.2.0", description: "Markdown specs, plans, and inline review comments."),
-            ExtensionManifest(id: "designs", name: "Designs & Whiteboards", version: "0.2.0", description: "Collaborative canvas and HTML design screens."),
-            ExtensionManifest(id: "push-notifications", name: "Push Notifications", version: "0.2.0", description: "Direct HTTP/2 APNs and relay alerts."),
+            ExtensionManifest(id: "tasks", name: "Tasks & Smart Queue", version: "0.1.0", description: "Message queueing, batching, and triage.", source: "builtin", loaded: true, enabled: true, approved: true, status: "loaded"),
+            ExtensionManifest(id: "pages", name: "Pages", version: "0.1.0", description: "Markdown specs, plans, and inline review comments.", source: "builtin", loaded: true, enabled: true, approved: true, status: "loaded"),
+            ExtensionManifest(id: "designs", name: "Designs & Whiteboards", version: "0.1.0", description: "Collaborative canvas and HTML design screens.", source: "builtin", loaded: true, enabled: true, approved: true, status: "loaded"),
+            ExtensionManifest(id: "push-notifications", name: "Push Notifications", version: "0.1.0", description: "Direct HTTP/2 APNs and relay alerts.", source: "builtin", loaded: true, enabled: true, approved: true, status: "loaded"),
         ]
         settingsRawText = """
         {
@@ -1195,6 +1197,8 @@ public final class PitchforkStore {
         draftReviewNotes = []
         providers = []
         modelsByProvider = [:]
+        modelLoadErrors = [:]
+        loadingModelProviders = []
         pages = []
         pageDetails = [:]
         designs = []
@@ -2658,18 +2662,37 @@ public final class PitchforkStore {
     }
 
     public func loadModels(for provider: String) async {
+        let trimmed = provider.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
         if settings.demoMode {
-            modelsByProvider[provider] = [
+            modelLoadErrors.removeValue(forKey: trimmed)
+            loadingModelProviders.remove(trimmed)
+            modelsByProvider[trimmed] = [
                 ModelInfo(id: "studio-preview", label: "Studio Preview", contextWindow: 1_000_000, reasoningLevels: ["low", "medium", "high"], isDefault: true),
                 ModelInfo(id: "fast-draft", label: "Fast Draft", contextWindow: 200_000, reasoningLevels: ["low", "medium"], isDefault: false),
             ]
             return
         }
-        guard let client else { return }
+        guard let client else {
+            modelLoadErrors[trimmed] = "Connect a daemon in Settings to load models."
+            return
+        }
         let expectedGeneration = connectionGeneration
-        if let list = try? await client.models(for: provider) {
+        loadingModelProviders.insert(trimmed)
+        modelLoadErrors.removeValue(forKey: trimmed)
+        defer {
+            if isCurrentConnection(generation: expectedGeneration, client: client) {
+                loadingModelProviders.remove(trimmed)
+            }
+        }
+        do {
+            let list = try await client.models(for: trimmed)
             guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
-            modelsByProvider[provider] = list
+            modelsByProvider[trimmed] = list
+            modelLoadErrors.removeValue(forKey: trimmed)
+        } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
+            modelLoadErrors[trimmed] = error.localizedDescription
         }
     }
 

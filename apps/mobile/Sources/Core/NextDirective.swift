@@ -186,6 +186,7 @@ public struct NextDirective: Equatable, Sendable {
 
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if parseDirectiveLine(trimmed) != nil
+                || AskDirective.parseLine(trimmed) != nil
                 || MarkdownPageRef.parseLine(trimmed) != nil
                 || DesignDirective.parseLine(trimmed) != nil
                 || VisualDirectiveSummary.parseLine(trimmed) != nil
@@ -194,7 +195,7 @@ public struct NextDirective: Equatable, Sendable {
                 continue
             }
 
-            // Hide incomplete trailing `::next{...`, `::page{...`, or `::design{...`
+            // Hide incomplete trailing `::next{...`, `::ask{...`, `::page{...`, or `::design{...`
             // (including inline directives mid-sentence on the last line).
             let isLastLine = index == lines.count - 1
             if isLastLine {
@@ -202,7 +203,9 @@ public struct NextDirective: Equatable, Sendable {
                     strippedAny = true
                     continue
                 }
-                let cleanedInline = InlineDirectives.stripIncompleteTrailing(from: line)
+                let cleanedInline = AskDirective.stripIncompleteInlineTrailing(
+                    from: InlineDirectives.stripIncompleteTrailing(from: line)
+                )
                 if cleanedInline != line {
                     strippedAny = true
                     if !cleanedInline.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -464,7 +467,7 @@ public struct NextDirective: Equatable, Sendable {
     }
 
     private static func isIncompleteTrailingDirectivePrefix(_ trimmed: String) -> Bool {
-        for target in ["::next{", "::page{", "::design{", "::visual{", "::audio{"] {
+        for target in ["::next{", "::ask{", "::page{", "::design{", "::visual{", "::audio{"] {
             if trimmed.hasPrefix(target) {
                 return true
             }

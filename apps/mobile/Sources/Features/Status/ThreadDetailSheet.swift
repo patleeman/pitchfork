@@ -412,6 +412,7 @@ public struct ThreadDetailView: View {
                 )
                 let reflectionMarkdown = (isHuman || !showTextBubble) ? nil : ReflectionFormatter.formatMarkdown(text)
                 let parsed = (isHuman || reflectionMarkdown != nil || !showTextBubble) ? nil : MarkdownRenderCache.shared.parsedNextDocument(for: text)
+                let askParsed = parsed.map { AskDirective.extract(from: $0.cleanMarkdown) }
                 VStack(alignment: isHuman ? .trailing : .leading, spacing: 6) {
                     if !rawAttachments.isEmpty {
                         AttachmentStripView(
@@ -423,7 +424,7 @@ public struct ThreadDetailView: View {
                     if showTextBubble {
                     VStack(alignment: .leading, spacing: 8) {
                         MarkdownTextView(
-                            markdown: reflectionMarkdown ?? parsed?.cleanMarkdown ?? text,
+                            markdown: reflectionMarkdown ?? askParsed?.cleanMarkdown ?? text,
                             onOpenPage: { pageId, pageTitle in
                                 if !embedded && !isPushed {
                                     closeDetail()
@@ -501,6 +502,14 @@ public struct ThreadDetailView: View {
                         isHuman ? palette.userBubble : palette.surface.opacity(0.6),
                         in: RoundedRectangle(cornerRadius: PitchforkMetrics.radiusSM)
                     )
+                    }
+                    if !isHuman,
+                       controls.showsComposer,
+                       let ask = askParsed?.ask {
+                        AskDirectiveCardView(directive: ask) { option in
+                            steerText = NextDirective.appendDraft(option.label, to: steerText)
+                            steerFocused = true
+                        }
                     }
                     if !isHuman,
                        controls.showsComposer,

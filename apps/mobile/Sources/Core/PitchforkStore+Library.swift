@@ -1114,6 +1114,191 @@ extension PitchforkStore {
         }
     }
 
+    /// Loads raw markdown including YAML frontmatter strictly from the daemon (or demo cache).
+    /// Fails closed on network/server errors so the editor never opens body-only cached text
+    /// and accidentally overwrites YAML frontmatter on save.
+    public func loadWikiRaw(path: String) async -> Result<String, Error> {
+        if settings.demoMode {
+            return .success(wikiBodies.value(forKey: path) ?? "")
+        }
+        guard let client else {
+            return .failure(FkdAPIError(status: 0, message: "Connect a daemon in Settings to edit Wiki pages.", route: "GET /api/v1/wiki/node"))
+        }
+        let expectedGeneration = connectionGeneration
+        do {
+            let node = try await client.wikiNode(path: path)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else {
+                return .failure(CancellationError())
+            }
+            let raw = node.raw
+            guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return .failure(FkdAPIError(status: 500, message: "Server returned empty raw content for this Wiki page.", route: "GET /api/v1/wiki/node"))
+            }
+            wikiBodies.setValue(raw, forKey: path)
+            return .success(raw)
+        } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else {
+                return .failure(CancellationError())
+            }
+            return .failure(error)
+        }
+    }
+
+    @discardableResult
+    public func saveWikiNode(path: String, content: String, reason: String = "Edited directly on iOS") async -> Result<WikiNode, Error> {
+        let cleanReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalReason = cleanReason.isEmpty ? "Edited directly on iOS" : cleanReason
+        if settings.demoMode {
+            let node = WikiNode(path: path, raw: content, body: WikiDisplayHelpers.stripFrontmatter(content))
+            wikiBodies.setValue(content, forKey: path)
+            showToast("Saved wiki page (Demo)")
+            return .success(node)
+        }
+        guard let client else {
+            let err = FkdAPIError(status: 0, message: "Connect a daemon in Settings first.", route: "POST /api/v1/wiki/node")
+            return .failure(err)
+        }
+        let expectedGeneration = connectionGeneration
+        do {
+            let result = try await client.writeWikiNode(path: path, content: content, reason: finalReason)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else {
+                return .failure(CancellationError())
+            }
+            let savedRaw = result.node.raw.isEmpty ? content : result.node.raw
+            wikiBodies.setValue(savedRaw, forKey: result.node.path)
+            if let idx = wikiEntries.firstIndex(where: { $0.path == result.node.path }) {
+                let prev = wikiEntries[idx]
+                wikiEntries[idx] = WikiTreeEntry(
+                    path: prev.path,
+                    title: result.node.title ?? prev.title,
+                    summary: result.node.summary ?? prev.summary,
+                    involvement: result.node.involvement ?? prev.involvement,
+                    usage: prev.usage
+                )
+            }
+            showToast("Saved wiki page")
+            return .success(result.node)
+        } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else {
+                return .failure(CancellationError())
+            }
+            return .failure(error)
+        }
+    }
+
+    public func loadProviders() async {
+        guard !settings.demoMode, let client else { return }
+        let expectedGeneration = connectionGeneration
+        do {
+            let fetched = try await client.providers()
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
+            providers = fetched
+        } catch {
+            libraryLogger.warning("loadProviders failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    public func loadExtensions() async {
+        guard !settings.demoMode, let client else { return }
+        let expectedGeneration = connectionGeneration
+        do {
+            let fetched = try await client.extensions()
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return }
+            extensionsList = fetched
+        } catch {
+            libraryLogger.warning("loadExtensions failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    @discardableResult
+    public func setExtensionEnabled(id: String, enabled: Bool) async -> Bool {
+        if settings.demoMode {
+            showToast("Extension toggles are unavailable in demo mode")
+            return false
+        }
+        guard let client else {
+            showToast("Connect a daemon in Settings first")
+            return false
+        }
+        let expectedGeneration = connectionGeneration
+        do {
+            let res = try await client.setExtensionEnabled(id: id, enabled: enabled)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
+            await loadExtensions()
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
+            if res.ok {
+                showToast(enabled ? "Enabled \(id)" : "Disabled \(id)")
+                return true
+            }
+            if res.reason == "unapproved" || res.approved == false {
+                showToast("Approve \(id) capabilities before enabling")
+            } else {
+                showToast(res.error ?? "Couldn't update \(id)")
+            }
+            return false
+        } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
+            await loadExtensions()
+            showToast("Couldn't update \(id): \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    @discardableResult
+    public func approveExtension(id: String, capabilities: [String]? = nil) async -> Bool {
+        if settings.demoMode {
+            showToast("Extension approval is unavailable in demo mode")
+            return false
+        }
+        guard let client else {
+            showToast("Connect a daemon in Settings first")
+            return false
+        }
+        let expectedGeneration = connectionGeneration
+        do {
+            let res = try await client.approveExtension(id: id, capabilities: capabilities)
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
+            await loadExtensions()
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
+            if res.ok {
+                showToast("Approved \(id)")
+                return true
+            }
+            showToast(res.error ?? "Couldn't approve \(id)")
+            return false
+        } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
+            showToast("Couldn't approve \(id): \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    @discardableResult
+    public func reloadExtensions() async -> Bool {
+        if settings.demoMode {
+            showToast("Extension reload is unavailable in demo mode")
+            return false
+        }
+        guard let client else {
+            showToast("Connect a daemon in Settings first")
+            return false
+        }
+        let expectedGeneration = connectionGeneration
+        do {
+            let res = try await client.reloadExtensions()
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
+            await loadExtensions()
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
+            let loadedCount = res.loaded?.count ?? 0
+            showToast("Reloaded extensions (\(loadedCount) loaded)")
+            return true
+        } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else { return false }
+            showToast("Reload failed: \(error.localizedDescription)")
+            return false
+        }
+    }
+
     public func loadSettingsRaw() async {
         if settings.demoMode { return }
         guard let client else { return }
@@ -1129,6 +1314,28 @@ extension PitchforkStore {
             }
         } catch {
             libraryLogger.warning("loadSettingsRaw failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    public func patchTriageMode(_ nextMode: String, previous: String) async -> Result<String, Error> {
+        if settings.demoMode {
+            return .success(nextMode)
+        }
+        guard let client else {
+            return .failure(FkdAPIError(status: 0, message: "Connect a daemon in Settings to change decision model.", route: "PATCH /api/v1/settings"))
+        }
+        let expectedGeneration = connectionGeneration
+        do {
+            try await client.patchSettings(["triage": ["mode": nextMode]])
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else {
+                return .failure(CancellationError())
+            }
+            return .success(nextMode)
+        } catch {
+            guard isCurrentConnection(generation: expectedGeneration, client: client) else {
+                return .failure(CancellationError())
+            }
+            return .failure(error)
         }
     }
 

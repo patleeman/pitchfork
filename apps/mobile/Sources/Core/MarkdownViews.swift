@@ -91,7 +91,7 @@ struct MarkdownTextView: View, Equatable {
     }
 
     var body: some View {
-        let cleaned = cache.parsedNextDocument(for: markdown).cleanMarkdown
+        let cleaned = AskDirective.strip(from: cache.parsedNextDocument(for: markdown).cleanMarkdown)
         let entities = entityLookup
         let blocks = cache.blocks(
             for: cleaned,

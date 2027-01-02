@@ -71,40 +71,70 @@ public enum StreamingMarkdown {
 
         var keptLines: [String] = []
         keptLines.reserveCapacity(lines.count)
-        var activeFence: (char: Character, count: Int)?
+        var fenceState: AskDirective.ContainerFenceState?
+        var openTickLen = 0
         var strippedAny = false
 
         for (index, line) in lines.enumerated() {
-            if let fence = activeFence {
-                keptLines.append(line)
-                if isCodeFenceClose(line, char: fence.char, minCount: fence.count) {
-                    activeFence = nil
+            if let active = fenceState {
+                let outcome = AskDirective.evaluateContainerFenceLine(line, state: active)
+                switch outcome {
+                case .closed:
+                    fenceState = nil
+                    keptLines.append(line)
+                    continue
+                case .inside:
+                    keptLines.append(line)
+                    continue
+                case .brokenContainer:
+                    fenceState = nil
                 }
-                continue
             }
 
-            if let opening = parseCodeFenceOpen(line) {
-                activeFence = (char: opening.char, count: opening.count)
+            if openTickLen == 0, let opened = AskDirective.parseContainerFenceOpen(line) {
+                fenceState = opened
                 keptLines.append(line)
-                continue
-            }
-
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            // Always strip completed ::next{...} lines; keep completed ::page/::design directives.
-            if NextDirective.parseDirectiveLine(trimmed) != nil {
-                strippedAny = true
                 continue
             }
 
             let isLastLine = index == lines.count - 1
-            if isLastLine {
-                if isIncompleteTrailingDirectivePrefix(trimmed) {
+            let incomingTick = openTickLen
+
+            // Single-pass inline-code-span-aware ::ask stripping.
+            var workingLine = line
+            if incomingTick > 0 || line.contains("::ask{") {
+                let scan = AskDirective.scanInlineDirectives(in: line, openTickLen: incomingTick)
+                openTickLen = scan.nextOpenTickLen
+                if !scan.matches.isEmpty {
+                    strippedAny = true
+                    workingLine = AskDirective.removeRanges(from: line, ranges: scan.matches.map(\.range))
+                    if workingLine.trimmingCharacters(in: .whitespaces).isEmpty {
+                        continue
+                    }
+                }
+            } else {
+                openTickLen = AskDirective.advanceInlineCodeSpan(in: line, openTickLen: incomingTick)
+            }
+
+            // Always strip completed standalone ::next{...} lines outside code spans.
+            let trimmed = workingLine.trimmingCharacters(in: .whitespaces)
+            if incomingTick == 0 && openTickLen == 0 && NextDirective.parseDirectiveLine(trimmed) != nil {
+                strippedAny = true
+                continue
+            }
+
+            if isLastLine && openTickLen == 0 {
+                if incomingTick == 0 && isIncompleteTrailingDirectivePrefix(trimmed) {
                     strippedAny = true
                     continue
                 }
-                var cleanedInline = InlineDirectives.stripIncompleteTrailing(from: line)
-                cleanedInline = stripIncompleteInlineNextTrailing(from: cleanedInline)
-                if cleanedInline != line {
+                var cleanedInline = workingLine
+                if incomingTick == 0 {
+                    cleanedInline = InlineDirectives.stripIncompleteTrailing(from: cleanedInline)
+                    cleanedInline = stripIncompleteInlineNextTrailing(from: cleanedInline)
+                }
+                cleanedInline = AskDirective.stripIncompleteInlineTrailing(from: cleanedInline, openTickLen: incomingTick)
+                if cleanedInline != workingLine {
                     strippedAny = true
                     if !cleanedInline.trimmingCharacters(in: .whitespaces).isEmpty {
                         keptLines.append(cleanedInline)
@@ -113,7 +143,16 @@ public enum StreamingMarkdown {
                 }
             }
 
-            keptLines.append(line)
+            if workingLine != line {
+                var trimmedRight = workingLine
+                while let last = trimmedRight.last, last == " " || last == "\t" {
+                    trimmedRight.removeLast()
+                }
+                keptLines.append(trimmedRight)
+                continue
+            }
+
+            keptLines.append(workingLine)
         }
 
         guard strippedAny else { return text }
@@ -460,7 +499,7 @@ public enum StreamingMarkdown {
     }
 
     private static func isIncompleteTrailingDirectivePrefix(_ trimmed: String) -> Bool {
-        for target in ["::next{", "::page{", "::design{", "::visual{", "::audio{"] {
+        for target in ["::next{", "::ask{", "::page{", "::design{", "::visual{", "::audio{"] {
             if trimmed.hasPrefix(target) {
                 return true
             }

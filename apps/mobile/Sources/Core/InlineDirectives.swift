@@ -1076,7 +1076,7 @@ public enum InlineDirectives {
     /// `{`, `}`, `"`, `'`, and an explicit-stack memoized `nextUnmatchedClose` continuation
     /// table so every byte position is visited and cached at most once (zero recursion,
     /// zero quadratic counterexamples across all inputs).
-    private final class LinearDirectiveScanState {
+    final class LinearDirectiveScanState {
         let bytes: [UInt8]
         private let nextToken: [Int]
         private var doubleQuoteClose: [Int]?
@@ -1089,7 +1089,7 @@ public enum InlineDirectives {
             case innerClose(open: Int)
         }
 
-        init(text: String) {
+        init(text: String, allowSingleQuotes: Bool = true) {
             let utf8 = Array(text.utf8)
             self.bytes = utf8
             let n = utf8.count
@@ -1098,7 +1098,7 @@ public enum InlineDirectives {
                 var nearest = n
                 for idx in stride(from: n - 1, through: 0, by: -1) {
                     let b = utf8[idx]
-                    if b == 0x7B || b == 0x7D || b == 0x22 || b == 0x27 || b == 0x0A || b == 0x0D {
+                    if b == 0x7B || b == 0x7D || b == 0x22 || (allowSingleQuotes && b == 0x27) || b == 0x0A || b == 0x0D {
                         nearest = idx
                     }
                     next[idx] = nearest
